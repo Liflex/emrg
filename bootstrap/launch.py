@@ -37,13 +37,16 @@ def exclusive(root):
             msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
 
 
-def manifest(tree):
+def manifest(tree, *, prepared=False):
     files = {}
     def on_error(error):
         raise error
     for folder,dirs,names in os.walk(tree,onerror=on_error):
         path = Path(folder)
         dirs[:] = [d for d in dirs if d not in ("__pycache__",".git",".pytest_cache")]
+        if prepared and (path.name=="gui" or path.name=="renderer"):
+            # npm build tools are not runtime inputs. Electron itself is sealed separately.
+            dirs[:] = [d for d in dirs if d!="node_modules"]
         for entry in dirs+names:
             file = path/entry
             if file.is_symlink() or getattr(file,"is_junction",lambda:False)():
@@ -65,7 +68,9 @@ def fingerprint(record):
 
 
 def seal(root,cfg):
-    return fingerprint([manifest(Path(cfg["repo"])),manifest(root/"venv")])
+    gui = Path(cfg["gui"])
+    return fingerprint([manifest(Path(cfg["repo"]),prepared=True),
+                        manifest(gui/"node_modules/electron/dist"),manifest(root/"venv")])
 
 
 def verify_installation(root,cfg):
@@ -153,7 +158,7 @@ def ensure(root,cfg):
         subprocess.Popen([cfg["python"],"-I","-B",str(root/"launch.py"),"serve"],
                          cwd=root,creationflags=subprocess.CREATE_NO_WINDOW,
                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-    for _ in range(150):
+    for _ in range(400):
         time.sleep(.15)
         try:
             return request(root,{"op":"ping"})
@@ -184,8 +189,8 @@ def launch(root,client):
                 reply = {"status":"reconnecting"}
             print(json.dumps(reply),flush=True)
         return 0
-    verify_installation(root,cfg)
     ensure(root,cfg)
+    verify_installation(root,cfg)
     if client == "gui":
         gui = Path(cfg["gui"])
         env = {k:v for k,v in os.environ.items()

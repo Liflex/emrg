@@ -54,7 +54,7 @@ function Review({c,decide}:{c:Card;decide:ChangesProps['decide']}){
       <small>При выборе файлов автоматически проверяется только их исключение.
         Для других условий оставьте список пустым и опишите задачу.</small></fieldset>}
     <div className="line">{Object.entries(actions).map(([id,title])=>{
-      const available=id==='comment'||(id==='cancel'?['checking','waiting','editing','blocked'].includes(c.state):open)
+      const available=id==='comment'||(id==='defer'&&c.state==='waiting')||(id==='cancel'?['checking','waiting','editing','blocked'].includes(c.state):open)
       const required=['comment','revise','condition'].includes(id)
       const checked=['accept','condition'].includes(id)
       if(!available)return null

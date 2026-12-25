@@ -28,3 +28,12 @@ def test_non_owner(tmp_path):
     ctl = Control(open_state(tmp_path, "one"))
     for peer in ("agent", "chat", "module"):
         assert ctl.dispatch(peer, {"op":"decide","action":"accept"})["status"] == "denied"
+
+def test_owner_can_pause_before_commit(tmp_path):
+    cards = Cards(open_state(tmp_path, "one"))
+    cid = cards.create("local", "base", "summary")
+    cards.review(cid,1,diff="change",checks={"ok":True},bundle={"digest":"test"})
+    assert cards.decide(cid,1,2,"accept","one")=="accepted"
+    assert cards.decide(cid,1,3,"defer","two")=="deferred"
+    assert cards.decide(cid,1,3,"accept","three")=="stale"
+    assert cards.decide(cid,1,4,"accept","four")=="accepted"

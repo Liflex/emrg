@@ -81,7 +81,8 @@ class Cards:
                     not c["bundle"] or c["checks"].get("ok") is not True):
                 result = "unchecked"
             elif action not in ACTIONS or (state not in OPEN and not (
-                    action == "cancel" and state in ("editing","checking","waiting","blocked"))):
+                    (action == "cancel" and state in ("editing","checking","waiting","blocked")) or
+                    (action == "defer" and state == "waiting"))):
                 result = "closed"
             elif action in ("condition","revise") and not comment.strip():
                 result = "comment_required"
