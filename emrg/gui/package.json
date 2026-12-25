@@ -33,6 +33,8 @@
     ],
     "files": [
       "main.js",
+      "fork-main.js",
+      "fork-client.js",
       "preload.js",
       "annotation-preload.js",
       "renderer/**",

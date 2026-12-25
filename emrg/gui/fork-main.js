@@ -75,6 +75,11 @@ if (!rootArg) {
       try { if(cfg.source) await sourceRenderer() }
       catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       const request=connect(root)
+      module.exports.sessionPath = async (cwd,sid)=>{
+        const result = await request('session_path',{cwd,sid})
+        if(result.status!=='ok') throw new Error('Session storage temporarily unavailable')
+        return result.path
+      }
       const allowed=new Set(['snapshot','provider','select','module','improve','unschedule','upstream',
         'decide','comment','rollback','reload_source'])
       ipcMain.handle('liflex',(event,op,payload,rid)=>{

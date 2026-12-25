@@ -46,7 +46,7 @@ export function ProvidersPanel(){
         setNotice('Профиль сохранён')
       }else setNotice('Проверьте адрес, модели и ключ. Для смены адреса повторно укажите ключ.')
     }}>
-      <label>Имя<input required name="id" readOnly={!!item} pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]*" placeholder="local" defaultValue={item?.id}/></label>
+      <label>Имя<input required name="id" readOnly={!!item} pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]*" placeholder="local" defaultValue={item?.id}/></label>
       <label>Адрес API<input required type="url" name="url" placeholder="http://127.0.0.1:11434/v1" defaultValue={item?.url}/></label>
       <label>Модели через запятую<input required name="models" defaultValue={item?.models.join(', ')}/></label>
       <label>Ключ API<input autoComplete="new-password" name="secret" type="password" placeholder={item?.has_key?'Сохранён':'Необязателен'}/></label>

@@ -157,6 +157,9 @@ class Runtime:
             return dict(status="reconnecting")
         if op == "ping":
             return dict(status="ok",generation=self.generation)
+        if op == "session_path":
+            from emrg.session import session_dir
+            return dict(status="ok",path=str(session_dir(Path(r["cwd"]),r["sid"])))
         if op == "snapshot":
             return self.snapshot()
         if op == "send":

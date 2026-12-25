@@ -419,7 +419,7 @@ test("settings save: a read is sent as set_config, carrying only the keys that m
     "a save has no local writer to reach for: the daemon is the only writer (design §01)"
   );
   const sent = [];
-  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", `return (${arrow});`);
+  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", "personal", `return (${arrow});`);
   const frame = {
     ok: true,
     logged_in: true,
@@ -468,7 +468,7 @@ test("settings save: a machine that has not logged in is refused, and nothing is
   const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
   const settingsStore = require("../settings_store.js");
   const sent = [];
-  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", `return (${arrow});`);
+  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", "personal", `return (${arrow});`);
 
   const res = await handler(
     { daemonConn: () => ({ connected: true, sendCommandAndWait: async (t) => sent.push(t) }) },
@@ -488,7 +488,7 @@ test("settings save: a refused field writes nothing at all", async () => {
   const arrow = handlerArrow(read("main.js"), "emrg:saveSettings");
   const settingsStore = require("../settings_store.js");
   const sent = [];
-  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", `return (${arrow});`);
+  const handler = new Function("connManager", "settingsRead", "settingsStore", "logger", "personal", `return (${arrow});`);
 
   const res = await handler(
     { daemonConn: () => ({ connected: true, sendCommandAndWait: async (t) => sent.push(t) }) },

@@ -82,6 +82,24 @@ class DesktopServer(EmrgServer):
     async def _apply_active_profile(self):
         return None
 
+    def _canonical_session_cwd(self, session_id):
+        # The index points to private storage, not to the agent's working tree.
+        from emrg.sessions_index import sessions_index_path, _load
+        from emrg.session import session_dir, is_safe_session_id
+        if not is_safe_session_id(session_id):
+            return None
+        try:
+            directory = Path(_load(sessions_index_path())[session_id]).resolve()
+            if not directory.is_relative_to(self.runtime.root.resolve() / "local" / "projects"):
+                return None
+            meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+            cwd = Path(meta["cwd"]).resolve()
+            if session_dir(cwd, session_id).resolve() == directory:
+                return str(cwd)
+        except (KeyError, OSError, TypeError, ValueError):
+            pass
+        return None
+
     def _route(self, sid):
         return resolve(self.runtime.profiles, "chat/" + sid if sid else "default")
 
@@ -191,8 +209,13 @@ class DesktopServer(EmrgServer):
 
     async def _process_message(self, msg, ws):
         kind = msg.get("type", "")
+        if kind == "ping":
+            choice = self._choice_for_session(None)
+            self._empty.config.model = choice.name
+            self._empty.config.vision = choice.vision
+            self._empty.config.context_window = choice.context_window
         if kind == "list_machines":
-            return await self._send(ws, dict(type="machines_list", machines=[], linked=False))
+            return await self._send(ws, dict(type="machines", machines=[], linked=False))
         if (kind in CONFIG_SERVICE_MESSAGE_TYPES or kind.startswith("github_") or kind in {
                 "get_config", "set_config", "put_profile", "delete_profile", "switch_profile",
                 "init_auto_evolve", "shutdown", "check_update", "skills_update", "skills_install",

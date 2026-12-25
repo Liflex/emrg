@@ -28,7 +28,7 @@ export function App() {
       .getSettings()
       .then((s) => {
         if (s.lang) setLocale(s.lang as "" | Locale);
-        if (s.theme && s.theme !== "system") {
+        if (s.theme && s.theme !== "system" && !window.liflex) {
           document.documentElement.setAttribute("data-theme", s.theme);
         }
       })

@@ -272,6 +272,7 @@ function main() {
       const dir = idx[sessionId];
       if (typeof dir === "string" && dir) {
         // dir = <cwd>/.emrg/sessions/<sid> → cwd = 上溯 3 级（兼容 home 级会话 ~/.emrg/sessions/…）
+        if (personal) return JSON.parse(fs.readFileSync(path.join(dir,"meta.json"),"utf8")).cwd || null;
         return path.dirname(path.dirname(path.dirname(dir)));
       }
     } catch { /* index 缺失/损坏 → 未知（null） */ }
@@ -661,9 +662,10 @@ function main() {
       return path.join(root, ".emrg", "sessions", sessionId);
     }
 
-    function sessionSubdir(sessionId, sub) {
+    async function sessionSubdir(sessionId, sub) {
       const projectRoot = resolveSessionCwd(sessionId) || DEFAULT_CWD;
-      return path.join(sessionDir(projectRoot, sessionId), sub);
+      const dir = personal ? await personal.sessionPath(projectRoot, sessionId) : sessionDir(projectRoot, sessionId);
+      return path.join(dir, sub);
     }
 
     // ⚠️ 算法只能从**打包运行时**支持的摘要里选，不能从开发机上的 node 选（issue #2363）：
@@ -713,7 +715,7 @@ function main() {
           refuse(e && e.message ? e.message : String(e));
         }
       }
-      const imagesDir = sessionSubdir(sessionId, "images");
+      const imagesDir = await sessionSubdir(sessionId, "images");
       fs.mkdirSync(imagesDir, { recursive: true });
       // 文件名字面清洗镜像 TUI safe_label（. 保留以便 .png 类后缀友好，去尾部 ._）
       const safeLabel = label.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 40).replace(/[._]+$/, "") || "image";
@@ -757,7 +759,7 @@ function main() {
       }
       let saved;
       try {
-        saved = saveAttachment({ data, dir: sessionSubdir(sessionId, "files"), name });
+        saved = saveAttachment({ data, dir: await sessionSubdir(sessionId, "files"), name });
       } catch (e) {
         refuse(e && e.message ? e.message : String(e));
       }
@@ -798,7 +800,7 @@ function main() {
       }
       let saved;
       try {
-        saved = saveAttachmentFromPath({ src, dir: sessionSubdir(sessionId, "files"), name });
+        saved = saveAttachmentFromPath({ src, dir: await sessionSubdir(sessionId, "files"), name });
       } catch (e) {
         const why = e && e.message ? e.message : String(e);
         refuse(e && e.code === "ENOENT" ? `the file is gone from disk: ${path.basename(src)}` : why);
@@ -1561,6 +1563,7 @@ function main() {
       let cwd = resolveSessionCwd(sessionId);
       if (!cwd) cwd = await askSessionCwd(sessionId, DEFAULT_CWD);
       if (!cwd) return { agentRoot: null, sessionRoot: null };
+      if (personal) return {agentRoot:cwd,sessionRoot:await personal.sessionPath(cwd,sessionId)};
       const inProject = sessionDir(cwd, sessionId);
       const inHome = sessionDir(os.homedir(), sessionId);
       let sessionRoot = inProject;
