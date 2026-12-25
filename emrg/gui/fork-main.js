@@ -3,7 +3,7 @@ const path = require('node:path')
 const {pathToFileURL} = require('node:url')
 const fs = require('node:fs')
 const {spawn, fork} = require('node:child_process')
-const {connect, guardWindow} = require('./fork-client')
+const {connect, guardWindow, usesRussian} = require('./fork-client')
 
 const rootArg = process.argv.slice(1).find(p=>path.isAbsolute(p) && fs.existsSync(path.join(p,'install.json')))
 const root = path.resolve(rootArg || path.join(process.env.LOCALAPPDATA,'EMRG Liflex'))
@@ -66,7 +66,8 @@ if (!rootArg) {
     try {return {lang:'ru',...JSON.parse(fs.readFileSync(prefs,'utf8'))}}
     catch {return {theme:'dark',lang:'ru'}}
   }
-  if(appearance().lang==='ru') app.commandLine.appendSwitch('lang','ru')
+  // A forced Chromium locale would override navigator.language on switching to system.
+  const isRussian = () => usesRussian(appearance().lang, app.getLocale())
   const messages = {
     "agent directory not writable": "Нет доступа на запись в папку агента",
     "content must be a string": "Ожидалось текстовое содержимое",
@@ -111,9 +112,9 @@ if (!rootArg) {
     "not a regular file": "Выберите обычный файл"
   }
   module.exports = {
-    page, repo:cfg.repo, appearance,
+    page, repo:cfg.repo, appearance, isRussian,
     message(text) {
-      if(appearance().lang!=='ru' || typeof text!=='string') return text
+      if(!isRussian() || typeof text!=='string') return text
       const key=Object.keys(messages).find(k=>text===k || text.startsWith(k+' ') || text.startsWith(k+':'))
       return key ? messages[key]+text.slice(key.length) : text
     },

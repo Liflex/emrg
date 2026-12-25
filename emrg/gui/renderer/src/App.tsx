@@ -27,7 +27,7 @@ export function App() {
     emrg
       .getSettings()
       .then((s) => {
-        if (s.lang) setLocale(s.lang as "" | Locale);
+        if (s.lang || (window.liflex && s.lang === "")) setLocale(s.lang as "" | Locale);
         if (s.theme && s.theme !== "system" && !window.liflex) {
           document.documentElement.setAttribute("data-theme", s.theme);
         }

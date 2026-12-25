@@ -3172,7 +3172,7 @@ function main() {
     });
     contents.on("context-menu", (_event, params) => {
       Menu.buildFromTemplate([
-        { label: personal?.appearance().lang==="ru" ? "Исследовать элемент" : "Inspect", click: () => contents.inspectElement(params.x, params.y) },
+        { label: personal?.isRussian() ? "Исследовать элемент" : "Inspect", click: () => contents.inspectElement(params.x, params.y) },
       ]).popup();
     });
   }
@@ -3192,7 +3192,7 @@ function main() {
         // 一个监听器也不装；主进程也不采信页面的话，只认自己记着的那个地址。远程页面因此
         // 既拿不到界面，也发不出消息，browser-policy.js 那条边界没有松。
         preload: path.join(__dirname, "annotation-preload.js"),
-        additionalArguments: personal?.appearance().lang==="ru" ? ["--emrg-anno-ru"] : [],
+        additionalArguments: personal?.isRussian() ? ["--emrg-anno-ru"] : [],
       },
     });
     applyBrowserPolicy(browserSession, view.webContents);

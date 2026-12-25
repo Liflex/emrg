@@ -33,7 +33,8 @@ does not interrupt a running turn.
 
 The Liflex desktop defaults to Russian. The settings page writes the appearance preference
 to the local window profile. The React provider also stores the choice on the application
-origin for immediate changes. The system option uses the Windows locale. The Russian
+origin for immediate changes. The system option keeps the empty preference and uses the system locale for the
+renderer, desktop messages and annotations. The Russian
 dictionary matches the upstream keys and substitution fields. Provider names, commands,
 file contents and model output are not translated.
 

@@ -96,4 +96,9 @@ function guardWindow(request, loaded, revision) {
   }
 }
 
-module.exports = {connect,envelope,windowRevision,guardWindow}
+// Keep the empty preference intact so the next launch follows the system again.
+function usesRussian(lang, systemLocale) {
+  return lang === '' ? /^ru(?:[-_]|$)/i.test(systemLocale) : lang === 'ru'
+}
+
+module.exports = {connect,envelope,windowRevision,guardWindow,usesRussian}

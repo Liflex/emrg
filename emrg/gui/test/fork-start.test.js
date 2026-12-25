@@ -1,6 +1,16 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs=require('node:fs')
+const {usesRussian} = require('../fork-client')
+
+test('desktop messages and annotations follow the locale unless explicitly overridden', () => {
+  for (const locale of ['ru', 'ru-RU', 'RU_ru']) assert.equal(usesRussian('',locale),true)
+  for (const locale of ['en-US','zh-CN','rue']) assert.equal(usesRussian('',locale),false)
+  assert.equal(usesRussian('ru','en-US'),true)
+  assert.equal(usesRussian('en','ru-RU'),false)
+  assert.equal(usesRussian('zh','ru-RU'),false)
+})
+
 test('the prepared window neither builds nor downloads', () => {
   const script=fs.readFileSync(require.resolve('../fork-main'),'utf8')
   assert.doesNotMatch(script,/npm|autoUpdater|loadURL|fetch\(/)
