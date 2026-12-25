@@ -13,7 +13,7 @@ from .activity import Activity
 from .control import Control
 from .delivery import Delivery
 from .evolution import cycle
-from .imports import preview_import,refresh
+from .imports import build_preview, record_preview, refresh, upstream_cards
 from .modules import Modules
 from .profiles import Profiles
 from .routes import resolve
@@ -40,8 +40,7 @@ class Runtime:
         self.running = set()
         self.errors = []
         self.partial = {}
-        self.reload = False
-        self.rollback = None
+        self.pending_switch = None
         self.quit = False
         self.journal.recover()
         if self.delivery.source:
@@ -63,11 +62,12 @@ class Runtime:
                                "USING(rid) ORDER BY messages.rowid")
         return [dict(row,partial=self.partial.get(row["rid"],"")) for row in rows]
 
-    def snapshot(self):
+    def snapshot(self, *, desktop=False):
         cards = [{k:v for k,v in c.items() if k not in ("bundle","work","changes")}
                  for c in self.cards.all()]
         active = self.modules.active()
-        return dict(status="ok",schedule=self.schedule.current(),active=self.journal.current(),cards=cards,messages=self.history(),
+        return dict(status="ok",schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
+                    messages=[] if desktop else self.history(),
                     providers=self.profiles.list_public(),choices=[dict(r) for r in
                         self.db.execute("SELECT * FROM choices")],
                     modules=[dict(m,enabled=m["id"] in active) for m in self.modules.items.values()],
@@ -148,7 +148,10 @@ class Runtime:
         tip = await asyncio.to_thread(refresh,self.repo)
         args = self.context()
         args["active"] = args.pop("base")
-        if not preview_import(self.db,"upstream",tip,**args):
+        previous = upstream_cards(self.cards)
+        preview = await asyncio.to_thread(build_preview, previous, tip, **args)
+        stale = args["active"] != self.journal.current()["bundle"] or args["modules"] != self.modules.active()
+        if not record_preview(self.cards, preview, previous, stale=stale):
             self.errors.append("No new upstream changes")
 
     def handle(self,r):
@@ -168,8 +171,14 @@ class Runtime:
         if op == "session_path":
             from emrg.session import session_dir
             return dict(status="ok",path=str(session_dir(Path(r["cwd"]),r["sid"])))
+        if op == "badge":
+            count = self.db.execute(
+                "SELECT COUNT(*) FROM cards WHERE json_extract(body, '$.state') "
+                "IN ('review','waiting','checking','editing')"
+            ).fetchone()[0]
+            return dict(status="ok", count=count)
         if op == "snapshot":
-            return self.snapshot()
+            return self.snapshot(desktop=r.get("desktop") is True)
         if op == "send":
             if not r["body"].strip():
                 raise ValueError("Empty")
@@ -177,10 +186,15 @@ class Runtime:
         elif op == "provider":
             self.profiles.save(r["provider"],r.get("secret"))
         elif op == "select":
-            self.profiles.select(r["scope"],r["provider"],r["model"])
+            if r.get("clear") is True:
+                self.profiles.clear(r["scope"])
+            else:
+                self.profiles.select(r["scope"],r["provider"],r["model"])
         elif op == "module":
             return dict(status=self.modules.set_enabled(r["id"],r["enabled"],r["grants"]))
         elif op == "upstream":
+            if "upstream" in self.activity.live.values() or self.activity.draining:
+                return dict(status="busy")
             self.spawn("upstream",self.upstream)
         elif op == "improve":
             resolve(self.profiles,"background")
@@ -193,18 +207,20 @@ class Runtime:
                 self.schedule.save(r,time.time())
         elif op == "unschedule":
             self.schedule.clear()
-        elif op == "reload_source":
-            if not self.delivery.source or r.get("generation")!=self.generation:
-                return dict(status="stale")
-            if self.activity.draining:
+        elif op in ("reload_source", "rollback"):
+            if self.pending_switch or self.activity.draining or any(
+                    c["state"] == "waiting" for c in self.cards.all()):
                 return dict(status="busy")
-            self.reload = True
-        elif op == "rollback":
-            active = self.journal.current()
-            if not active["previous"] or any(r.get(k)!=active[k] for k in (
-                    "generation","bundle","previous")):
-                return dict(status="stale")
-            self.rollback = active["previous"]
+            if op == "reload_source":
+                if not self.delivery.source or r.get("generation") != self.generation:
+                    return dict(status="stale")
+                self.pending_switch = op
+            else:
+                active = self.journal.current()
+                if not active["previous"] or any(r.get(k) != active[k] for k in (
+                        "generation", "bundle", "previous")):
+                    return dict(status="stale")
+                self.pending_switch = active["previous"]
         elif op == "shutdown":
             if self.activity.blockers():
                 return dict(status="busy")
@@ -218,19 +234,22 @@ class Runtime:
                 kind = "revise" if c["state"] == "editing" else "condition"
                 self.spawn(kind,lambda:self.improve(dict(kind=kind,paths=c.get("requested",c["paths"]),
                     feedback=c.get("topic") or c["summary"],id=c["id"])))
+            if r.get("desktop") is True:
+                return dict(status=reply["status"])
             return reply
         return dict(status="ok")
 
     async def tick(self):
         waiting = next((c for c in self.cards.all() if c["state"]=="waiting"),None)
-        if self.reload:
-            return self.delivery.reload_source(self.generation)
-        if self.rollback:
-            result = await self.delivery.rollback(self.rollback,self.generation)
+        if self.pending_switch:
+            if self.pending_switch == "reload_source":
+                result = self.delivery.reload_source(self.generation)
+            else:
+                result = await self.delivery.rollback(self.pending_switch, self.generation)
             if result == "blocked":
-                self.errors.append("Откат остановлен. Проверьте исходники и совместимость.")
+                self.errors.append("Переключение остановлено. Проверьте исходники и совместимость.")
             if result != "draining":
-                self.rollback = None
+                self.pending_switch = None
             return result
         if waiting:
             return await self.delivery.transition(waiting["id"],self.generation)

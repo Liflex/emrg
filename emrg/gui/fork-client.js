@@ -1,4 +1,5 @@
 const { spawn } = require('node:child_process')
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const readline = require('node:readline')
@@ -7,30 +8,63 @@ function envelope(op, payload, rid) {
   return {...payload, op, rid}
 }
 
-function connect(root) {
-  const {python,launcher} = JSON.parse(fs.readFileSync(path.join(root, 'install.json'), 'utf8'))
-  const child = spawn(python, ['-I', '-B', launcher||path.join(root,'launch.py'), 'bridge', root],
-    {cwd: root, windowsHide:true, stdio:['pipe','pipe','ignore']})
-  const pending = []
-  readline.createInterface({input:child.stdout}).on('line', line => {
-    const resolve = pending.shift()
-    if (!resolve) return
-    try { resolve(JSON.parse(line)) } catch { resolve({status:'error'}) }
-  })
-  let closed = false
-  function abort() {
-    closed = true
-    for (const resolve of pending.splice(0)) resolve({status:'offline'})
+// Include the Electron entry points and source renderer, never build output or dependencies.
+async function windowRevision(root) {
+  const hash = createHash('sha256')
+  async function visit(dir) {
+    const folder = path.join(root, dir)
+    const entries = await fs.promises.readdir(folder, {withFileTypes:true})
+    for (const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
+      const file = path.join(dir,entry.name)
+      if (entry.isDirectory()) {
+        if (dir === '' ? file === 'renderer' :
+            dir === 'renderer' ? ['src','public'].includes(entry.name) : true) await visit(file)
+      } else if (entry.isFile()) {
+        const data = await fs.promises.readFile(path.join(root,file))
+        hash.update(JSON.stringify([file,data.length])).update(data)
+      }
+    }
   }
-  child.on('close', abort)
-  child.on('error', abort)
-  child.stdin.on('error',abort)
+  await visit('')
+  return hash.digest('hex')
+}
+
+function connect(root, spawnChild=spawn, now=Date.now) {
+  const {python,launcher} = JSON.parse(fs.readFileSync(path.join(root, 'install.json'), 'utf8'))
+  let current, retryAt=0
+  function open() {
+    const pending = []
+    const child = spawnChild(python, ['-I', '-B', launcher||path.join(root,'launch.py'), 'bridge', root],
+      {cwd: root, windowsHide:true, stdio:['pipe','pipe','ignore']})
+    const bridge = {child, pending}
+    current = bridge
+    function abort() {
+      if(current !== bridge) return
+      current = undefined
+      retryAt = now()+1000
+      // A decision may have reached the controller. Never replay it on another pipe.
+      for (const resolve of pending.splice(0)) resolve({status:'offline'})
+      child.stdin.destroy()
+    }
+    child.on('close',abort)
+    child.on('error',abort)
+    child.stdin.on('error',abort)
+    child.stdout.on('error',abort)
+    readline.createInterface({input:child.stdout}).on('error',abort).on('line', line => {
+      const resolve = pending.shift()
+      if (!resolve) return
+      try { resolve(JSON.parse(line)) } catch { resolve({status:'error'}) }
+    })
+    return bridge
+  }
   return function forkRequest(op, payload, rid) {
     return new Promise(resolve => {
-      if (closed) return resolve({status:'offline'})
-      pending.push(resolve)
-      child.stdin.write(JSON.stringify(envelope(op,payload,rid))+'\n')
+      if (!current && now()<retryAt) return resolve({status:'offline'})
+      const message = JSON.stringify(envelope(op,payload,rid))+'\n'
+      const bridge = current || open()
+      bridge.pending.push(resolve)
+      bridge.child.stdin.write(message)
     })
   }
 }
-module.exports = {connect,envelope}
+module.exports = {connect,envelope,windowRevision}

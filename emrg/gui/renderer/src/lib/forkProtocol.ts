@@ -14,6 +14,7 @@ export type Snapshot = Reply & {
   messages:{sid:string;rid:string;body:string;state:string;result:string;partial:string}[]
   active:{generation:number;bundle:string;previous:string|null}
   schedule?:{feedback:string;paths:string[];due:number}
+  sourceChanged?:boolean; windowVersion?:string
   jobs:string[]; draining:boolean; errors:string[]
 }
 

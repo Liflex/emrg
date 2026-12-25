@@ -45,3 +45,30 @@ They cannot certify the behaviour of approved code. Back up the entire installat
 Конфликты и неподдержанные изменения требуют ручного разбора. Изолированная
 проверка запуска проверяет импорт и тестовое состояние. Ответственность за выполнение
 принятого кода остаётся у владельца. Сохраняйте резервную копию папки установки.
+
+## Переключение и фоновые задачи
+
+В «Провайдерах» выберите «Отключено» для самоулучшения. Уже запущенная задача
+завершится на своей модели. Расписание сохраняется. Чтобы убрать ежедневный цикл,
+выключите расписание в «Изменениях». Для отдельного чата доступен возврат
+к модели по умолчанию. Подзадачи используют модели того же провайдера.
+Каждый запуск по шаблону получает новый сеанс без общей памяти чатов.
+Выбранная модель видит шаблон и результаты разрешённого чтения файлов проекта.
+
+Перед переключением завершите команды и закройте вкладки терминала.
+При потере связи проверьте состояние карточки перед повтором решения.
+Если изменился код окна, сохраните черновики и заново запустите EMRG с ярлыка.
+В «Изменениях» показаны ревизия ядра и отдельная контрольная сумма окна.
+
+## Switching versions and scheduled tasks
+
+Select «Отключено» in the background model picker to stop future model calls.
+Existing work finishes on its original model. Disable the daily schedule separately
+in Changes. Chat overrides can return to the default. Subagents stay with the
+parent provider. Each scheduled task starts a fresh session without shared chat
+memory. Its provider receives the template and allowed project file results.
+
+Finish commands and close terminal tabs before switching. After a connection loss,
+check the card before retrying a decision. If window code changed, save drafts and
+reopen EMRG from the shortcut. Changes shows the core revision and a separate
+window checksum.

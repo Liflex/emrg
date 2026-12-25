@@ -4,7 +4,7 @@ from pathlib import Path
 
 from emrg.protocol import EvolutionLog, TaskRequest
 from emrg.server.scheduler import TaskHandler, TaskScheduler, _read_custom_template, _custom_templates
-from emrg.session import is_safe_session_id
+from emrg.session import generate_session_id, is_safe_session_id
 from .routes import resolve
 
 
@@ -32,17 +32,17 @@ class LocalHandler(TaskHandler):
         cwd = Path(self.agent_path)
         if not prompt or not cwd.is_absolute() or not cwd.is_dir():
             return "missing project or template"
-        if server._session_busy.get(self.name):
-            return "busy"
         try:
             route = resolve(runtime.profiles, "background")
         except ValueError:
             runtime.errors.append("Для фоновых задач выберите модель самоулучшения.")
             return "needs_model"
-        session = server._get_or_create_session(self.name, cwd)
-        req = TaskRequest(session_id=self.name, cwd=str(cwd), prompt=prompt,
+        # Task names can coincide with real chat IDs. Never resume a chat here.
+        sid = generate_session_id(cwd)
+        session = server._get_or_create_session(sid, cwd)
+        req = TaskRequest(session_id=sid, cwd=str(cwd), prompt=prompt,
                           sandbox="read-only", tools=["read", "glob", "grep"])
-        await server._start_turn(session, req, route=route)
+        await server._start_turn(session, req, scheduled_route=route)
         entry = EvolutionLog(timestamp=datetime.now().isoformat(), trigger=self.name,
                              work=server._last_assistant_text(session)[:800])
         self.evolutions.append(entry)

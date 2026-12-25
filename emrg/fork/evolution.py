@@ -62,7 +62,7 @@ async def cycle(db,task):
     kind,base = task["kind"],task["base"]
     trees = Trees(task["repo"],task["root"])
     current = cards.get(task["id"]) if task.get("id") else None
-    work = trees.prepare(base,uuid4().hex)
+    work = await asyncio.to_thread(trees.prepare, base, uuid4().hex)
     try:
         before = {name:read(file_at(work,name)) for name in task["paths"]}
         original = dict(task["context"], files=before)
@@ -96,7 +96,7 @@ async def cycle(db,task):
             path = file_at(work,name)
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(value.encode("utf8"))
-        trees.capture(work,list(changes),{k:before[k] for k in changes})
+        await asyncio.to_thread(trees.capture, work, list(changes), {k:before[k] for k in changes})
         authorized = (current or {}).get("authorized",list(before) if kind=="order" else [])
         inspected = await asyncio.to_thread(inspect_change,work,base,task["modules"],authorized)
         if "active" in {r[0] for r in db.execute("SELECT name FROM sqlite_master")}:
@@ -116,4 +116,4 @@ async def cycle(db,task):
         return current["id"]
     finally:
         if not any((c["bundle"] or {}).get("root") == str(work) for c in cards.all()):
-            git(trees.repo,"worktree","remove",work)
+            await asyncio.to_thread(git, trees.repo, "worktree", "remove", work)

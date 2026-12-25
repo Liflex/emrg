@@ -5,3 +5,54 @@ test('request id and operation cannot be overridden by data', () => {
   assert.deepEqual(envelope('send', {op:'decide',rid:'bad',body:'accept'}, 'a'),
     {op:'send',rid:'a',body:'accept'})
 })
+
+const {connect,windowRevision} = require('../fork-client')
+const {PassThrough} = require('node:stream')
+const {EventEmitter} = require('node:events')
+const fs = require('node:fs')
+const path = require('node:path')
+const os = require('node:os')
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'liflex-bridge-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  fs.writeFileSync(path.join(root,'install.json'),'{"python":"test"}')
+  return root
+}
+
+test('bridge loss settles outstanding calls once and never resends a decision',async t=>{
+  const children=[]
+  let time=0
+  const request = connect(fixture(t),()=>{
+    const child=Object.assign(new EventEmitter(),{stdin:new PassThrough(), stdout:new PassThrough()})
+    children.push(child)
+    return child
+  },()=>time)
+  const submitted = request('decide',{action:'accept'},'r1')
+  const snapshot = request('snapshot')
+  children[0].emit('close')
+  assert.equal((await submitted).status,'offline')
+  assert.equal((await snapshot).status,'offline')
+  assert.equal((await request('badge')).status,'offline')
+  time+=1001
+  const next=request('can_send',{sid:'one'})
+  children[0].emit('error',new Error('late'))
+  assert.equal(children.length,2)
+  assert.equal(JSON.parse(children[1].stdin.read().toString()).op,'can_send')
+  children[1].stdout.write('{"status":"ok"}\n')
+  assert.equal((await next).status,'ok')
+})
+
+test('window revision tracks TSX and Electron code, ignoring renderer output',async t=>{
+  const dir=fixture(t)
+  fs.mkdirSync(path.join(dir,'renderer','src'),{recursive:true})
+  const before=await windowRevision(dir)
+  fs.mkdirSync(path.join(dir,'renderer','dist'))
+  fs.writeFileSync(path.join(dir,'renderer','dist','index.html'),'generated')
+  assert.equal(before,await windowRevision(dir))
+  fs.writeFileSync(path.join(dir,'renderer','src','view.tsx'),'changed')
+  const changed=await windowRevision(dir)
+  assert.notEqual(changed,before)
+  fs.writeFileSync(path.join(dir,'main.js'),'changed')
+  assert.notEqual(changed,await windowRevision(dir))
+})

@@ -17,6 +17,6 @@ dialog.liflex-panel{margin:auto;width:min(940px,94vw);height:min(710px,92vh);pad
 .liflex-panel .settings,.liflex-panel .changes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:16px;margin-top:18px}
 .liflex-panel .changes{grid-template-columns:minmax(150px,27%) minmax(0,1fr)}
 .liflex-panel .queue button,.liflex-panel .queue small{display:block;text-align:left;width:100%;margin-bottom:6px;overflow-wrap:anywhere}
-.liflex-panel pre{white-space:pre-wrap;max-height:340px;overflow:auto;background:#111316;padding:12px}
+.liflex-panel pre{white-space:pre-wrap;max-height:165px;overflow:auto;background:#111316;padding:12px}
 .liflex-panel .fail{color:#ffaaa4}
 .liflex-panel .pass{color:#8fddc2}

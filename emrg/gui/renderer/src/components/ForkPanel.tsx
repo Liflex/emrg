@@ -16,16 +16,34 @@ export function ForkPanel({sid}:{sid:string|null}){
   const [confirm,rollback]=useState<Snapshot['active']>()
   const [busy,wait]=useState(false)
 
-  async function refresh(){
+  const [count,setCount]=useState(0)
+  const request=useRef(0)
+  const pending=useRef(false)
+  async function refresh(force=false){
+    if(pending.current&&!force)return
+    const seq=++request.current
+    pending.current=true
+    const open=dialog.current?.open
     try{
-      const reply=await forkRequest('snapshot') as Snapshot
+      const reply=await forkRequest(open?'snapshot':'badge') as Snapshot & {count:number}
+      if(seq!==request.current)return
       disconnect(reply.status!=='ok')
-      if(reply.status==='ok')set(reply)
-    }catch{disconnect(true)}
+      if(reply.status!=='ok')return
+      if(open){
+        set(reply)
+        setCount(reply.cards.filter(c=>['review','waiting','checking','editing'].includes(c.state)).length)
+      }else setCount(reply.count)
+    }catch{if(seq===request.current)disconnect(true)}
+    finally{if(seq===request.current)pending.current=false}
+  }
+  function show(index:number){
+    go(index)
+    dialog.current?.showModal()
+    void refresh(true)
   }
   useEffect(()=>{
-    function providers(){go(1);dialog.current?.showModal()}
-    function changes(){go(0);dialog.current?.showModal()}
+    function providers(){show(1)}
+    function changes(){show(0)}
     window.addEventListener('liflex-changes',changes)
     window.addEventListener('liflex-providers',providers)
     void refresh()
@@ -39,16 +57,17 @@ export function ForkPanel({sid}:{sid:string|null}){
   async function call(op:string,payload:Data={}){
     const reply=await forkRequest(op,payload)
     warn(({error:'Проверьте параметры и выбранную модель.',stale:'Данные изменились. Проверьте редакцию.',
+      offline:'Связь прервалась. Проверьте результат в очереди перед повтором.',
+      reopen:'Сохраните черновики и заново откройте EMRG с ярлыка.',
       reconnecting:'Идёт подключение. Повторите действие.',busy:'Дождитесь переключения.'} as Record<string,string>)[reply.status]||'')
-    await refresh()
+    await refresh(true)
     return reply
   }
-  const count=data?.cards.filter(c=>['review','waiting','checking','editing'].includes(c.state)).length
   const active=data?.active
   const back=confirm&&confirm.generation===active?.generation&&confirm.bundle===active.bundle
     &&confirm.previous===active.previous?confirm:null
   return <>
-    <button className="rail-item liflex-button" aria-label="Изменения" onClick={()=>{go(0);dialog.current?.showModal()}}>
+    <button className="rail-item liflex-button" aria-label="Изменения" onClick={()=>show(0)}>
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
         <path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/>
       </svg>
@@ -57,18 +76,22 @@ export function ForkPanel({sid}:{sid:string|null}){
     <dialog className="liflex-panel" ref={dialog} onClose={()=>rollback(undefined)} aria-label="EMRG Liflex">
       <div className="line">
         {tabs.map((name,i)=><button key={i} aria-pressed={tab===i} onClick={()=>go(i)}>{name}</button>)}
-        <small style={{marginLeft:'auto'}}>EMRG · {active?.bundle.slice(0,9)}</small>
+        <small style={{marginLeft:'auto'}}>Ядро · {active?.bundle.slice(0,9)} {data?.windowVersion&&'· Окно '+data.windowVersion}</small>
         <button aria-label="Закрыть" onClick={()=>dialog.current?.close()}>✕</button>
       </div>
+      {!data&&!offline&&<p role="status">Загружаем очередь…</p>}
       {offline&&<p role="status">Восстанавливаем соединение…</p>}
+      {data?.sourceChanged&&<p className="fail" role="alert">Изменился код интерфейса. Сохраните черновики, закройте окно и снова запустите EMRG с ярлыка. До этого решения приостановлены.</p>}
       {notice&&<p className="fail" role="alert">{notice}</p>}
       {data&&active&&<ForkContext.Provider value={{data,call}}>
-        {data.draining&&<p role="status">Обновление ожидает завершения задач и закрытия терминалов.</p>}
+        {data.draining&&<p role="status">{data.jobs.includes('terminal')
+          ?'Чтобы завершить обновление, закройте вкладки терминалов после выполнения команд.'
+          :'Обновление начнётся после завершения активных задач.'}</p>}
         {tab===0&&<>
           <div className="line">
             <button disabled={data.draining||data.jobs.includes('upstream')} onClick={()=>call('upstream')}>Проверить оригинал</button>
             <button disabled={data.draining} onClick={()=>call('reload_source',{generation:active.generation})}>Перечитать исходники</button>
-            {active.previous&&<button onClick={()=>back?void call('rollback',back).then(()=>rollback(undefined)):rollback(active)}>
+            {active.previous&&<button disabled={data.draining||offline} onClick={()=>back?void call('rollback',back).then(()=>rollback(undefined)):rollback(active)}>
               {back?'Подтвердить откат на '+back.previous?.slice(0,9):'Откатить версию'}</button>}
             <small>{data.jobs.join(' · ')}</small>
           </div>

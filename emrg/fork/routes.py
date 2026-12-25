@@ -24,6 +24,7 @@ class Route:
     key_ref: str
     context_window: int
     vision: bool
+    models: tuple[str, ...] = ()
 
     def client(self, profiles: Profiles) -> LlmClient:
         key = profiles.vault.get(self.key_ref) if self.key_ref else ""
@@ -38,4 +39,4 @@ def resolve(profiles: Profiles, scope: str, parent: Route | None = None) -> Rout
         return parent
     row = profiles.choice(scope)
     return Route(row["id"], row["model"], row["url"], row["key_ref"],
-                 row["context_window"], row["vision"])
+                 row["context_window"], row["vision"], tuple(row["models"]))

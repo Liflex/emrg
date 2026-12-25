@@ -53,3 +53,23 @@ The interactive terminal runs with the owner's permissions. Background tasks use
 custom local templates, read-only tools and the background model. Changes to the
 fork use the review queue. Remote configuration, relay, automatic publication and
 the original Git worker stay off.
+
+## Handover and context boundaries
+
+The scheduler allocates a fresh native session per run. A task-local flag omits
+the chat system prefix, dynamic context, shared memory and reflection. The selected
+background model receives the template and any permitted project tool results.
+Clearing that choice does not redirect work to a chat provider. An explicit
+subagent model must belong to the parent turn's frozen provider and model list.
+
+Only one source reload or rollback can wait at a time. Another request returns
+busy while switching or while an approved card waits. The supervisor records a
+failed source generation separately, so a second recovery attempt still knows
+which Git revision it may replace. Upstream Git operations run off the chat event
+loop. The controller verifies the preview's inputs before recording the result.
+
+Electron polls a count while Changes is closed. Desktop snapshots exclude CLI
+transcripts. A broken bridge fails outstanding calls and reconnects on a later
+request without replaying them. After a generation change the next snapshot compares
+the loaded window's source digest with the current sources. A mismatch pauses panel
+actions pending manual reopening. The open window retains unsaved drafts.

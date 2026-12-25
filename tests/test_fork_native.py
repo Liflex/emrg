@@ -138,8 +138,9 @@ def test_local_scheduler_and_private_endpoint(desktop, monkeypatch):
             await handler._refresh_record()
             called = []
 
-            async def capture(session, req, route):
-                called.append((route.provider, req.sandbox, req.prompt))
+            async def capture(session, req, scheduled_route):
+                assert session.session_id == req.session_id != "daily"
+                called.append((scheduled_route.provider, req.sandbox, req.prompt))
 
             monkeypatch.setattr(desktop, "_start_turn", capture)
             assert await handler._run_evolution_cycle() == "done"
@@ -152,4 +153,59 @@ def test_local_scheduler_and_private_endpoint(desktop, monkeypatch):
                 assert "error" in sink.frames[-1]
         finally:
             await desktop.stop()
+    asyncio.run(exercise())
+
+
+def test_scheduled_context_is_private(desktop, monkeypatch):
+    from emrg.server.daemon import EmrgServer
+    from emrg.protocol import TaskRequest
+    from emrg.fork.routes import resolve
+
+    async def exercise():
+        runtime = desktop.runtime
+        models(runtime.profiles)
+        seen, reflections = [], []
+        monkeypatch.setattr(EmrgServer, "_build_system_prompt", lambda *_: "chat-only")
+        monkeypatch.setattr(EmrgServer, "_build_context_message", lambda *_: {"memory": "chat-only"})
+        monkeypatch.setattr(EmrgServer, "_maybe_reflect_memory", lambda *_: reflections.append(True))
+
+        async def capture(server, req, ws, session, *args, **kwargs):
+            seen.append((server.llm.config.base_url, server._build_system_prompt(session),
+                         server._build_context_message(session)))
+            server._maybe_reflect_memory(session, "user", "answer")
+            server._session_busy[session.session_id] = False
+
+        monkeypatch.setattr(EmrgServer, "_run_tool_loop_locked", capture)
+        for sid, route in [("job", resolve(runtime.profiles, "background")), ("one", None)]:
+            session = desktop._get_or_create_session(sid, runtime.repo)
+            await desktop._start_turn(session, TaskRequest(session_id=sid), scheduled_route=route)
+        await asyncio.sleep(.02)
+        assert seen[0][0] == "https://gamma.invalid/v1"
+        assert "chat-only" not in seen[0][1] and seen[0][2] is None
+        assert seen[1][2] == {"memory": "chat-only"} and reflections == [True]
+        await desktop.llm.close()
+    asyncio.run(exercise())
+
+
+def test_subagent_model_pinned_to_parent_provider(desktop, monkeypatch):
+    from emrg.server.daemon import EmrgServer
+
+    async def exercise():
+        p = desktop.runtime.profiles
+        models(p)
+        p.save(dict(id="alpha", url="https://alpha.invalid/v1", models=["same", "other"]), "")
+        session = desktop._get_or_create_session("one", desktop.runtime.repo)
+
+        async def capture(server, **kwargs):
+            return server.llm.config.model, server.llm.config.base_url
+
+        monkeypatch.setattr(EmrgServer, "_run_subagent_tool", capture)
+        async with desktop._bind(session):
+            p.save(dict(id="alpha", url="https://changed.invalid/v1", models=["same", "new"]), "")
+            for name in ("other", "alpha / other"):
+                assert await desktop._run_subagent_tool(model=name) == ("other", "https://alpha.invalid/v1")
+            assert "error" in await desktop._run_subagent_tool(model="beta / same")
+            assert "error" in await desktop._run_subagent_tool(model="new")
+            assert await desktop._run_subagent_tool() == ("same", "https://alpha.invalid/v1")
+        await desktop.llm.close()
     asyncio.run(exercise())

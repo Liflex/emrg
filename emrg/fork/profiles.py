@@ -62,6 +62,12 @@ class Profiles:
                 raise ValueError("Unknown provider or model")
             self.db.execute("INSERT OR REPLACE INTO choices VALUES(?,?,?)", (scope, provider, model))
 
+    def clear(self, scope: str) -> None:
+        if scope != "background" and not scope.startswith("chat/"):
+            raise ValueError("Cannot clear this model scope")
+        with write(self.db):
+            self.db.execute("DELETE FROM choices WHERE scope=?", (scope,))
+
     def choice(self, scope: str) -> Record:
         row = self.db.execute("SELECT c.model,p.body,p.key_ref FROM choices c LEFT JOIN providers p "
                               "ON p.id=c.provider WHERE scope=?", (scope,)).fetchone()

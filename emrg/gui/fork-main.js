@@ -3,7 +3,7 @@ const path = require('node:path')
 const {pathToFileURL} = require('node:url')
 const fs = require('node:fs')
 const {spawn, fork} = require('node:child_process')
-const {connect} = require('./fork-client')
+const {connect, windowRevision} = require('./fork-client')
 
 const rootArg = process.argv.slice(1).find(p=>path.isAbsolute(p) && fs.existsSync(path.join(p,'install.json')))
 const root = path.resolve(rootArg || path.join(process.env.LOCALAPPDATA,'EMRG Liflex'))
@@ -72,11 +72,14 @@ if (!rootArg) {
       s.setPermissionRequestHandler((_w,_p,reply)=>reply(false))
       s.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},
         (_details,reply)=>reply({cancel:true}))
+      const windowVersion = cfg.source ? await windowRevision(__dirname) : null
+      let generation, sourceChanged = false
       try { if(cfg.source) await sourceRenderer() }
       catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       const request=connect(root)
       module.exports.canSend = async sid=>{
         const reply = await request('can_send',{sid})
+        if(reply.status==='offline') throw new Error('Восстанавливаем связь с EMRG. Повторите отправку.')
         if(reply.status==='needs_model') throw new Error('Выберите модель в разделе «Провайдеры».')
         if(reply.status!=='ok') throw new Error('Обновление EMRG. Повторите после переключения.')
       }
@@ -85,18 +88,29 @@ if (!rootArg) {
         if(result.status!=='ok') throw new Error('Session storage temporarily unavailable')
         return result.path
       }
-      const allowed=new Set(['snapshot','provider','select','module','improve','unschedule','upstream',
+      const allowed=new Set(['badge','snapshot','provider','select','module','improve','unschedule','upstream',
         'decide','comment','rollback','reload_source'])
       ipcMain.handle('liflex',(event,op,payload,rid)=>{
         if(event.senderFrame!==getWindow()?.webContents.mainFrame || event.senderFrame.url!==page ||
             !allowed.has(op)) return {status:'denied'}
-        return request(op,payload,rid).then(result=>{
+        if(sourceChanged && !['snapshot','badge'].includes(op)) return {status:'reopen'}
+        return request(op,{...payload,desktop:true},rid).then(async result=>{
+          if(cfg.source && op==='snapshot' && result.status==='ok'){
+            if(generation!==result.active.generation){
+              const current = await windowRevision(__dirname).catch(()=>null)
+              sourceChanged = current!==windowVersion
+              if(current) generation = result.active.generation
+            }
+            result.windowVersion = windowVersion.slice(0,9)
+            result.sourceChanged = sourceChanged
+          }
           if(op==='select' && result.status==='ok'){
             if(payload.scope==='default') void refreshProfile()
             if(payload.scope.startsWith('chat/')){
               const sid=payload.scope.slice(5)
               getWindow()?.webContents.send('emrg:event',{type:'session_model_set',sid,
-                data:{type:'session_model_set',session_id:sid,model:payload.provider+' / '+payload.model}})
+                data:{type:'session_model_set',session_id:sid,inherits_global:!!payload.clear,
+                  model:payload.clear?'':payload.provider+' / '+payload.model}})
             }
           }
           return result

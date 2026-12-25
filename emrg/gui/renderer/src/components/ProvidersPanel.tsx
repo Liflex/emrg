@@ -6,10 +6,14 @@ export function PickModel({scope,label}:{scope:string;label:string}){
   const choice=data.choices.find(x=>x.scope===scope)
   return <label>{label}<select aria-label={label} value={choice?JSON.stringify([choice.provider,choice.model]):''}
     onChange={e=>{
+      if(!e.target.value){
+        void call('select',{scope,clear:true})
+        return
+      }
       const [provider,model]=JSON.parse(e.target.value)
       void call('select',{scope,provider,model})
     }}>
-    <option value="" disabled>{scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
+    <option value="" disabled={scope==='default'}>{scope==='background'?'Отключено':scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
     {data.providers.flatMap(p=>p.models.map(model=>{
       const key=JSON.stringify([p.id,model])
       return <option key={key} value={key}>{p.id} / {model}</option>

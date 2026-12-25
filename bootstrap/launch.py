@@ -120,6 +120,12 @@ def request(root,data):
 def restore(root):
     with closing(sqlite3.connect(root/"local"/"control.sqlite3")) as db,db:
         db.execute("BEGIN IMMEDIATE")
+        # Keep the exact failed checkout across crashes. previous must remain
+        # empty after recovery so another startup failure cannot toggle versions.
+        db.execute("CREATE TABLE IF NOT EXISTS recovery_source("
+                   "generation INTEGER PRIMARY KEY, failed TEXT NOT NULL)")
+        db.execute("INSERT OR REPLACE INTO recovery_source SELECT generation+1,bundle "
+                   "FROM active WHERE phase='restoring' AND previous IS NOT NULL")
         changed = db.execute("UPDATE active SET bundle=previous,previous=NULL,"
             "generation=generation+1 WHERE phase='restoring' AND previous IS NOT NULL")
         return bool(changed.rowcount)
@@ -152,9 +158,17 @@ def select_source(root,cfg,generation):
     if dbfile.exists():
         with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True)) as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='active'").fetchone():
-                row = db.execute("SELECT phase,previous,bundle FROM active").fetchone()
+                row = db.execute("SELECT phase,previous,bundle,generation FROM active").fetchone()
                 if row and row[0]=="restoring":
-                    source_checkout(repo,row[1],row[2],generation)
+                    if row[3] != generation:
+                        raise ValueError("Stale source generation")
+                    previous = row[1]
+                    if previous is None and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='recovery_source'").fetchone():
+                        recovery = db.execute("SELECT failed FROM recovery_source WHERE generation=?",
+                                              (generation,)).fetchone()
+                        previous = recovery[0] if recovery else None
+                    source_checkout(repo,previous,row[2],generation)
     return str(repo)
 
 
