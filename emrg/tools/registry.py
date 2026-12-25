@@ -7,6 +7,7 @@ so the registry is safe for concurrent access without locks.
 
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 from emrg.server.tool_schedule import BATCH_NUM_PARAM, BATCH_NUM_SCHEMA
@@ -36,6 +37,9 @@ class ToolRegistry:
 
     def register(self, executor: ToolExecutor) -> None:
         """Register a tool executor. Must be called before server starts."""
+        if os.environ.get("EMRG_FORK_HOME"):
+            # The fork uses the isolated dispatcher, never host tool executors.
+            return
         name = executor.definition().name
         self._tools[name] = executor
 
