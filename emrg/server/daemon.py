@@ -1219,6 +1219,7 @@ def build_tool_registry(
     run_touch_session_cb=None,
     run_recall_message_cb=None,
     run_session_model_cb=None,
+    desktop_tools=False,
 ) -> ToolRegistry:
     """The daemon's tool set, built in one place so that its size is a reading.
 
@@ -1240,7 +1241,7 @@ def build_tool_registry(
         the host's, which is what the daemon wants and what a test overrides.
     :returns: the populated registry.
     """
-    tools = ToolRegistry()
+    tools = ToolRegistry(desktop_tools=desktop_tools)
     # Which shell this platform mounts — and, on POSIX, which of the two
     # executors answers to the name `bash`.  The gate is composition data
     # rather than a runtime branch (design §14.2 layer 6): Windows has no
@@ -1367,6 +1368,7 @@ class EmrgServer:
         mcp_config: McpConfig | None = None,
         startup_error: StartupConfigError | None = None,
         sandbox_config: SandboxConfig | None = None,
+        desktop_tools: bool = False,
     ) -> None:
         # ``runtime_dir`` is the caller's own data root, for a server that must not
         # touch the host's (a test's): the default is the one global root every other
@@ -1565,6 +1567,7 @@ class EmrgServer:
             run_touch_session_cb=self._run_touch_session_tool,
             run_recall_message_cb=self._run_recall_message_tool,
             run_session_model_cb=self._run_session_model_tool,
+            desktop_tools=desktop_tools,
         )
         logger.info("tools registered: %s", self.tools.names)
 
@@ -2220,6 +2223,8 @@ class EmrgServer:
                 # before every handler, so each message type that can name a session is covered by
                 # construction — a list of types would be a list to keep in step with the dispatch
                 # below, and the one it forgot would fail silently.
+                if hasattr(self, "_desktop_admit") and not await self._desktop_admit(data, ws):
+                    continue
                 _remote = _relay_split_remote(str(data.get("session_id") or ""))
                 if _remote is not None and self._relay is not None:
                     await self._relay.carry(ws, _remote[0], _remote[1], data)

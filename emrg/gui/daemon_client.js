@@ -384,6 +384,14 @@ class DaemonClient {
   // ~/.emrg/global/emrgd.token（#884 后唯一位置）。文件仅含单行 token；端口一律用
   // EMRGD_PORT 常量。返回 {token, source, port} 或 null。
   _readPortToken() {
+    if (process.env.EMRG_FORK_HOME) {
+      try {
+        const {port,token,generation} = JSON.parse(fs.readFileSync(path.join(process.env.EMRG_FORK_HOME,"desktop.json"),"utf8"));
+        if (Number.isInteger(port) && port > 0 && port <= 65535 && token && Number.isInteger(generation))
+          return {port,token,source:"local",generation};
+      } catch { /* supervisor is switching versions */ }
+      return null;
+    }
     const tryRead = (file) => {
       try {
         const text = fs.readFileSync(file, "utf8");
@@ -404,7 +412,7 @@ class DaemonClient {
     const pt = this._readPortToken();
     if (!pt) return Promise.resolve(false);
     return new Promise((resolve) => {
-      const sock = net.connect({ host: "127.0.0.1", port: EMRGD_PORT, timeout: timeoutMs });
+      const sock = net.connect({ host: "127.0.0.1", port: pt.port, timeout: timeoutMs });
       sock.once("connect", () => { sock.destroy(); resolve(true); });
       sock.once("error", () => { sock.destroy(); resolve(false); });
       sock.once("timeout", () => { sock.destroy(); resolve(false); });
@@ -837,6 +845,7 @@ class DaemonClient {
   }
 
   async ensureConnected({ skipStart = false } = {}) {
+    if (process.env.EMRG_FORK_HOME) skipStart = true;
     // Rant 2026-08-09T18:47:37：1. 读 token 文件（固定规范 ~/.emrg）→
     // 无则拉 daemon；spawn 失败先探测已有 daemon，活着直接复用，不再盲报
     // "failed to start after 3 attempts"。每步打结构化诊断日志（B1-B5）。
@@ -864,7 +873,7 @@ class DaemonClient {
 
     // 2. ws 连接（G43 stale token：连接失败删文件重拉一次）
     try {
-      this.ws = new WebSocket(`ws://127.0.0.1:${EMRGD_PORT}`, { maxPayload: MAX_PAYLOAD });
+      this.ws = new WebSocket(`ws://127.0.0.1:${port}`, { maxPayload: MAX_PAYLOAD });
     } catch (e) {
       // ws 构造一般异步失败；在 open 事件处理
       throw e;
@@ -878,6 +887,7 @@ class DaemonClient {
       // 直接 unlink 会把健康 daemon 的 token 文件删掉 → 僵尸态（daemon 活着、
       // scheduler 永远 cannot connect、PID 锁挡住新 spawn）。只有 daemon 真死
       // 了才删+重拉。
+      if (process.env.EMRG_FORK_HOME) { this.ws.close(); throw e; }
       if (await this._daemonProcessAlive()) {
         this.logger.warn(
           `[gui] ws connect failed: ${e.message} — daemon port alive, keeping token file (transient)`

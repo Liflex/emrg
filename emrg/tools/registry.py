@@ -32,12 +32,13 @@ def with_batch_num(parameters: dict | None) -> dict:
 class ToolRegistry:
     """Registry of all available tools. Read-only after init."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, desktop_tools=False) -> None:
+        self._desktop_tools = desktop_tools
         self._tools: dict[str, ToolExecutor] = {}
 
     def register(self, executor: ToolExecutor) -> None:
         """Register a tool executor. Must be called before server starts."""
-        if os.environ.get("EMRG_FORK_HOME"):
+        if os.environ.get("EMRG_FORK_HOME") and not self._desktop_tools:
             # The fork uses the isolated dispatcher, never host tool executors.
             return
         name = executor.definition().name

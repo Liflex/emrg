@@ -32,6 +32,7 @@ export interface IconRailProps {
   onSwitchView: (view: SidebarViewId) => void;
   /** The daemon dot: filled while this client holds a connection. */
   connected?: boolean;
+  children?: ReactNode;
 }
 
 interface RailItem {
@@ -111,7 +112,7 @@ const SUN = svg(
   </>,
 );
 
-export function IconRail({ activeView, onSwitchView, connected = false }: IconRailProps) {
+export function IconRail({ activeView, onSwitchView, children, connected = false }: IconRailProps) {
   const { t } = useI18n();
   const { resolved, setMode } = useTheme();
 
@@ -150,6 +151,7 @@ export function IconRail({ activeView, onSwitchView, connected = false }: IconRa
         <EmrgMark size={32} />
       </div>
       {ITEMS.map(button)}
+      {children}
       <div className="rail-spacer" />
       <button
         type="button"

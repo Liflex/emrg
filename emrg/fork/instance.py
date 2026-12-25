@@ -244,7 +244,10 @@ class Runtime:
 
 
 async def serve(root,generation):
+    from .native import DesktopServer
     runtime = Runtime(root,generation)
+    desktop = DesktopServer(runtime)
+    await desktop.start()
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()
     server = Listener(address(root),family="AF_PIPE",authkey=(root/"control.key").read_bytes())
@@ -280,12 +283,14 @@ async def serve(root,generation):
                         conn.send_bytes(json.dumps(reply,ensure_ascii=False).encode())
                     except OSError:
                         pass
+            desktop.sync_activity()
             if not runtime.quit and await runtime.tick() == "restoring":
                 runtime.quit = True
                 return 42
         return 0
     finally:
         server.close()
+        await desktop.stop()
         runtime.db.close()
 
 

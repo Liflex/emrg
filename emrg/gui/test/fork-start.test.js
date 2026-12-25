@@ -4,8 +4,11 @@ const fs=require('node:fs')
 test('the prepared window neither builds nor downloads', () => {
   const script=fs.readFileSync(require.resolve('../fork-main'),'utf8')
   assert.doesNotMatch(script,/npm|autoUpdater|loadURL|fetch\(/)
-  assert.match(script,/requestSingleInstanceLock/)
-  assert.match(script,/loadFile/)
+  assert.match(script,/require\('\.\/main\.js'\)/)
+  const main=fs.readFileSync(require.resolve('../main'),'utf8')
+  assert.match(main,/requestSingleInstanceLock/)
+  assert.match(main,/loadURL\(personal.page\)/)
+  assert.match(fs.readFileSync(require.resolve('../renderer/source.mjs'),'utf8'),/write:false/)
 })
 test('launcher strips incompatible Node runtime options',()=>{
   const text=fs.readFileSync(require('node:path').resolve(__dirname,'../../../bootstrap/launch.py'),'utf8')

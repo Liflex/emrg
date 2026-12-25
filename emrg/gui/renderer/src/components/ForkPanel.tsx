@@ -1,0 +1,103 @@
+import {useEffect,useRef,useState} from 'react'
+import {ChangesPanel} from './ChangesPanel'
+import {ModulesPanel} from './ModulesPanel'
+import {PickModel,ProvidersPanel} from './ProvidersPanel'
+import {ForkContext} from '../lib/forkContext'
+import {forkRequest,type Data,type Snapshot} from '../lib/forkProtocol'
+
+const tabs = ['Изменения','Провайдеры','Модули']
+
+export function ForkPanel({sid}:{sid:string|null}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  const [data,set]=useState<Snapshot>()
+  const [tab,go]=useState(0)
+  const [notice,warn]=useState('')
+  const [offline,disconnect]=useState(false)
+  const [confirm,rollback]=useState<Snapshot['active']>()
+  const [busy,wait]=useState(false)
+
+  async function refresh(){
+    try{
+      const reply=await forkRequest('snapshot') as Snapshot
+      disconnect(reply.status!=='ok')
+      if(reply.status==='ok')set(reply)
+    }catch{disconnect(true)}
+  }
+  useEffect(()=>{
+    function providers(){go(1);dialog.current?.showModal()}
+    window.addEventListener('liflex-providers',providers)
+    void refresh()
+    const timer=setInterval(refresh,2000)
+    return ()=>{clearInterval(timer);window.removeEventListener('liflex-providers',providers)}
+  },[])
+  async function call(op:string,payload:Data={}){
+    const reply=await forkRequest(op,payload)
+    warn(({error:'Проверьте параметры и выбранную модель.',stale:'Данные изменились. Проверьте редакцию.',
+      reconnecting:'Идёт подключение. Повторите действие.',busy:'Дождитесь переключения.'} as Record<string,string>)[reply.status]||'')
+    await refresh()
+    return reply
+  }
+  const count=data?.cards.filter(c=>['review','waiting','checking','editing'].includes(c.state)).length
+  const active=data?.active
+  const back=confirm&&confirm.generation===active?.generation&&confirm.bundle===active.bundle
+    &&confirm.previous===active.previous?confirm:null
+  return <>
+    <button className="rail-item liflex-button" aria-label="Изменения" onClick={()=>{go(0);dialog.current?.showModal()}}>
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/>
+      </svg>
+      {!!count&&<sup>{count}</sup>}<span className="rail-tip" role="tooltip">Изменения</span>
+    </button>
+    <dialog className="liflex-panel" ref={dialog} onClose={()=>rollback(undefined)} aria-label="EMRG Liflex">
+      <div className="line">
+        {tabs.map((name,i)=><button key={i} aria-pressed={tab===i} onClick={()=>go(i)}>{name}</button>)}
+        <small style={{marginLeft:'auto'}}>EMRG · {active?.bundle.slice(0,9)}</small>
+        <button aria-label="Закрыть" onClick={()=>dialog.current?.close()}>✕</button>
+      </div>
+      {offline&&<p role="status">Восстанавливаем соединение…</p>}
+      {notice&&<p className="fail" role="alert">{notice}</p>}
+      {data&&active&&<ForkContext.Provider value={{data,call}}>
+        {data.draining&&<p role="status">Обновление ожидает завершения задач и закрытия терминалов.</p>}
+        {tab===0&&<>
+          <div className="line">
+            <button disabled={data.draining||data.jobs.includes('upstream')} onClick={()=>call('upstream')}>Проверить оригинал</button>
+            <button disabled={data.draining} onClick={()=>call('reload_source',{generation:active.generation})}>Перечитать исходники</button>
+            {active.previous&&<button onClick={()=>back?void call('rollback',back).then(()=>rollback(undefined)):rollback(active)}>
+              {back?'Подтвердить откат на '+back.previous?.slice(0,9):'Откатить версию'}</button>}
+            <small>{data.jobs.join(' · ')}</small>
+          </div>
+          {data.schedule&&<p>Ежедневно · {data.schedule.paths.join(', ')} <button onClick={()=>call('unschedule')}>Выключить расписание</button></p>}
+          {data.errors.length>0&&<p className="fail">{data.errors.at(-1)}</p>}
+          <details><summary>Предложить правку или запустить самоулучшение</summary>
+            <form onSubmit={async e=>{
+              e.preventDefault()
+              const form=e.currentTarget
+              const f=new FormData(form)
+              const kind=f.get('kind')
+              wait(true)
+              try{
+                const r=await call('improve',{kind,dialog:sid||'main',daily:kind==='feedback'&&f.has('daily'),
+                  feedback:f.get('feedback'),paths:String(f.get('paths')).split(',').map(p=>p.trim()).filter(Boolean)})
+                if(r.status==='ok')form.reset()
+              }finally{wait(false)}
+            }}>
+              <label>Файлы через запятую<input required name="paths" placeholder="emrg/agent.py"/></label>
+              <label>Задача<textarea required name="feedback"/></label>
+              <div className="line">
+                <select name="kind" aria-label="Режим работы"><option value="order">Поручить правку</option>
+                  <option value="feedback">Цикл самоулучшения</option></select>
+                {!data.schedule&&<label><input type="checkbox" name="daily"/> Повторять цикл каждые сутки</label>}
+                <button className="primary" disabled={busy||data.draining||!data.choices.some(c=>c.scope==='background')}>Подготовить</button>
+              </div>
+              <PickModel scope="background" label="Фоновая модель"/>
+            </form>
+          </details>
+          <ChangesPanel cards={data.cards} selected={null} decide={(id,rev,version,action,comment,scope)=>
+            call('decide',{id,rev,version,action,comment,scope})}/>
+        </>}
+        {tab===1&&<>{sid&&<PickModel scope={'chat/'+sid} label="Текущий чат"/>}<ProvidersPanel/></>}
+        {tab===2&&<ModulesPanel/>}
+      </ForkContext.Provider>}
+    </dialog>
+  </>
+}

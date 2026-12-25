@@ -1373,7 +1373,11 @@ export function SettingsPanel({
         )}
 
         {/* ── 模型服务 ── */}
-        {tab === "model" && (
+        {tab === "model" && window.liflex && <div className="panel-tab-body" data-settings-body="model">
+          <button type="button" className="btn btn-primary" onClick={()=>window.dispatchEvent(new Event("liflex-providers"))}>Провайдеры и модели</button>
+          <p>Профили хранятся на этом компьютере.</p>
+        </div>}
+        {tab === "model" && !window.liflex && (
           <div className="panel-tab-body" data-settings-body="model" data-testid="settings-body-model">
             {/* 这台机器一次用一个配置（profile）。登录卡走完第二步之后，这里是唯一的入口：
                 0.3.105 之前设置里一处也没有，换配置只能改文件。 */}
@@ -2001,7 +2005,7 @@ export function SettingsPanel({
           </div>
         </div>
 
-        <div className="panel-actions" style={{ display: "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
+        <div className="panel-actions" style={{ display: window.liflex ? "none" : "flex", gap: 8, justifyContent: "flex-end", marginTop: 12 }}>
           <button type="button" className="btn btn-primary" data-testid="settings-save" disabled={busy} onClick={saveSettings}>
             {t("settings.save")}
           </button>

@@ -13,6 +13,7 @@ import type { AgentRec, RantRec, TaskRec } from "../lib/workspaceView";
 import type { SessionRow } from "../lib/openSession";
 import { machineIdOfRemote, resolveEntryTitle, sessionLabel, type SessionInfo } from "../lib/sidebar";
 import { SessionColumn } from "./SessionColumn";
+import { ForkPanel } from "./ForkPanel";
 import { IconRail } from "./IconRail";
 import { StatusBand } from "./StatusBand";
 import { ModelChip } from "./ModelChip";
@@ -1632,7 +1633,9 @@ export function Shell() {
         onClose={() => setRanking(null)}
       />
       <div className="react-shell-body">
-        <IconRail activeView={activeView} onSwitchView={switchView} />
+        <IconRail activeView={activeView} onSwitchView={switchView} connected={!!appState.connected}>
+          {window.liflex && <ForkPanel sid={activeSid} />}
+        </IconRail>
         {leftOpen ? (
           <>
             <aside

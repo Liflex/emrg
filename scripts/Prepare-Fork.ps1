@@ -29,7 +29,7 @@ try {
   $env:UV_PROJECT_ENVIRONMENT=$previous
 }
 $python=Join-Path $Root 'venv\Scripts\python.exe'
-foreach($p in @($python,"$gui\node_modules\electron\dist\electron.exe","$gui\renderer\dist\fork.html")){
+foreach($p in @($python,"$gui\node_modules\electron\dist\electron.exe","$gui\renderer\dist\index.html")){
   if(!(Test-Path -LiteralPath $p)){throw "Missing $p"}
 }
 & $python -I -B -c "import sys; sys.path.insert(0,sys.argv[1]); import emrg.fork.instance" $tree

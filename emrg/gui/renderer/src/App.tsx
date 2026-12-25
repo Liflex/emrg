@@ -43,7 +43,7 @@ export function App() {
         <DaemonBridgeProvider>
           <Shell />
           {/* 未配置的机器上这一屏压在最前面：登录 → 选 profile → 填 Key。能用了它自己消失。 */}
-          <LoginGateMount />
+          {!window.liflex && <LoginGateMount />}
         </DaemonBridgeProvider>
       </I18nProvider>
     </ErrorBoundary>

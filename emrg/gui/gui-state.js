@@ -35,7 +35,7 @@ function projectNameOf(projectPath) {
 }
 
 function guiStatePath(homeDir) {
-  return path.join(homeDir, ".emrg", "global", "gui_state.json");
+  return path.join(process.env.EMRG_FORK_HOME || path.join(homeDir, ".emrg"), "global", "gui_state.json");
 }
 
 // 远程会话的目录在拥有它的那台机器上，所以切过去时 `openSession` 拿到的路径是空串

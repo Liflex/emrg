@@ -12,7 +12,7 @@ export function ChangesPanel({cards,selected,decide}:ChangesProps){
   const [picked,pick]=useState(selected)
   const c=cards.find(x=>x.id===picked)??cards[0]
   if(!c) return <div className="empty"><h2>Пока нет предложений</h2>
-    <p>Поручите правку в чате или проверьте обновления оригинала.</p></div>
+    <p>Поручите правку выше или проверьте обновления оригинала.</p></div>
   return <section className="changes">
     <div className="queue">{cards.map(x=>
       <button key={x.id} aria-pressed={x.id===c.id} onClick={()=>pick(x.id)}>

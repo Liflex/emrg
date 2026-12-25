@@ -6,6 +6,12 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+if (process.argv.includes("--liflex-desktop")) {
+  contextBridge.exposeInMainWorld("liflex", {
+    request: (op, payload, rid) => ipcRenderer.invoke("liflex", op, payload, rid),
+  });
+}
+
 const api = {
   init: () => ipcRenderer.invoke("emrg:init"),
   sendMessage: (payload) => ipcRenderer.invoke("emrg:sendMessage", payload),

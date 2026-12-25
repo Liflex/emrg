@@ -1,0 +1,236 @@
+"""Run EMRG's real session protocol in the installation controller's event loop."""
+import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+import json
+from pathlib import Path
+import secrets
+
+from websockets.asyncio.server import serve
+
+from emrg.config import LlmConfig
+from emrg.mcp import McpConfig
+from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer
+from emrg.server.model_scope import ModelChoice
+from emrg.server.tool_types import ToolResult
+from .routes import resolve
+
+
+_binding = ContextVar("native_turn", default=None)
+_workspace = ContextVar("native_workspace", default=None)
+
+
+class ProjectTool:
+    """Only the project selected in EMRG is available to model file tools."""
+
+    def __init__(self, tool, runtime):
+        self.tool = tool
+        self.runtime = runtime
+
+    def definition(self):
+        return self.tool.definition()
+
+    async def execute(self, arguments):
+        name = self.definition().name
+        root = _workspace.get()
+        try:
+            if not root or not arguments.get("file_path"):
+                raise ValueError
+            path = (root / arguments["file_path"]).resolve()
+            parts = path.relative_to(root).parts
+            if (path.is_relative_to(self.runtime.root.resolve())
+                    or any(p.lower() in {".git", ".emrg", ".ssh", ".aws", ".venv", ".superpowers"}
+                           or p.lower().startswith(".env") or ":" in p for p in parts)
+                    or (path.is_file() and path.stat().st_nlink != 1)
+                    or (name != "read" and path.is_relative_to(self.runtime.repo.resolve()))):
+                raise ValueError
+        except (OSError, RuntimeError, ValueError, TypeError):
+            return ToolResult(name=name, content="Outside project permissions. Use Changes for EMRG edits.", error=True)
+        return await self.tool.execute(dict(arguments, file_path=str(path), workspace=str(root)))
+
+
+class DesktopServer(EmrgServer):
+    def __init__(self, runtime):
+        self.runtime = runtime
+        super().__init__(LlmConfig(base_url="http://127.0.0.1:0", model=""),
+                         mcp_config=McpConfig(enabled=False), desktop_tools=True)
+        self._auth_token = secrets.token_urlsafe(32)
+        self._config_service_auth = lambda: None
+        self._running = True
+        self._hold = None
+        for name in list(self.tools.names):
+            if name in {"read", "write", "edit"}:
+                self.tools.register(ProjectTool(self.tools.get(name), runtime))
+            elif name not in {"subagent", "submit_rant"}:
+                self.tools.unregister(name)
+
+    @property
+    def llm(self):
+        binding = _binding.get()
+        return binding[1] if binding else self._empty
+
+    @llm.setter
+    def llm(self, client):
+        self._empty = client
+
+    def _latest_release_reading(self):
+        return None
+
+    def _log_llm_exchange(self, *args, **kwargs):
+        pass
+
+    async def _apply_active_profile(self):
+        return None
+
+    def _route(self, sid):
+        return resolve(self.runtime.profiles, "chat/" + sid if sid else "default")
+
+    def _choice_for_session(self, session):
+        sid = session.session_id if session else ""
+        try:
+            route = _binding.get()[0] if _binding.get() else self._route(sid)
+        except ValueError:
+            return ModelChoice(context_window=131072)
+        explicit = self.runtime.db.execute("SELECT 1 FROM choices WHERE scope=?", ("chat/" + sid,)).fetchone()
+        return ModelChoice(f"{route.provider} / {route.model}", route.model, route.context_window,
+                           route.vision, "entry", not explicit)
+
+    @asynccontextmanager
+    async def _bind(self, session):
+        client = None
+        token = None
+        if not _binding.get():
+            route = self._route(session.session_id)
+            client = route.client(self.runtime.profiles)
+            token = _binding.set((route, client))
+        project = _workspace.set(Path(session.cwd).resolve())
+        try:
+            yield
+        finally:
+            _workspace.reset(project)
+            if token is not None:
+                _binding.reset(token)
+                await client.close()
+
+    def _start_turn(self, session, req, ws=None):
+        # A queued inbox entry is a new turn even when its predecessor wakes it.
+        route = self._route(session.session_id)
+        client = route.client(self.runtime.profiles)
+        activity = self.runtime.activity
+        ticket = activity.enter("chat", self._hold)
+        token = _binding.set((route, client))
+        try:
+            task = super()._start_turn(session, req, ws)
+        except BaseException:
+            activity.leave(ticket)
+            asyncio.create_task(client.close())
+            raise
+        finally:
+            _binding.reset(token)
+
+        async def finish():
+            try:
+                reflection = self._memory_tasks.get(session.session_id)
+                if reflection:
+                    await asyncio.gather(reflection, return_exceptions=True)
+                await client.close()
+            finally:
+                activity.leave(ticket)
+        task.add_done_callback(lambda _: asyncio.create_task(finish()))
+        self.sync_activity()
+        return task
+
+    async def _run_tool_loop_locked(self, req, ws, session, *args, **kwargs):
+        async with self._bind(session):
+            await super()._run_tool_loop_locked(req, ws, session, *args, **kwargs)
+
+    async def _handle_compact(self, session, ws):
+        async with self._bind(session):
+            await super()._handle_compact(session, ws)
+
+    async def _handle_list_models(self, ws, session_id="", cwd=""):
+        models = [dict(name=p["id"] + " / " + m, context_window=p["context_window"], vision=p["vision"])
+                  for p in self.runtime.profiles.list_public() for m in p["models"]]
+        session = self._get_or_create_session(session_id, Path(cwd)) if session_id and cwd else None
+        choice = self._choice_for_session(session)
+        await self._send(ws, dict(type="models_list", models=models, current=choice.name,
+                                  session_id=session_id, inherits_global=choice.inherits_global))
+
+    async def _handle_set_model(self, model_name, ws, session_id="", cwd=""):
+        scope = "chat/" + session_id if session_id else "default"
+        if not model_name and session_id:
+            with self.runtime.db:
+                self.runtime.db.execute("DELETE FROM choices WHERE scope=?", (scope,))
+        else:
+            provider, _, model = model_name.partition(" / ")
+            try:
+                self.runtime.profiles.select(scope, provider, model)
+            except ValueError:
+                await self._send(ws, dict(error="Unknown local model", session_id=session_id))
+                return
+        if session_id:
+            frame = self._set_session_model(session_id, cwd, model_name)
+            await self._send(ws, frame)
+            await self._broadcast(session_id, frame)
+        else:
+            await self._send(ws, dict(type="model_set", model=model_name))
+
+    async def _desktop_admit(self, data, ws):
+        kind = data.get("type")
+        sid = data.get("session_id") or ""
+        if self.runtime.activity.draining and kind in {"task", "compact", "terminal_open"}:
+            await self._send(ws, dict(error="Обновление EMRG. Повторите после переключения.", session_id=sid))
+            return False
+        if kind in {"task", "compact"}:
+            try:
+                self._route(sid)
+            except ValueError:
+                await self._send(ws, dict(error="Выберите модель в разделе «Провайдеры».", session_id=sid))
+                return False
+        return True
+
+    async def _process_message(self, msg, ws):
+        kind = msg.get("type", "")
+        if kind == "list_machines":
+            return await self._send(ws, dict(type="machines_list", machines=[], linked=False))
+        if (kind in CONFIG_SERVICE_MESSAGE_TYPES or kind.startswith("github_") or kind in {
+                "get_config", "set_config", "put_profile", "delete_profile", "switch_profile",
+                "init_auto_evolve", "shutdown", "check_update", "skills_update", "skills_install",
+                "skills_available", "set_mcp", "trigger_task", "task_vibe_check", "deliver"}):
+            return await self._send(ws, dict(error="Unavailable in local mode", session_id=msg.get("session_id")))
+        if kind in {"terminal_open", "compact", "save_attachment", "save_image", "write_file"}:
+            if self.runtime.activity.draining:
+                return await self._send(ws, dict(error="Updating EMRG"))
+            ticket = self.runtime.activity.enter(kind)
+            try:
+                return await super()._process_message(msg, ws)
+            finally:
+                self.sync_activity()
+                self.runtime.activity.leave(ticket)
+        return await super()._process_message(msg, ws)
+
+    def sync_activity(self):
+        active = (any(self._session_busy.values()) or self._pending_approvals
+                  or any(not t.done() for t in self._memory_tasks.values())
+                  or any(t.alive for group in self._terminals._terms.values() for t in group.values()))
+        if active and not self._hold:
+            self._hold = self.runtime.activity.enter("EMRG")
+        elif not active and self._hold:
+            self.runtime.activity.leave(self._hold)
+            self._hold = None
+
+    async def start(self):
+        self.socket = await serve(self._handle_client, "127.0.0.1", 0, origins=[None],
+                                  max_size=64 * 1024 * 1024)
+        endpoint = self.runtime.root / "local" / "desktop.json"
+        tmp = endpoint.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(port=self.socket.sockets[0].getsockname()[1],
+                                       token=self._auth_token, generation=self.runtime.generation)), encoding="utf-8")
+        tmp.replace(endpoint)
+
+    async def stop(self):
+        self._running = False
+        self.socket.close()
+        await self.socket.wait_closed()
+        self._terminals.shutdown()
+        await self._empty.close()

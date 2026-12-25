@@ -66,6 +66,8 @@ const themeSetting = require("./theme_setting");
 const configFields = require("./config_fields");
 // 窗口标题的唯一组合规则（issue #3040）：main 进程只调它，绝不自己拼标题字符串。
 const { APP_NAME } = require("./window-title");
+const personal = process.env.EMRG_FORK_HOME ? require("./fork-main") : null;
+const stateRoot = process.env.EMRG_FORK_HOME || path.join(os.homedir(), ".emrg");
 const APP_VERSION = require("./package.json").version;
 // 服务给账号里第一份配置起的名字（`remote_config.DEFAULT_PROFILE`）。界面上「新建 profile」
 // 不填名字时用它，所以两个进程说的是同一个词，而不是各写一个字符串。
@@ -185,7 +187,7 @@ if (!app.requestSingleInstanceLock()) {
 function main() {
   const logger = createLogger();
   const remoteImages = createRemoteImages({
-    cacheRoot: path.join(os.homedir(), ".emrg", "global", "remote-images"),
+    cacheRoot: path.join(stateRoot, "global", "remote-images"),
     logger,
   });
   /**
@@ -209,7 +211,7 @@ function main() {
   let win = null;
   let connManager = null; // P2（rant 15:07:19）：连接管理器 = daemon 生命周期唯一 owner
   // Rant 2026-08-20T16:03:31：GUI"工作目录"概念已删除——无项目上下文时的兜底 cwd 固定为 home。
-  const DEFAULT_CWD = os.homedir();
+  const DEFAULT_CWD = personal?.repo || os.homedir();
   let configExists = false;
   let currentSessionId = null;
   // 远程会话的两个根目录（sid → {agentRoot, sessionRoot}），由拥有该会话的那台机器回答
@@ -244,7 +246,7 @@ function main() {
   // 这台机器上的界面能不能自己把新版本装上（宿主 2026-12-23）：三个平台的安装版都能 ——
   // Windows 解压安装树 zip、macOS 跑 pkg、Linux 换掉正在运行的 AppImage。源码模式没有可
   // 覆盖的安装目录，不该弹点得动的按钮。
-  const SELF_UPDATE = app.isPackaged
+  const SELF_UPDATE = !personal && app.isPackaged
     && (process.platform === "win32" || process.platform === "darwin" || process.platform === "linux");
   const HEARTBEAT_MS = 15_000;
   // P4（rant 15:07:19）：跨项目打开的会话状态——sid → {projectName, projectPath,
@@ -266,7 +268,7 @@ function main() {
     const known = openSessions.get(sessionId)?.projectPath;
     if (known) return known;
     try {
-      const idx = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".emrg", "global", "sessions_index.json"), "utf8"));
+      const idx = JSON.parse(fs.readFileSync(path.join(stateRoot, "global", "sessions_index.json"), "utf8"));
       const dir = idx[sessionId];
       if (typeof dir === "string" && dir) {
         // dir = <cwd>/.emrg/sessions/<sid> → cwd = 上溯 3 级（兼容 home 级会话 ~/.emrg/sessions/…）
@@ -351,8 +353,9 @@ function main() {
 
   function createWindow() {
     win = new BrowserWindow({
-      width: 1000,
-      height: 700,
+      width: personal ? 1320 : 1000,
+      height: personal ? 860 : 700,
+      ...(personal ? {backgroundColor:"#151719",autoHideMenuBar:true} : {}),
       icon: windowIconPath(),
       // 页面自己的 <title> 加载后会被 Electron 采用；两处都是同一个常数，由测试比对
       title: APP_NAME,
@@ -361,10 +364,12 @@ function main() {
         nodeIntegration: false,
         sandbox: true,
         preload: path.join(__dirname, "preload.js"),
+        additionalArguments: personal ? ["--liflex-desktop"] : [],
         backgroundThrottling: false, // G92：后台窗口流式不延迟
       },
     });
-    win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
+    if (personal) win.loadURL(personal.page);
+    else win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
     // P2.3：窗口尺寸变化 → 预览 bounds 跟随（右对齐矩形）
     win.on("resize", () => updateBrowserBounds());
     // G87：窗口状态持久化
@@ -373,7 +378,8 @@ function main() {
     // G101：renderer 崩溃恢复
     win.webContents.on("render-process-gone", () => {
       logger.warn("[gui] renderer gone — reloading");
-      win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
+      if (personal) win.loadURL(personal.page);
+      else win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
     });
     win.webContents.on("unresponsive", () => {
       logger.warn("[gui] renderer unresponsive");
@@ -400,7 +406,7 @@ function main() {
 
   function restoreWindowBounds(w) {
     try {
-      const p = path.join(os.homedir(), ".emrg", "global", "gui-window.json");
+      const p = path.join(stateRoot, "global", "gui-window.json");
       if (fs.existsSync(p)) {
         const b = JSON.parse(fs.readFileSync(p, "utf8"));
         w.setBounds(b);
@@ -409,7 +415,7 @@ function main() {
   }
   function saveWindowBounds(w) {
     try {
-      const p = path.join(os.homedir(), ".emrg", "global", "gui-window.json");
+      const p = path.join(stateRoot, "global", "gui-window.json");
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, JSON.stringify(w.getBounds()), { mode: 0o600 });
     } catch (e) { logger.debug(`[gui] window save failed: ${e.message}`); }
@@ -420,7 +426,7 @@ function main() {
   function createLogger() {
     // Rant 2026-10-09T14:20:18: the application log directory, shared with the
     // daemon and pinned by tests/test_log_dir_pairing.py (JS cannot import Python).
-    const logDir = path.join(os.homedir(), ".emrg", "global", "logs");
+    const logDir = path.join(stateRoot, "global", "logs");
     const logPath = path.join(logDir, "emrg-gui.log");
     let fd = null;
     try {
@@ -498,6 +504,7 @@ function main() {
    * to read a local copy — a local copy is the second source this design removes.
    */
   async function settingsRead() {
+    if (personal) return {ok:true,loggedIn:true,activeName:"local",profiles:[],text:"[llm]\n"};
     const current = () => connManager?.daemonConn() || null;
     if (!current() || !current().connected) {
       try {
@@ -530,7 +537,7 @@ function main() {
       const parsed = read.ok && read.loggedIn ? settingsStore.parse(read.text) : { ok: false };
       const cfg = parsed.ok ? parsed.cfg : {};
       configExists = Boolean(parsed.ok && read.activeName);
-      const keyConfigured = parsed.ok && isKeyConfigured(cfg.llm?.api_key);
+      const keyConfigured = personal || parsed.ok && isKeyConfigured(cfg.llm?.api_key);
       // The gate needs four answers, not one. "No daemon", "not logged in", "no profile
       // picked" and "no key in it" are four different instructions, and the single
       // `config_exists: false` merged them into one — which is how 0.3.98 shipped a machine
@@ -882,6 +889,7 @@ function main() {
     // 只有一处推导（daemon_client.installedPrefix：`~/.emrg/global/install` 优先，
     // 分家前的 `~/.emrg/install` 次之）。
     ipcMain.handle("emrg:restartDaemon", async () => {
+      if (personal) return {ok:false,error:"Use Изменения"};
       const dc = connManager?.daemonConn();
       const packaged = app.isPackaged;
       const python = packaged ? installedPython() : (dc?._findPython() || "python3");
@@ -1247,6 +1255,7 @@ function main() {
     });
 
     ipcMain.handle("emrg:checkUpdate", async (_e, { force } = {}) => {
+      if (personal) return {ok:false,error:"Use Изменения"};
       // 查一次失败是**页面要渲染的一种状态**，不是异常：宿主问了一个问题，"连不上
       // GitHub" 就是它该看到的答案，并且要和仍然可见的版本号并排显示。所以 ok:false
       // 作为数据返回，只有通道本身坏了才抛。
@@ -1417,6 +1426,7 @@ function main() {
     // 脚本按序做三件事：结束 EMRG 的整个进程树（更新脚本自己的祖先链除外）、把新文件
     // 放到该在的位置、重新启动 GUI。它 detached 出去，不随这个进程退出。
     ipcMain.handle("emrg:applyUpdate", async () => {
+      if (personal) return {ok:false,error:"Use Изменения"};
       const p = installProgress;
       if (!p || p.phase !== "ready" || !p.file) {
         return { ok: false, error: "No downloaded update is ready to install." };
@@ -1465,6 +1475,7 @@ function main() {
 
     // 宿主 2026-12-23：点「下载」的那一下 —— 只下载、核对，不替换任何文件。
     ipcMain.handle("emrg:installUpdate", async (_e, payload) => {
+      if (personal) return {ok:false,error:"Use Изменения"};
       const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
       if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
       const version = typeof payload?.version === "string" ? payload.version : "";
@@ -2254,11 +2265,13 @@ function main() {
         // Which copy this page is showing: one answer now, because there is one source. The
         // field stays for a renderer that reads it, and the next stage (the page's login prompt)
         // needs exactly this.
-        source: "service",
+        source: personal ? "local" : "service",
+        ...(personal ? personal.appearance() : {}),
       };
     });
 
     ipcMain.handle("emrg:saveSettings", async (_e, rawConfig) => {
+      if (personal) return personal.save(rawConfig || {});
       const wasRunning = Boolean(connManager?.daemonConn()?.connected); // G123：daemon 已连 = 运行中
       // design §01: the daemon is the only reader and the only writer. This reads the profile it
       // runs on and sends back only the keys the form actually moved — a key this page did not
@@ -2344,7 +2357,7 @@ function main() {
         login: read.login || "",
         active: read.activeName || "",
         profiles: read.profiles || [],
-        keyConfigured: Boolean(parsed.ok && isKeyConfigured(parsed.cfg.llm?.api_key)),
+        keyConfigured: Boolean(personal || parsed.ok && isKeyConfigured(parsed.cfg.llm?.api_key)),
       };
     }
 
@@ -3385,7 +3398,8 @@ function main() {
     }
   }
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
+    if (personal) await personal.prepare(() => win);
     registerIpc();
     createWindow();
     ensureAppImageExtracted(); // R65：自解压归 main.js（electron-builder AppRun 无官方自定义）

@@ -18,7 +18,6 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
-    rollupOptions: {input: ["src/index.html","src/fork.html"]},
     target: "chrome120",
   },
   test: {

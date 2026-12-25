@@ -17,13 +17,13 @@ $python=Join-Path $repo '.venv\Scripts\python.exe'
 $pythonw=Join-Path $repo '.venv\Scripts\pythonw.exe'
 $launcher=Join-Path $repo 'bootstrap\launch.py'
 foreach($p in @($python,$pythonw,$launcher,"$gui\node_modules\electron\dist\electron.exe",
-                "$gui\node_modules\htm\preact\standalone.module.js","$gui\source\index.html")){
+                "$gui\renderer\node_modules\vite\package.json","$gui\renderer\src\index.html")){
   if(!(Test-Path -LiteralPath $p)){throw "Missing dependency or source file $p"}
 }
 & $python -I -B -c "import sys; sys.path.insert(0,sys.argv[1]);import emrg.fork.instance" $repo
 if($LASTEXITCODE){throw 'Python dependencies missing'}
 $null=New-Item -ItemType Directory -Path $Root
-$cfg=@{format=1;source=$true;initial=$head;repo=$repo;python=$python;gui=$gui;launcher=$launcher}
+$cfg=@{node=(Get-Command node.exe -ErrorAction Stop).Source;format=1;source=$true;initial=$head;repo=$repo;python=$python;gui=$gui;launcher=$launcher}
 $key=New-Object byte[] 32
 $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
 try{$rng.GetBytes($key)}finally{$rng.Dispose()}
