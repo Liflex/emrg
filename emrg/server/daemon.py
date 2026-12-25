@@ -28,6 +28,7 @@ import tempfile
 import sys
 import time
 import traceback
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -96,6 +97,7 @@ from emrg.mcp import McpManager, McpConfig, load_mcp_config
 from emrg.mcp.config import save_mcp_config
 from emrg.server import content_risk_probe
 from emrg.server import remote_config as config_service
+from emrg.server import scheduled_messages
 from emrg.server.tool_schedule import BATCH_NUM_PARAM, plan_batches
 from emrg.server.tool_types import ToolResult
 from emrg.server.usage_ledger import UsageLedger
@@ -124,6 +126,7 @@ from emrg.session import (
     records_to_messages,
     session_dir,
     session_id_refusal_reason,
+    stamped_user_text,
 )
 
 
@@ -198,6 +201,11 @@ from emrg.tools.mail_tool import (
     RecallMessageTool,
     SendMessageTool,
     TouchSessionTool,
+)
+from emrg.tools.scheduled_tool import (
+    CancelScheduledTool,
+    ListScheduledTool,
+    ScheduleMessageTool,
 )
 from emrg.tools.session_model_tool import SessionModelTool
 from emrg.tools.subagent_tool import SubagentTool
@@ -282,6 +290,7 @@ def default_tool_names(platform_name: str | None = None) -> list[str]:
         shell_tool_name(platform_name), "read", "write", "edit", "glob", "grep",
         "submit_rant", "subagent", "send_message", "touch_session",
         "recall_message", "session_model",
+        "schedule_message", "list_scheduled", "cancel_scheduled",
         # Reading a life value is not a privilege: the register is a file every
         # session can open, so the tool spares a turn the round trip rather than
         # guarding anything. `set_agent_life` is absent here on purpose and is
@@ -1220,6 +1229,9 @@ def build_tool_registry(
     run_recall_message_cb=None,
     run_session_model_cb=None,
     desktop_tools=False,
+    run_schedule_message_cb=None,
+    run_list_scheduled_cb=None,
+    run_cancel_scheduled_cb=None,
 ) -> ToolRegistry:
     """The daemon's tool set, built in one place so that its size is a reading.
 
@@ -1266,6 +1278,12 @@ def build_tool_registry(
     tools.register(TouchSessionTool(run_touch_session_cb))
     tools.register(RecallMessageTool(run_recall_message_cb))
     tools.register(SessionModelTool(run_session_model_cb))
+    # The three scheduled-message tools, the same shape as the mailbox ones: the
+    # runner is the daemon's own method and a caller that supplies none gets the
+    # refusal the tool writes for a call arriving outside a daemon turn.
+    tools.register(ScheduleMessageTool(run_schedule_message_cb))
+    tools.register(ListScheduledTool(run_list_scheduled_cb))
+    tools.register(CancelScheduledTool(run_cancel_scheduled_cb))
     # Registered last, and the position is load-bearing: `to_openai_tools` emits
     # in *registry* order while `default_tool_names` states the turn's order, so
     # the two have to agree. A life tool registered above `subagent` made the
@@ -1568,6 +1586,9 @@ class EmrgServer:
             run_recall_message_cb=self._run_recall_message_tool,
             run_session_model_cb=self._run_session_model_tool,
             desktop_tools=desktop_tools,
+            run_schedule_message_cb=self._run_schedule_message_tool,
+            run_list_scheduled_cb=self._run_list_scheduled_tool,
+            run_cancel_scheduled_cb=self._run_cancel_scheduled_tool,
         )
         logger.info("tools registered: %s", self.tools.names)
 
@@ -1702,6 +1723,11 @@ class EmrgServer:
         self._scheduler = TaskScheduler(self.identity)
         self._scheduler.load_and_start()
 
+        # Scheduled messages: one timer in this event loop, reading the record file this
+        # machine owns (host design 2026-12-25, docs/20261225-定时消息.html §04). No new
+        # process — the delivery is a file write into an inbox this daemon already serves.
+        self._scheduled_timer_task = asyncio.create_task(self._scheduled_timer())
+
         # Agents registered before the id column existed get one here, once: an upgrade
         # needs no host action and no separate migration step (see `ensure_ids`).
         try:
@@ -1824,6 +1850,7 @@ class EmrgServer:
             (self._skills_ttl_task, "skills-ttl loop"),
             (self._port_keepalive_task, "port-keepalive loop"),
             (self._relay_task, "relay link"),
+            (self._scheduled_timer_task, "scheduled-message timer"),
         ):
             try:
                 if task is not None:
@@ -5401,12 +5428,15 @@ class EmrgServer:
                 if images:
                     record["images"] = images
                 session.append_message(record)
-            messages.append({
-                "role": "user",
-                "content": self._build_user_content(
-                    content, images, self._active_choice().vision
-                ),
-            })
+            body = self._build_user_content(
+                content, images, self._active_choice().vision
+            )
+            if not images:
+                # The stamp the rebuild reads off the record goes on the live text too:
+                # an injected message whose live text differed from the rebuild's would
+                # break the prompt cache at this message (issue #2311).
+                body = stamped_user_text(body, stamp)
+            messages.append({"role": "user", "content": body})
             # Delivery's second step: re-read the file now, remove this row, write it
             # back — a snapshot read before the broadcast below would drop a letter
             # that arrived meanwhile.
@@ -5612,8 +5642,10 @@ class EmrgServer:
         * **the conversation this turn is running in, for the two session tools.**
           Injected unconditionally as ``_this_session_id`` / ``_this_cwd``: they
           are the default target of a ``session_model`` call and the sender the
-          three mailbox tools (``send_message``, ``touch_session``,
-          ``recall_message``) address a letter from. A model that named its own
+          mailbox tools (``send_message``, ``touch_session``,
+          ``recall_message``) address a letter from and the scheduled-message
+          tools (``schedule_message``, ``list_scheduled``,
+          ``cancel_scheduled``) file a schedule against. A model that named its own
           session would sometimes name a neighbour's, so this is one more fact the
           caller does not get to choose.
         * **the session's cwd is where a filesystem tool works — for the tools
@@ -5764,12 +5796,15 @@ class EmrgServer:
             args["writable_grants"] = [
                 grant.as_wire() for grant in session.sandbox_grants
             ]
-        if tc_name in ("session_model", "send_message", "touch_session", "recall_message"):
+        if tc_name in (
+            "session_model", "send_message", "touch_session", "recall_message",
+            "schedule_message", "list_scheduled", "cancel_scheduled",
+        ):
             # Which conversation this turn is running in, and where it runs. For
             # `session_model` it is the default target — a model that had to name
             # its own session would sometimes name a neighbour's — and for the
-            # three mailbox tools it is the sender's own address (user_id, machine
-            # id, agent id, this session id).
+            # mailbox tools and the scheduled-message tools it is the sender's own
+            # address (user_id, machine id, agent id, this session id).
             # Injected unconditionally, so a value the caller put in the call is
             # replaced rather than honoured.
             args["_this_session_id"] = session.session_id
@@ -6124,6 +6159,11 @@ class EmrgServer:
             await self._broadcast_inbox(session)
 
         user_content = self._build_user_content(req.prompt, req.images, self._active_choice().vision)
+        if not req.images:
+            # The same stamp a later rebuild reads off the record goes on the live text
+            # here: a request whose user message differs from the one the rebuild makes
+            # breaks the prompt cache at exactly this message (issue #2311).
+            user_content = stamped_user_text(user_content, user_stamp)
         messages: list[dict] = [
             {"role": "system", "content": system_prompt},
             *history_messages,
@@ -9634,19 +9674,31 @@ class EmrgServer:
     # ── Session mailbox: addresses, delivery, recall (host request, 2026-12-24) ──
 
     @staticmethod
-    def _delivered_prompt(prompt: str, source: str) -> str:
-        """A delivered message, marked with the address it came from.
+    def _delivered_prompt(
+        prompt: str, source: str, *,
+        sent: Optional[datetime] = None, now: Optional[datetime] = None,
+    ) -> str:
+        """A delivered message, marked with the address it came from and two times.
 
         The marker is one line, and it is there because the target's model would
         otherwise read a stranger's text as its own host's words — and answer it in
         a conversation that host is reading. An empty ``source`` is a caller that
         named none, and then nothing is claimed.
+
+        ``sent`` is the moment the message was meant to be sent — the send itself for
+        an immediate one, the original slot for a scheduled message delivered late —
+        and ``now`` the moment it was written into the inbox. Both are fixed when the
+        letter is written, so every later round reads the same line; a late delivery
+        carries no other word for it, because the two times say so by themselves.
         """
         if not source:
             return prompt
+        arrival = now or datetime.now().astimezone()
+        slot = sent or arrival
         return (
-            f"[message from {source} — a different conversation, which cannot see "
-            f"this one]\n\n{prompt}"
+            f"[message from {source}, sent {slot.strftime('%Y-%m-%d %H:%M')}, "
+            f"now {arrival.strftime('%Y-%m-%d %H:%M')} — a different conversation, "
+            f"which cannot see this one]\n\n{prompt}"
         )
 
     def _mail_locate(self, address_text: str) -> dict:
@@ -9700,7 +9752,8 @@ class EmrgServer:
 
     async def _mail_remote(
         self, kind: str, *, recipient: str, sender: str, request_id: str,
-        prompt: str = "", wait_s: int = 0,
+        prompt: str = "", wait_s: int = 0, sent: Optional[datetime] = None,
+        rules=None, schedule_id: str = "",
     ) -> dict:
         """Send one ``mail`` frame over the account's link and wait for its result."""
         link = self._relay
@@ -9716,9 +9769,18 @@ class EmrgServer:
             "recipient": recipient,
             "sender": sender,
         }
-        if kind != "recall":
+        if kind in ("send", "touch"):
             frame["prompt"] = prompt
             frame["wait_s"] = int(wait_s)
+        elif kind == "schedule_create":
+            # The record's message rides the existing `prompt` field (design §06).
+            frame["prompt"] = prompt
+        if rules is not None:
+            frame["rules"] = rules
+        if schedule_id:
+            frame["schedule_id"] = schedule_id
+        if sent is not None:
+            frame["sent"] = sent.isoformat()
         result = await link.send_mail(frame)
         if result is None:
             return {"error": (
@@ -9729,16 +9791,26 @@ class EmrgServer:
             return {"error": str(result.get("error") or "the other machine refused")}
         return {"text": str(result.get("answer") or "ok")}
 
-    async def _mail_send(self, recipient_text: str, prompt: str, *, sender: str) -> dict:
-        """send_message: one letter into the inbox, untouched — no wake."""
+    async def _mail_send(
+        self, recipient_text: str, prompt: str, *, sender: str,
+        sent: Optional[datetime] = None,
+    ) -> dict:
+        """send_message: one raw letter into the inbox, untouched — no wake.
+
+        ``prompt`` is the letter as its writer wrote it. The address line is added here,
+        on the machine that writes the row, so a letter that crosses machines is marked
+        once and dated by the clock of the machine it arrives at. ``sent`` is the moment
+        the letter was meant to be sent (see ``_delivered_prompt``).
+        """
         target = self._mail_locate(recipient_text)
         if "error" in target:
             return {"error": target["error"]}
         request_id = new_task_id()
+        slot = sent or datetime.now().astimezone()
         if target.get("remote"):
             out = await self._mail_remote(
                 "send", recipient=recipient_text, sender=sender,
-                request_id=request_id, prompt=self._delivered_prompt(prompt, sender),
+                request_id=request_id, prompt=prompt, sent=slot,
             )
             if "error" in out:
                 return out
@@ -9747,7 +9819,7 @@ class EmrgServer:
         try:
             self._inbox_offer(
                 session, request_id=request_id,
-                prompt=self._delivered_prompt(prompt, sender),
+                prompt=self._delivered_prompt(prompt, sender, sent=slot),
                 sender=sender, recipient=recipient_text, wake=False,
             )
         except (
@@ -9838,6 +9910,309 @@ class EmrgServer:
             return {"text": f"{request_id} was already delivered into the conversation — it cannot be recalled."}
         return {"text": f"no letter {request_id} in that inbox."}
 
+    # ── Scheduled messages: the tick that delivers what came due (design §04) ──
+
+    #: The longest the timer sleeps between two looks at the record file.
+    _SCHEDULED_MAX_SLEEP_S = 60.0
+
+    #: The shortest — a record whose moment has passed must not become a hot loop.
+    _SCHEDULED_MIN_SLEEP_S = 0.05
+
+    def _scheduled_session(self, session_id: str) -> Optional[Session]:
+        """The session a record targets on this machine, or ``None`` when it is gone."""
+        if not session_id:
+            return None
+        cwd = self._canonical_session_cwd(session_id) or self._session_cwd_from_meta(session_id)
+        if not cwd:
+            return None
+        return self._get_or_create_session(session_id, Path(cwd))
+
+    def _scheduled_sleep_seconds(self, now: Optional[datetime] = None) -> float:
+        """How long to sleep: the nearest ``next_at`` ahead, at most 60 seconds."""
+        moment = now or datetime.now().astimezone()
+        try:
+            records = scheduled_messages.read_records()
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning("scheduled messages: could not read the record file: %s", exc)
+            return self._SCHEDULED_MAX_SLEEP_S
+        soonest: Optional[datetime] = None
+        for record in records:
+            try:
+                at = scheduled_messages.parse_instant(record.get("next_at"), what="next_at")
+            except scheduled_messages.ScheduleError:
+                continue
+            if soonest is None or at < soonest:
+                soonest = at
+        if soonest is None:
+            return self._SCHEDULED_MAX_SLEEP_S
+        delta = (soonest - moment).total_seconds()
+        return max(self._SCHEDULED_MIN_SLEEP_S, min(self._SCHEDULED_MAX_SLEEP_S, delta))
+
+    async def _deliver_due_scheduled(self, now: Optional[datetime] = None) -> int:
+        """One pass: write a row per due moment, wake each session once, advance the record.
+
+        Three orderings are the whole of it:
+
+        * **rows first, the record after** — ``append_row`` drops a repeat ``request_id``,
+          so a pass interrupted halfway repeats with the same ids and writes nothing
+          twice; advancing first would lose the letter a crash in between did not write;
+        * **one wake per session** — every row of a session is appended before
+          ``mark_all_touched``, and only an idle session gets a turn; a busy one reads
+          the marked rows at its next round boundary as every queued letter does;
+        * **a record advances by what was delivered** — a moment is skipped, with a
+          warning, only when the session it names is no longer on this machine, because
+          nobody can deliver it and keeping the moment would spin the timer.
+
+        Answers how many rows were written.
+        """
+        moment = now or datetime.now().astimezone()
+        try:
+            records = scheduled_messages.read_records()
+        except (scheduled_messages.ScheduleError, OSError) as exc:
+            logger.warning("scheduled messages: no pass: %s", exc)
+            return 0
+        due = scheduled_messages.due_records(records, moment)
+        if not due:
+            return 0
+        sessions: dict[str, Session] = {}
+        rows_by_session: dict[str, list[dict]] = {}
+        advanced: dict[str, Optional[dict]] = {}
+        for record in due:
+            schedule_id = str(record.get("schedule_id") or "")
+            try:
+                moments = scheduled_messages.due_moments(record, moment)
+            except scheduled_messages.ScheduleError as exc:
+                logger.warning("scheduled messages: record %s skipped: %s", schedule_id, exc)
+                continue
+            session = self._scheduled_session(str(record.get("session_id") or ""))
+            if session is None:
+                logger.warning(
+                    "scheduled messages: record %s names session %s, which is not on "
+                    "this machine — its %d due moment(s) are skipped and the schedule "
+                    "moves on",
+                    schedule_id, record.get("session_id"), len(moments),
+                )
+            else:
+                sessions[session.session_id] = session
+                sender = str(record.get("sender") or "")
+                recipient = self._session_address(session)
+                for instant in moments:
+                    rows_by_session.setdefault(session.session_id, []).append({
+                        "request_id": scheduled_messages.request_id_for(schedule_id, instant),
+                        "prompt": self._delivered_prompt(
+                            str(record.get("message") or ""), sender,
+                            sent=instant, now=moment,
+                        ),
+                        "images": None,
+                        "sandbox": None,
+                        "tools": None,
+                        "timestamp": instant.isoformat(),
+                        "sender": sender,
+                        "recipient": recipient,
+                        "input_history": True,
+                        "touched": False,
+                    })
+            advanced[schedule_id] = scheduled_messages.advance_record(record, moment)
+
+        written = 0
+        failed: set[str] = set()
+        for session_id, rows in rows_by_session.items():
+            path = inbox_store.inbox_path(sessions[session_id]._dir)
+            try:
+                for row in rows:
+                    if inbox_store.append_row(path, row):
+                        written += 1
+                inbox_store.mark_all_touched(path)
+            except (
+                inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError,
+            ) as exc:
+                failed.add(session_id)
+                logger.warning(
+                    "scheduled messages: could not write the inbox of %s: %s",
+                    session_id, exc,
+                )
+
+        kept: list[dict] = []
+        for record in records:
+            schedule_id = str(record.get("schedule_id") or "")
+            if schedule_id not in advanced:
+                kept.append(record)
+                continue
+            if str(record.get("session_id") or "") in failed:
+                kept.append(record)  # its rows are not written; try again next pass
+                continue
+            moved = advanced[schedule_id]
+            if moved is not None:
+                kept.append(moved)
+        try:
+            scheduled_messages.write_records(kept)
+        except scheduled_messages.ScheduleError as exc:
+            logger.warning("scheduled messages: could not rewrite the record file: %s", exc)
+
+        for session_id, session in sessions.items():
+            if session_id in failed:
+                continue
+            if not self._session_busy.get(session_id):
+                try:
+                    row = inbox_store.earliest_touched(inbox_store.inbox_path(session._dir))
+                except (inbox_store.InboxNotRegular, OSError):
+                    row = None
+                if row is not None:
+                    self._start_turn(session, self._req_from_row(session, row))
+            await self._broadcast_inbox(session)
+        return written
+
+    async def _scheduled_timer(self) -> None:
+        """The one timer: deliver what is due, then sleep to the nearest ``next_at``."""
+        while True:
+            try:
+                written = await self._deliver_due_scheduled()
+                if written:
+                    logger.info("scheduled messages: delivered %d letter(s)", written)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("scheduled messages: a delivery pass failed", exc_info=True)
+            await asyncio.sleep(self._scheduled_sleep_seconds())
+
+    # ── scheduled messages: this machine's record file ───────────────────
+
+    #: How much of a scheduled message `list_scheduled` prints on its line.
+    _SCHEDULE_HEAD_CHARS = 60
+
+    def _schedule_session(self, recipient_text: str) -> dict:
+        """The session a schedule is filed against on this machine, or why it is not here.
+
+        A schedule lives on the machine that owns its target session (design §01), so an
+        address on another machine is refused here — the caller's own dispatch sends it
+        over the relay instead; _mail_locate already told the two apart.
+        """
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if target.get("remote"):
+            return {"error": (
+                f"{recipient_text} is on another machine — a schedule is written on the "
+                "machine that owns its target session"
+            )}
+        return {"session_id": target["addr"].sid, "recipient": recipient_text}
+
+    def _schedule_create_at(
+        self, recipient_text: str, *, sender: str, message: str, rules,
+        schedule_id: str,
+    ) -> dict:
+        """Write one schedule into this machine's record file (design §03)."""
+        target = self._schedule_session(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if not schedule_id:
+            return {"error": "a schedule needs its schedule_id"}
+        try:
+            record = scheduled_messages.build_record(
+                schedule_id=schedule_id, session_id=target["session_id"],
+                sender=sender, message=message, rules=rules,
+            )
+            scheduled_messages.add_record(record)
+        except scheduled_messages.ScheduleError as exc:
+            return {"error": str(exc)}
+        logger.info(
+            "scheduled: %s → %s (schedule %s, next %s)",
+            sender or "an unnamed sender", recipient_text, schedule_id,
+            record.get("next_at", ""),
+        )
+        return {"text": (
+            f"Scheduled {schedule_id} for {recipient_text}; next at "
+            f"{record.get('next_at', '')}."
+        )}
+
+    def _schedule_list_at(self, recipient_text: str) -> dict:
+        """One line per schedule of one session, soonest first, each starting at its id."""
+        target = self._schedule_session(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        try:
+            records = scheduled_messages.records_for(target["session_id"])
+        except scheduled_messages.ScheduleError as exc:
+            return {"error": str(exc)}
+        if not records:
+            return {"text": f"no scheduled messages for {recipient_text}"}
+        lines = []
+        for record in records:
+            body = " ".join(str(record.get("message") or "").split())
+            if len(body) > self._SCHEDULE_HEAD_CHARS:
+                body = body[: self._SCHEDULE_HEAD_CHARS] + "…"
+            rules = json.dumps(record.get("rules") or [], ensure_ascii=False)
+            lines.append(
+                f"{record.get('schedule_id', '')} next {record.get('next_at', '')} "
+                f"rules {rules} — {body}"
+            )
+        return {"text": "\n".join(lines)}
+
+    def _schedule_cancel_at(self, recipient_text: str, schedule_id: str) -> dict:
+        """Delete one schedule of one session; an id with no record there is an error."""
+        target = self._schedule_session(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if not schedule_id:
+            return {"error": "a cancel needs the schedule_id list_scheduled printed"}
+        try:
+            removed = scheduled_messages.cancel_record(
+                schedule_id, session_id=target["session_id"],
+            )
+        except scheduled_messages.ScheduleError as exc:
+            return {"error": str(exc)}
+        if not removed:
+            return {"error": (
+                f"no scheduled message {schedule_id!r} targets {recipient_text}"
+            )}
+        logger.info("schedule cancelled: %s (schedule %s)", recipient_text, schedule_id)
+        return {"text": f"Cancelled {schedule_id}."}
+
+    async def _schedule_create(
+        self, recipient_text: str, *, sender: str, message: str, rules,
+        schedule_id: str,
+    ) -> dict:
+        """schedule_message: this machine's record file, or the relay when the target is not."""
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if target.get("remote"):
+            return await self._mail_remote(
+                "schedule_create", recipient=recipient_text, sender=sender,
+                request_id=new_task_id(), prompt=message, rules=rules,
+                schedule_id=schedule_id,
+            )
+        return self._schedule_create_at(
+            recipient_text, sender=sender, message=message, rules=rules,
+            schedule_id=schedule_id,
+        )
+
+    async def _schedule_list(self, recipient_text: str, *, sender: str) -> dict:
+        """list_scheduled: the record file here, or the relay's answer."""
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if target.get("remote"):
+            return await self._mail_remote(
+                "schedule_list", recipient=recipient_text, sender=sender,
+                request_id=new_task_id(),
+            )
+        return self._schedule_list_at(recipient_text)
+
+    async def _schedule_cancel(
+        self, recipient_text: str, schedule_id: str, *, sender: str,
+    ) -> dict:
+        """cancel_scheduled: the record file here, or the relay's answer."""
+        target = self._mail_locate(recipient_text)
+        if "error" in target:
+            return {"error": target["error"]}
+        if target.get("remote"):
+            return await self._mail_remote(
+                "schedule_cancel", recipient=recipient_text, sender=sender,
+                request_id=new_task_id(), schedule_id=schedule_id,
+            )
+        return self._schedule_cancel_at(recipient_text, schedule_id)
+
     async def _handle_mail_frame(self, frame: dict) -> None:
         """A `mail` frame routed here by the configuration service: check, act, answer.
 
@@ -9875,8 +10250,15 @@ class EmrgServer:
             await reply(False, error="this machine does not own that address")
             return
         if kind == "send":
+            raw_sent = frame.get("sent")
+            sent: Optional[datetime] = None
+            if isinstance(raw_sent, str) and raw_sent:
+                try:
+                    sent = datetime.fromisoformat(raw_sent)
+                except ValueError:
+                    sent = None
             out = await self._mail_send(
-                recipient, str(frame.get("prompt") or ""), sender=sender,
+                recipient, str(frame.get("prompt") or ""), sender=sender, sent=sent,
             )
         elif kind == "touch":
             wait_s = frame.get("wait_s") or 0
@@ -9885,6 +10267,18 @@ class EmrgServer:
             out = await self._mail_touch(recipient, sender=sender, wait_s=wait_s)
         elif kind == "recall":
             out = await self._mail_recall(recipient, request_id, sender=sender)
+        elif kind == "schedule_create":
+            out = self._schedule_create_at(
+                recipient, sender=sender, message=str(frame.get("prompt") or ""),
+                rules=frame.get("rules"),
+                schedule_id=str(frame.get("schedule_id") or ""),
+            )
+        elif kind == "schedule_list":
+            out = self._schedule_list_at(recipient)
+        elif kind == "schedule_cancel":
+            out = self._schedule_cancel_at(
+                recipient, str(frame.get("schedule_id") or ""),
+            )
         else:
             await reply(False, error=f"unknown mail kind {kind!r}")
             return
@@ -10033,6 +10427,123 @@ class EmrgServer:
         logger.info(
             "recall attempt: %s → %s (request %s, intent=%r)",
             sender["address"], address, request_id, intent,
+        )
+        return {"text": out.get("text", "")}
+
+    # The three scheduled-message runners share the mailbox runners' shape: check the
+    # daemon is configured, derive the sender's own address, and turn the call's four
+    # address parts into one address — all four empty means this conversation.
+
+    async def _tool_address(
+        self, *, user_id: str = "", mid: str = "", aid: str = "", sid: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The address a scheduled-message tool names, or why it names none."""
+        filled = {
+            "user_id": (user_id or "").strip(),
+            "mid": (mid or "").strip(),
+            "aid": (aid or "").strip(),
+            "sid": (sid or "").strip(),
+        }
+        if not any(filled.values()):
+            return await self._self_sender(this_session_id, this_cwd)
+        missing = [key for key, value in filled.items() if not value]
+        if missing:
+            return {"error": (
+                f"the address is missing {', '.join(missing)} — give all four parts, or "
+                "leave all four empty for this conversation"
+            )}
+        return {"address": session_address(
+            filled["user_id"], filled["mid"], filled["aid"], filled["sid"],
+        )}
+
+    async def _run_schedule_message_tool(
+        self, *, user_id: str = "", mid: str = "", aid: str = "", sid: str = "",
+        message: str = "", rules=None, intent: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `schedule_message` tool's runner: one record on the target's machine."""
+        if self._unconfigured is not None:
+            return {"error": (
+                f"schedule_message: the daemon is unconfigured ({self._unconfigured})."
+            )}
+        sender = await self._self_sender(this_session_id, this_cwd)
+        if "error" in sender:
+            return {"error": "schedule_message: " + sender["error"]}
+        named = await self._tool_address(
+            user_id=user_id, mid=mid, aid=aid, sid=sid,
+            this_session_id=this_session_id, this_cwd=this_cwd,
+        )
+        if "error" in named:
+            return {"error": "schedule_message: " + named["error"]}
+        out = await self._schedule_create(
+            named["address"], sender=sender["address"], message=message,
+            rules=rules, schedule_id=str(uuid.uuid4()),
+        )
+        if "error" in out:
+            return {"error": "schedule_message: " + out["error"]}
+        logger.info(
+            "schedule written: %s → %s (intent=%r)",
+            sender["address"], named["address"], intent,
+        )
+        return {"text": out.get("text", "")}
+
+    async def _run_list_scheduled_tool(
+        self, *, user_id: str = "", mid: str = "", aid: str = "", sid: str = "",
+        intent: str = "", this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `list_scheduled` tool's runner."""
+        if self._unconfigured is not None:
+            return {"error": (
+                f"list_scheduled: the daemon is unconfigured ({self._unconfigured})."
+            )}
+        sender = await self._self_sender(this_session_id, this_cwd)
+        if "error" in sender:
+            return {"error": "list_scheduled: " + sender["error"]}
+        named = await self._tool_address(
+            user_id=user_id, mid=mid, aid=aid, sid=sid,
+            this_session_id=this_session_id, this_cwd=this_cwd,
+        )
+        if "error" in named:
+            return {"error": "list_scheduled: " + named["error"]}
+        out = await self._schedule_list(
+            named["address"], sender=sender["address"],
+        )
+        if "error" in out:
+            return {"error": "list_scheduled: " + out["error"]}
+        logger.info(
+            "schedules read: %s → %s (intent=%r)",
+            sender["address"], named["address"], intent,
+        )
+        return {"text": out.get("text", "")}
+
+    async def _run_cancel_scheduled_tool(
+        self, *, user_id: str = "", mid: str = "", aid: str = "", sid: str = "",
+        schedule_id: str = "", intent: str = "",
+        this_session_id: str = "", this_cwd: str = "",
+    ) -> dict:
+        """The `cancel_scheduled` tool's runner."""
+        if self._unconfigured is not None:
+            return {"error": (
+                f"cancel_scheduled: the daemon is unconfigured ({self._unconfigured})."
+            )}
+        sender = await self._self_sender(this_session_id, this_cwd)
+        if "error" in sender:
+            return {"error": "cancel_scheduled: " + sender["error"]}
+        named = await self._tool_address(
+            user_id=user_id, mid=mid, aid=aid, sid=sid,
+            this_session_id=this_session_id, this_cwd=this_cwd,
+        )
+        if "error" in named:
+            return {"error": "cancel_scheduled: " + named["error"]}
+        out = await self._schedule_cancel(
+            named["address"], schedule_id, sender=sender["address"],
+        )
+        if "error" in out:
+            return {"error": "cancel_scheduled: " + out["error"]}
+        logger.info(
+            "schedule cancelled by tool: %s → %s (schedule %s, intent=%r)",
+            sender["address"], named["address"], schedule_id, intent,
         )
         return {"text": out.get("text", "")}
 
