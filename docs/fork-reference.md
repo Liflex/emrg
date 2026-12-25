@@ -18,23 +18,29 @@ set keys, review diffs, request an update, enable panels or roll back. Never pas
 отметьте файлы и оставьте только пояснение к исключению. Иные условия формулируйте
 без отметок. Полученная правка потребует повторного просмотра.
 
-One daily cycle can be enabled in the composer. It sends the same feedback and the current contents of the specified files to the configured background model. Stop it in Changes.
+One daily cycle can be enabled in Changes. It sends the same feedback and the current contents of the specified files to the configured background model. Stop it in Changes.
 
 ## Current limits / Ограничения
 
-The local client supports streamed text and scoped file proposals. The installation is
-one project. A model change sends prior conversation context to the newly selected model.
-The original terminal tools, remote access, attachments,
-arbitrary MCP plugins and external publication are outside the active interface.
+The original desktop workspace supports chats, attachments, the editor, the owner terminal
+and custom read-only scheduled templates. Switching providers sends prior chat context to
+the new selection. Model tools include read, grep, glob, write, edit, feedback and subagents.
+Use Changes to modify EMRG itself. Host shell execution by the model, arbitrary MCP servers,
+remote login, relay, upstream automation and publication remain disabled. The small CLI
+uses its own text history. Earlier experimental desktop chats remain in that archive.
 Review dependency and bootstrap updates manually. The source window reads its assets on launch.
 Inspect conflicts and unsupported changes manually. A failed operation may require
 a fresh proposal. Startup checks exercise imports and synthetic state in AppContainer.
 They cannot certify the behaviour of approved code. Back up the entire installation.
 
-Установка обслуживает один проект. Смена модели передаёт историю выбранного чата
-новому провайдеру. Доступны потоковый текст и предложения по указанным файлам.
-Фоновый цикл можно запустить вручную или повторять каждые 24 часа. Повтор выключается в разделе «Изменения». Полный набор инструментов оригинала, вложения,
-удалённый доступ, произвольные плагины MCP и публикация из окна пока отсутствуют.
+Обновления относятся к одному форку. Чаты могут работать с разными папками проектов.
+Новый провайдер получает контекст выбранного чата. В окне доступны редактор, вложения,
+терминал владельца и расписание локальных шаблонов с правами чтения. Агент может читать,
+искать и редактировать файлы проекта, вести обратную связь и делегировать подзадачи.
+Правки самого EMRG проходят через «Изменения». Там же включается ежедневный цикл.
+Выполнение команд модели на компьютере, произвольные серверы MCP, удалённый вход,
+ретрансляция и автоматическая публикация отключены. У консольного клиента своя история.
+Там же остаются переписки из раннего экспериментального окна.
 Изменения зависимостей и загрузчика проверяются отдельно. Окно читает исходники при открытии.
 Конфликты и неподдержанные изменения требуют ручного разбора. Изолированная
 проверка запуска проверяет импорт и тестовое состояние. Ответственность за выполнение

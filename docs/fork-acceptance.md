@@ -16,7 +16,10 @@ node --test emrg/gui/test/fork-client.test.js emrg/gui/test/fork-start.test.js
 
 1. Use a disposable Git clone for source mode. Run Enable-Source.ps1 with a temporary profile and Desktop before building any renderer. Confirm the application loads without renderer/dist. Verify a new branch in the same folder after approval and rollback. For prepared mode, follow [Windows preparation](windows-fork.md) with a new root whose name contains
    spaces and Cyrillic. Pass `-Desktop $root` to the shortcut script. Launch twice.
-   Confirm one EMRG Liflex window. Open the empty queue.
+   Confirm one original EMRG window with the navigation rail and composer. Open the queue via ⇄.
+   Check the editor, file attachment, project read and terminal from the session context menu.
+   During a turn request a source reload. Check the last delta, live terminal hold, restored
+   tabs and another successful turn after closing the terminal.
 2. Configure two models on a loopback OpenAI-compatible simulator. Leave the key blank.
    Choose a chat model and a different improvement model. Enable the version panel.
    Write a draft, close the window and reopen. Check both choices and the draft.

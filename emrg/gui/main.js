@@ -604,6 +604,7 @@ function main() {
       // P5 slice 2：cwd 取该会话所属项目（跨项目会话用其项目路径，非全局 projectDir）
       // issue #2484：候选 cwd 先交给 daemon 判定 —— 它说 index 就以它为准（那是事实），
       // 说 unknown 或问不到才用调用方给的 projectPath，最后才退回本地索引推断。
+      if (personal) await personal.canSend(sessionId);
       let sessionCwd = sessionCommandCwd(sessionId);
       let conn = connManager?.get(sessionId);
       if (!conn || !conn.connected) {

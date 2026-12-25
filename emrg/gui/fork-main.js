@@ -75,6 +75,11 @@ if (!rootArg) {
       try { if(cfg.source) await sourceRenderer() }
       catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       const request=connect(root)
+      module.exports.canSend = async sid=>{
+        const reply = await request('can_send',{sid})
+        if(reply.status==='needs_model') throw new Error('Выберите модель в разделе «Провайдеры».')
+        if(reply.status!=='ok') throw new Error('Обновление EMRG. Повторите после переключения.')
+      }
       module.exports.sessionPath = async (cwd,sid)=>{
         const result = await request('session_path',{cwd,sid})
         if(result.status!=='ok') throw new Error('Session storage temporarily unavailable')

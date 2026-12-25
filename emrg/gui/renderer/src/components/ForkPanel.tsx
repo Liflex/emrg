@@ -25,10 +25,16 @@ export function ForkPanel({sid}:{sid:string|null}){
   }
   useEffect(()=>{
     function providers(){go(1);dialog.current?.showModal()}
+    function changes(){go(0);dialog.current?.showModal()}
+    window.addEventListener('liflex-changes',changes)
     window.addEventListener('liflex-providers',providers)
     void refresh()
     const timer=setInterval(refresh,2000)
-    return ()=>{clearInterval(timer);window.removeEventListener('liflex-providers',providers)}
+    return ()=>{
+      clearInterval(timer)
+      window.removeEventListener('liflex-changes',changes)
+      window.removeEventListener('liflex-providers',providers)
+    }
   },[])
   async function call(op:string,payload:Data={}){
     const reply=await forkRequest(op,payload)

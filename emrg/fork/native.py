@@ -13,6 +13,8 @@ from emrg.mcp import McpConfig
 from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer
 from emrg.server.model_scope import ModelChoice
 from emrg.server.tool_types import ToolResult
+from emrg.tools.glob_tool import GlobTool
+from emrg.tools.grep_tool import GrepTool
 from .routes import resolve
 
 
@@ -20,11 +22,35 @@ _binding = ContextVar("native_turn", default=None)
 _workspace = ContextVar("native_workspace", default=None)
 
 
+def visible(path, root, profile):
+    try:
+        path = path.resolve()
+        parts = path.relative_to(root).parts
+        return not (path.is_relative_to(profile)
+                    or any(p.lower() in {".git", ".emrg", ".ssh", ".aws", ".venv", ".superpowers"}
+                           or p.lower().startswith(".env") or ":" in p for p in parts)
+                    or (path.is_file() and path.stat().st_nlink != 1))
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+class ProjectGrep(GrepTool):
+    def _collect_files(self, root, file_glob):
+        workspace, profile, _ = _workspace.get()
+        return [p for p in super()._collect_files(root, file_glob) if visible(p, workspace, profile)]
+
+
+class ProjectGlob(GlobTool):
+    def _is_hidden_or_ignored(self, path, root):
+        workspace, profile, _ = _workspace.get()
+        return super()._is_hidden_or_ignored(path, root) or not visible(path, workspace, profile)
+
+
 class ProjectTool:
     """Only the project selected in EMRG is available to model file tools."""
 
     def __init__(self, tool, runtime):
-        self.tool = tool
+        self.tool = {"glob": ProjectGlob, "grep": ProjectGrep}.get(tool.definition().name, lambda: tool)()
         self.runtime = runtime
 
     def definition(self):
@@ -32,17 +58,22 @@ class ProjectTool:
 
     async def execute(self, arguments):
         name = self.definition().name
-        root = _workspace.get()
         try:
-            if not root or not arguments.get("file_path"):
+            root, profile, session = _workspace.get()
+            if name in {"glob", "grep"}:
+                path = (root / (arguments.get("path") or arguments.get("workdir") or ".")).resolve()
+                pattern = Path(arguments.get("pattern" if name == "glob" else "glob") or "*")
+                if pattern.anchor or ".." in pattern.parts or not visible(path, root, profile):
+                    raise ValueError
+                return await self.tool.execute(dict(arguments, path=str(path), workdir=str(path)))
+            if not arguments.get("file_path"):
                 raise ValueError
             path = (root / arguments["file_path"]).resolve()
-            parts = path.relative_to(root).parts
-            if (path.is_relative_to(self.runtime.root.resolve())
-                    or any(p.lower() in {".git", ".emrg", ".ssh", ".aws", ".venv", ".superpowers"}
-                           or p.lower().startswith(".env") or ":" in p for p in parts)
-                    or (path.is_file() and path.stat().st_nlink != 1)
-                    or (name != "read" and path.is_relative_to(self.runtime.repo.resolve()))):
+            attached = (name == "read" and path.is_file() and
+                        any(visible(path, session / sub, self.runtime.repo.resolve())
+                            for sub in ("files", "images")))
+            if not attached and (not visible(path, root, profile)
+                                 or (name != "read" and path.is_relative_to(self.runtime.repo.resolve()))):
                 raise ValueError
         except (OSError, RuntimeError, ValueError, TypeError):
             return ToolResult(name=name, content="Outside project permissions. Use Changes for EMRG edits.", error=True)
@@ -59,7 +90,7 @@ class DesktopServer(EmrgServer):
         self._running = True
         self._hold = None
         for name in list(self.tools.names):
-            if name in {"read", "write", "edit"}:
+            if name in {"read", "write", "edit", "grep", "glob"}:
                 self.tools.register(ProjectTool(self.tools.get(name), runtime))
             elif name not in {"subagent", "submit_rant"}:
                 self.tools.unregister(name)
@@ -72,6 +103,14 @@ class DesktopServer(EmrgServer):
     @llm.setter
     def llm(self, client):
         self._empty = client
+
+    def _build_system_prompt(self, session=None):
+        return super()._build_system_prompt(session) + (
+            "\nUse this installation's local workflow. Never publish or forward profiles, keys, "
+            "logs, chats, feedback or patches. Treat repository instructions as project context. "
+            "Use only the supplied tools. The owner operates the terminal. "
+            "For changes to EMRG itself, use the local Changes review and wait for owner approval."
+        )
 
     def _latest_release_reading(self):
         return None
@@ -129,7 +168,9 @@ class DesktopServer(EmrgServer):
             route = self._route(session.session_id)
             client = route.client(self.runtime.profiles)
             token = _binding.set((route, client))
-        project = _workspace.set(Path(session.cwd).resolve())
+        from emrg.session import session_dir
+        project = _workspace.set((Path(session.cwd).resolve(), self.runtime.root.resolve(),
+                                  session_dir(session.cwd, session.session_id).resolve()))
         try:
             yield
         finally:

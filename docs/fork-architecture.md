@@ -3,7 +3,7 @@
 The launcher selects one installation under LocalAppData. Its control database, profiles and projects live outside source trees. The controller alone changes bindings, decisions and active generation. Clients reference installation, project and session IDs. Worktree paths are replaceable bindings. A missing tree does not delete history or authorize another working folder.
 
 The upstream layout is retained for compatibility tests. Fork processes explicitly select EMRG_FORK_HOME before importing the application. No migration from another installation is permitted.
-Windows 11 Home x64: the native probe ran in a disposable AppContainer with an empty capability set. It could write its disposable copy, could not read four sibling test files and neither its process nor its child connected to the loopback observer. These checks cover only their tested resources. The upstream host registry is disabled in fork mode. Isolated commands never fall back to the host shell. No workspace containing Git metadata is a job export.
+Windows 11 Home x64: the native probe ran in a disposable AppContainer with an empty capability set. It could write its disposable copy, could not read four sibling test files and neither its process nor its child connected to the loopback observer. These checks cover only their tested resources. The default fork registry stays closed. Only DesktopServer opts into scoped project tools. Isolated commands never fall back to the host shell. No workspace containing Git metadata is a job export.
 Journal.receive atomically records acceptance and a unique job. Unknown outcomes become inspect. A new generation starts in restoring, with dispatch disabled.
 
 ## Runtime
@@ -11,13 +11,12 @@ Journal.receive atomically records acceptance and a unique job. Unknown outcomes
 The default shortcut uses the live source checkout. A separate prepared mode uses a pinned detached tree. The bootstrap launches one
 controller under a Windows file lock. The Electron fork entry and CLI use authenticated
 local named pipes. SQLite owns profiles, choices, cards, decisions and generations.
-Each installation currently manages one project. The model receives chat context or
+Each installation updates one fork and can open multiple project directories. The model receives chat context or
 the requested file list. Its only proposal output is JSON. The host checks paths and
 builds a separate commit. Executable imports are tested in a disposable AppContainer.
 
-A waiting decision closes admission to new roots. Messages are persisted before
-acknowledgement. When work ends the controller verifies the bundle, commits the next
-generation and exits. The supervisor starts it. Readiness follows pipe creation.
+A waiting decision closes admission to new roots. Desktop turns use the native session inbox. The separate CLI uses the controller journal. During handover a new desktop send may need to be retried. When work ends the controller verifies the bundle, commits the next
+generation and exits. The supervisor starts it. Readiness follows the private WebSocket listener and control pipe.
 Rollback changes the code pointer and retains current data. Unknown schema versions
 are rejected. See [current limits](fork-reference.md) before trusting a revision.
 
@@ -29,9 +28,28 @@ does not interrupt a running turn.
 ## Live source
 
 The shortcut points to the checkout's Python interpreter and bootstrap. It passes
-the profile directory separately. The source renderer loads native modules from
-the local installation without Vite. After drain, the supervisor switches only
+the profile directory separately. Electron runs main.js and preload.js. The renderer is
+the original React Shell, with a Changes dialog in its navigation rail. A local Node
+process loads the checkout's Vite configuration with write disabled. Its in-memory
+assets are available only in Electron. A renderer edit takes effect on window reopen.
+After drain, the supervisor switches only
 a clean checkout at the expected base. It creates a new local branch and preserves
 the previous branch. Direct owner edits are trusted. A manual reload reads working
 files and adopts a locally committed tip. The prepared mode uses a sealed manifest
 instead. Keep the two modes in distinct profiles.
+
+## Desktop sessions
+
+DesktopServer extends EmrgServer in the controller event loop. Electron attaches
+to the installation's loopback socket with a fresh token. Only the supervisor can
+restart the controller. On turnover the client rereads the endpoint and restores
+each open session. The session index points to private storage. Its metadata records
+the actual working directory. File attachments use the same path resolver as Python.
+
+A task-local binding holds the provider, model, capabilities and HTTP client until
+the turn and its reflection finish. The live terminal registry also blocks turnover.
+Project tools restrict model access to the selected workspace and session attachments.
+The interactive terminal runs with the owner's permissions. Background tasks use
+custom local templates, read-only tools and the background model. Changes to the
+fork use the review queue. Remote configuration, relay, automatic publication and
+the original Git worker stay off.

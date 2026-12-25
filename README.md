@@ -10,14 +10,15 @@ GitHub issues, votes and pull requests are optional.
 
 ## Start
 
-Use the [Windows guide](docs/windows-fork.md) to create the **EMRG Liflex** shortcut. The dark desktop window runs from the Git checkout with no application build. Accepting an update switches the same clean folder to a local branch.
-In **Провайдеры**, enter an OpenAI-compatible base URL, model names and an optional API key.
+Use the [Windows guide](docs/windows-fork.md) to create the **EMRG Liflex** shortcut. The shortcut opens EMRG's original dark React workspace from this Git checkout. Vite transforms the TSX in memory when Electron starts. No installer or manual build is needed. Accepting an update switches the same clean folder to a local branch.
+Open **Settings → Провайдеры и модели** or the ⇄ button on the left. In **Провайдеры**, enter an OpenAI-compatible base URL, model names and an optional API key.
 Pick separate defaults for chats and improvement. Model choices are local. Each selected
 endpoint receives the request and its context. Switching a chat model affects the next turn.
 
 ## Working with the fork
 
-- Choose a message, an edit order or an improvement cycle in the composer. For edits, list
+- Use the original sessions, editor, attachments and interactive terminal. Find the model picker above the input.
+- Open **⇄ Изменения** to request a fork edit or start an improvement cycle. For edits, list
   the files the selected background provider may see. The running version stays separate.
 - Check upstream on demand. Conflicts and unsupported changes require manual review.
   The fork never pushes to the original project automatically.

@@ -159,7 +159,11 @@ export function IconRail({ activeView, onSwitchView, children, connected = false
         data-testid="rail-theme"
         aria-label={themeLabel}
         data-theme-mode={resolved}
-        onClick={() => setMode(nextMode(resolved))}
+        onClick={() => {
+          const mode = nextMode(resolved);
+          setMode(mode);
+          if (window.liflex) void (window as unknown as {emrg:{saveSettings:(value:{theme:string})=>Promise<unknown>}}).emrg.saveSettings({theme:mode});
+        }}
       >
         {resolved === "light" ? MOON : SUN}
         <span className="rail-tip" role="tooltip" data-testid="rail-tip-theme">

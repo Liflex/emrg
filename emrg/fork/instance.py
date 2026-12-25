@@ -157,6 +157,14 @@ class Runtime:
             return dict(status="reconnecting")
         if op == "ping":
             return dict(status="ok",generation=self.generation)
+        if op == "can_send":
+            if self.activity.draining:
+                return dict(status="busy")
+            try:
+                self.profiles.choice("chat/" + r["sid"])
+            except ValueError:
+                return dict(status="needs_model")
+            return dict(status="ok")
         if op == "session_path":
             from emrg.session import session_dir
             return dict(status="ok",path=str(session_dir(Path(r["cwd"]),r["sid"])))

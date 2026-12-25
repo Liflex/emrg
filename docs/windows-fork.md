@@ -3,16 +3,18 @@
 ## Русский
 
 Основной режим запускает Python и тёмное окно Electron прямо из одной папки Git.
-Приложение читает [HTML](../emrg/gui/source/index.html), [JavaScript](../emrg/gui/source/app.js)
-и [стили](../emrg/gui/renderer/src/fork.css). Собирать интерфейс, компилировать приложение
-и скачивать установщик при запуске не нужно.
+Окно Electron использует [основной интерфейс EMRG](../emrg/gui/renderer/src/components/Shell.tsx).
+Vite автоматически преобразует TSX в JavaScript в памяти. Отдельная сборка, сервер разработки
+и установщик не нужны. При первом запуске нажмите «Выбрать модель» над полем ввода.
+Кнопка ⇄ открывает изменения, провайдеры и модули.
 
-На новом компьютере понадобятся Git, PowerShell 7, uv и Node.js с npm.
+На новом компьютере понадобятся Git, PowerShell 7, uv и Node.js 24 с npm.
 Один раз выполните в папке исходников
 
 ```powershell
 uv sync --frozen --no-install-project
 npm.cmd --prefix emrg/gui ci
+npm.cmd --prefix emrg/gui/renderer ci
 ./scripts/Enable-Source.ps1
 ```
 
@@ -30,8 +32,8 @@ npm.cmd --prefix emrg/gui ci
 - За исходники отвечает папка Git, куда указывает ярлык. Профиль, ключи, очередь,
   черновики и служебные деревья проверки находятся в `%LOCALAPPDATA%\EMRG Liflex`.
   Не перемещайте эти папки, пока ими пользуется приложение.
-- После ручной правки Python нажмите **Перечитать код**. Контроллер дождётся завершения
-  работы и загрузит файлы с диска. Для ручных изменений HTML, CSS или JavaScript
+- После ручной правки Python нажмите **Перечитать исходники**. Контроллер дождётся завершения
+  работы и загрузит файлы с диска. Закройте вкладки терминалов, когда закончите работу в них. Для изменений TSX, CSS или JavaScript
   закройте и снова откройте окно. Для правок зависимостей обновите их отдельно.
 - **Принять** разрешает смену исходников. После завершения задач программа переключает
   чистую папку Git на новую локальную ветку `liflex/run-…` с проверенным коммитом.
@@ -43,11 +45,12 @@ npm.cmd --prefix emrg/gui ci
 ## English
 
 The default desktop shortcut starts Python and Electron from one Git checkout.
-Install Git, PowerShell 7, uv and Node.js, then run the first block above once.
-The dark window loads HTML, CSS and JavaScript directly. No application compilation,
-renderer build, installer or dev server is required. The second block opens the CLI.
+Install Git, PowerShell 7, uv and Node.js 24, then run the first block above once.
+Electron opens the original EMRG React shell in dark mode. Vite transforms the checkout's
+TSX in memory without a manual build, installer or dev server. Click the model picker above
+the input to configure a provider. The ⇄ button opens Changes. The second block opens the CLI.
 
-Use **Перечитать код** after editing Python locally. Active work drains first.
+Use **Перечитать исходники** after editing Python locally. Active work drains first. Finish commands and close live terminal tabs to allow a switch.
 Reopen the window to read edited browser assets. Accepting a checked revision
 switches this clean checkout to a new local branch. Rollback preserves the current
 chat database. The previous branch remains available. Settings, keys, review trees

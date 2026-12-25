@@ -37,7 +37,7 @@ function readStored(): ThemeMode {
     // A window with storage denied is a window that runs on the default, not one that
     // fails to render.
   }
-  return window.liflex ? "dark" : "system";
+  return typeof window !== "undefined" && window.liflex ? "dark" : "system";
 }
 
 let current: ThemeMode = typeof window === "undefined" ? "system" : readStored();

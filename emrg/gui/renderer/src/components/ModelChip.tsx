@@ -78,7 +78,7 @@ export function ModelChip({
   // 时也显示全局名——那是「还不知道」最诚实的显示，因为跟随全局正是它最可能的状态。
   const shown = sessionModel || globalModel || (window.liflex ? "Выбрать модель" : "");
   const own = Boolean(sessionModel);
-  const clickable = connected && Boolean(sid);
+  const clickable = connected && Boolean(sid || window.liflex);
   /**
    * Which row the picker marks, and whether the conversation follows the global
    * model. The store's answer wins, because it is the most recent thing the daemon
@@ -163,7 +163,7 @@ export function ModelChip({
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={!clickable}
-        onClick={() => window.liflex && !sessionModel && !globalModel ? window.dispatchEvent(new Event("liflex-providers")) : void toggle()}
+        onClick={() => window.liflex && (!sid || (!sessionModel && !globalModel)) ? window.dispatchEvent(new Event("liflex-providers")) : void toggle()}
       >
         <span className={`conn-dot ${connected ? "green" : "gray"}`} />
         {connected ? shown : t("copy.disconnected")}

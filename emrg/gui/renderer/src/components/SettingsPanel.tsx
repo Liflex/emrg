@@ -1010,7 +1010,7 @@ export function SettingsPanel({
    *  卸载——所以 `restarting` 不在这里复位：按钮停在“正在重启”，直到窗口换掉为止。 */
   /** 读本账号的机器（设置 → 关于页打开时问一次）。 */
   useEffect(() => {
-    if (tab !== "about") return;
+    if (window.liflex || tab !== "about") return;
     const b = bridge();
     if (!b?.listMachines) {
       setMachinesError("no_channel");
@@ -1309,7 +1309,8 @@ export function SettingsPanel({
         )}
 
         {/* ── MCP ── */}
-        {tab === "mcp" && (
+        {tab === "mcp" && window.liflex && <p>Автозапуск внешних серверов MCP в локальном профиле отключён.</p>}
+        {tab === "mcp" && !window.liflex && (
           <div className="panel-tab-body" data-settings-body="mcp" data-testid="settings-body-mcp">
             <div className="settings-group" data-testid="settings-mcp">
               <div className="settings-group-title">{t("settings.mcpTitle")}</div>
@@ -1693,6 +1694,9 @@ export function SettingsPanel({
                 <div className="hint" style={{ marginTop: 6 }}>{t("settings.aboutDesc")}</div>
               </div>
             </div>
+            {window.liflex ? <div className="settings-group">
+              <button type="button" className="btn" onClick={()=>window.dispatchEvent(new Event('liflex-changes'))}>Изменения и обновления</button>
+            </div> : <>
             <div className="settings-group">
               <div className="settings-group-title">{t("settings.updateTitle")}</div>
               <div className="hint">{t("settings.updateDesc")}</div>
@@ -1845,6 +1849,7 @@ export function SettingsPanel({
                 </div>
               ) : null}
             </div>
+            </>}
             <div className="settings-group">
               <div className="settings-group-title">{t("settings.recentTitle")}</div>
               <div className="about-recent" data-testid="about-recent">
