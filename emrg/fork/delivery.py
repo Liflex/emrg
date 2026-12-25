@@ -1,0 +1,96 @@
+"""Controller cutover. A committed generation cannot take work until ready()."""
+import json
+
+from .bundles import verify_bundle
+from .cards import Cards
+from .imports import reconcile
+from .journal import Journal,write
+from .snapshot import compatible
+from .trees import git,commit_id
+
+
+class Delivery:
+    def __init__(self,db,activity,repo,initial,modules):
+        self.db,self.repo,self.activity,self.modules = db,repo,activity,modules
+        self.journal,self.cards = Journal(db),Cards(db)
+        with write(db):
+            db.execute("CREATE TABLE IF NOT EXISTS versions(sha TEXT PRIMARY KEY, body TEXT)")
+            db.execute("UPDATE active SET bundle=? WHERE bundle='initial'",(commit_id(initial),))
+            db.execute("INSERT OR IGNORE INTO versions VALUES(?,?)",
+                       (initial,json.dumps(dict(root=str(repo),commit=initial))))
+
+    def version(self,sha):
+        row = self.db.execute("SELECT body FROM versions WHERE sha=?",(sha,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def valid(self,bundle):
+        if not bundle:
+            return False
+        if "digest" in bundle:
+            return verify_bundle(bundle)
+        return git(self.repo,"rev-parse","HEAD") == bundle["commit"] and not git(
+            self.repo,"diff","--name-only","HEAD")
+
+    async def transition(self,cid,expected):
+        current = self.journal.current()
+        card = self.cards.get(cid)
+        if current["generation"] != expected or current["phase"] != "running":
+            return "stale"
+        if card["state"] != "waiting":
+            self.activity.resume()
+            return "cancelled"
+        if self.activity.drain():
+            return "draining"
+        bundle = card["bundle"]
+        valid = (card["base"] == current["bundle"] and card["checks"].get("ok") is True
+                 and bundle and bundle["policy"]["base"] == current["bundle"]
+                 and bundle["modules"] == self.modules() and self.valid(bundle)
+                 and compatible(self.db,bundle["commit"]))
+        with write(self.db):
+            if self.cards.get(cid)["version"] != card["version"]:
+                self.activity.resume()
+                return "stale"
+            if not valid:
+                card.update(state="review",checks={},blockers=["recheck_required"])
+                self.cards.save(card,"invalidated")
+                self.activity.resume()
+                return "blocked"
+            self.db.execute("INSERT OR REPLACE INTO versions VALUES(?,?)",
+                            (bundle["commit"],json.dumps(bundle)))
+            self.journal.switch(expected,bundle["commit"])
+            card.update(state="committed")
+            self.cards.save(card,"committed")
+        return "restoring"
+
+    async def rollback(self,target,expected):
+        current = self.journal.current()
+        if (target != current["previous"] or current["generation"] != expected or
+                current["phase"] != "running"):
+            return "stale"
+        if self.activity.drain():
+            return "draining"
+        if not self.valid(self.version(target)) or not compatible(self.db,target):
+            self.activity.resume()
+            return "blocked"
+        self.journal.switch(expected,target)
+        return "restoring"
+
+    def ready(self,generation):
+        current = self.journal.current()
+        if generation != current["generation"] or not self.valid(self.version(current["bundle"])):
+            raise ValueError("Invalid activation")
+        target = current["bundle"]
+        for name,sha in (("approved",target),("running",target),("previous",current["previous"])):
+            if sha:
+                git(self.repo,"update-ref","refs/emrg/"+name,sha)
+        with write(self.db):
+            for card in self.cards.all():
+                if card["state"] == "committed":
+                    if (card["bundle"] or {}).get("commit") == target:
+                        card.update(state="applied",applications=card["applications"]+1)
+                    else:
+                        card.update(state="review",checks={},blockers=["startup_failed"])
+                    self.cards.save(card,card["state"])
+            self.db.execute("UPDATE active SET phase='running' WHERE generation=?",(generation,))
+        reconcile(self.db,target)
+        self.activity.resume()
