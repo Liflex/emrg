@@ -21,7 +21,8 @@ def upstream_cards(cards):
 def history_conflict(repo, active, prior, tip):
     return dict(tip=tip, start=prior, base=active, work=None, conflicts=["history_changed"],
                 blocked_by=[], inspected=dict(checks={"ok":False},
-                diff=git(repo,"diff","--stat",prior,tip)[:20000],paths=[]))
+                diff=git(repo,"diff","--stat",prior,tip)[:20000],
+                paths=git(repo,"diff","--no-renames","--name-only",prior,tip).splitlines()))
 
 
 def common_base(repo, first, second):
@@ -40,14 +41,21 @@ def build_preview(previous, tip, *, repo, root, active, modules):
            (c["state"] in RESOLVED or "base_changed" not in c["blockers"]) for c in previous):
         return None
     ancestor = common_base(repo,commit_id(active),tip)
-    if not ancestor:
+    resolved = [c for c in previous if c["state"] in RESOLVED]
+    # An owner may skip a rewritten range. Keep all earlier path exclusions,
+    # but only require ancestry from decisions made since that explicit skip.
+    superseded = {cid for c in resolved if c.get("restart_range")
+                  for cid,_ in c["decision_history"]}
+    ranges = [c for c in resolved if c["id"] not in superseded and
+              (c.get("restart_range") or "history_changed" not in c["blockers"])]
+    restart = next((c["tip"] for c in ranges if c.get("restart_range")),None)
+    start = ancestor or restart
+    if not start:
         return history_conflict(repo,active,active,tip)
-    resolved = [c for c in previous if c["state"] in RESOLVED and "history_changed" not in c["blockers"]]
     blocked = []
-    start = ancestor
     if resolved:
         # The newest *commit* is the boundary, even after an old card is commented on.
-        for card in resolved:
+        for card in ranges:
             prior = commit_id(card["tip"])
             if common_base(repo,prior,tip) != prior:
                 return history_conflict(repo,active,prior,tip)
@@ -56,7 +64,7 @@ def build_preview(previous, tip, *, repo, root, active, modules):
                 start = prior
             elif shared != prior:
                 return history_conflict(repo,active,prior,tip)
-        new_paths = set(git(repo,"diff","--name-only",start,tip).splitlines())
+        new_paths = set(git(repo,"diff","--no-renames","--name-only",start,tip).splitlines())
         for c in resolved:
             excluded = set(c.get("excluded",[]))
             if c["state"] != "applied":

@@ -103,6 +103,10 @@ A rule never changes the provider pool, keys, deployment status or tool permissi
 
 ## Decision history and local rechecks
 
+When upstream history diverges, only the owner can skip the disputed tip
+(`skip_history`). This rejects the range without changing the checkout. Future
+comparisons use the new tip as the boundary and retain all previous file exclusions.
+
 An upstream preview records the resolved card IDs and their outcomes. Rejecting
 or cancelling an import supersedes outstanding upstream previews in the same
 SQLite transaction. Local proposals are independent. Compare the decision history

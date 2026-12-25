@@ -13,5 +13,6 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 - Owner chat can inspect tracked source and propose edits through emrg_local. Scheduled runs, reflection and subagents cannot edit preferences or submit owner proposals. Applying a change always requires the owner's local decision.
 - Test overlapping source switches, recovery after an interrupted launch and bridge reconnection without replaying decisions. Preserve the open window and drafts when renderer sources change.
 - Recompute upstream previews after a local rejection or cancellation. Keep cumulative omissions and treat rewritten history as a separate review problem. Do not revive an old approval.
+- A rewritten upstream range needs an explicit owner decision. Skipping it advances the comparison boundary only. Retain all earlier path exclusions.
 - Keep source panels in preview until their manifest and panel match the local Git commit. Never commit or publish drafts automatically.
 - A module change cancels pending activation. Recheck the sealed candidate locally against the current module set and require a new decision. Keep revocation available even for a missing or incompatible panel.

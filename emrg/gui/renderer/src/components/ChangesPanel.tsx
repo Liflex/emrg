@@ -7,7 +7,7 @@ const checks:Record<string,string>={syntax:'Синтаксис',paths:'Файл�
   policy:'Правила',renderer:'Сборка окна',modules:'Модули',startup:'Пробный запуск'}
 const reasons:Record<string,string>={startup_failed:'Новая версия не запустилась. Восстановлена предыдущая.',
   decisions_changed:'Изменилось решение по другой карточке. Проверьте оригинал заново.',
-  history_changed:'История оригинала изменилась. Сравните прежнюю и новую ветки перед ручным объединением.',
+  history_changed:'История оригинала изменилась. Проверьте различия. Пропуск не меняет код. Следующая проверка начнётся с этой версии. Ранее исключённые файлы останутся под проверкой.',
   manual:'Требуется ручная проверка конфликта.',
   base_changed:'Исходная версия изменилась. Подготовьте правку заново.',
   condition_requires_review:'Проверьте новую редакцию перед принятием.',
@@ -47,6 +47,7 @@ function Review({c,decide,draft,update,background}:{
   const {comment,omit}=draft
   const [busy,setBusy]=useState(false)
   const [notice,report]=useState('')
+  const rewrite=c.conflicts?.includes('history_changed')
   const open=['review','deferred'].includes(c.state)
   async function submit(action:string){
     setBusy(true)
@@ -76,7 +77,7 @@ function Review({c,decide,draft,update,background}:{
     {c.previous_diff&&<details><summary>Прошлая редакция</summary><pre>{c.previous_diff}</pre></details>}
     {c.comments.map((s,i)=><blockquote key={i}>{s}</blockquote>)}
     <label>Комментарий<textarea disabled={busy} value={comment} onChange={e=>update({...draft,comment:e.target.value})}/></label>
-    {open&&c.paths.length>1&&<fieldset disabled={busy}>
+    {open&&!rewrite&&c.paths.length>1&&<fieldset disabled={busy}>
       <legend>Исключить файлы при принятии с условием</legend>
       {c.paths.map(p=><label key={p}><input type="checkbox" checked={omit.includes(p)}
         onChange={e=>update({...draft,omit:e.target.checked?[...omit,p]:omit.filter(x=>x!==p)})}/>{p}</label>)}
@@ -84,13 +85,15 @@ function Review({c,decide,draft,update,background}:{
         Для других условий оставьте список пустым и опишите задачу.</small></fieldset>}
     {open&&omit.length>0&&<p role="status">После проверки будут приняты только оставшиеся файлы.
       Комментарий сохранится как пояснение. Для других правок выберите «На доработку».</p>}
-    {open&&!background&&<p>Для доработки по тексту нужна модель самоулучшения. Исключить файлы можно локально.</p>}
-    <div className="line">{Object.entries(actions).map(([id,title])=>{
+    {open&&!rewrite&&!background&&<p>Для доработки по тексту нужна модель самоулучшения. Исключить файлы можно локально.</p>}
+    <div className="line">
+    {open&&rewrite&&<button disabled={busy} onClick={()=>submit('skip_history')}>Пропустить и сравнивать от этой версии</button>}
+    {Object.entries(actions).map(([id,title])=>{
       const modelRequired=id==='revise'||(id==='condition'&&!omit.length)
       const available=id==='comment'||(id==='defer'&&c.state==='waiting')||(id==='cancel'?['checking','waiting','editing','rechecking','blocked'].includes(c.state):open)
       const required=['comment','revise','condition'].includes(id)
       const checked=['accept','condition'].includes(id)
-      if(!available)return null
+      if(!available||(rewrite&&!['comment','defer'].includes(id)))return null
       return <button key={id} disabled={busy||(modelRequired&&!background)||(required&&!comment.trim())||(checked&&!c.checks.ok)
         ||(id==='condition'&&omit.length===c.paths.length)||(id==='accept'&&omit.length>0)}
         className={id==='accept'?'primary':''} onClick={()=>submit(id)}>{title}</button>

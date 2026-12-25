@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from .journal import write
 
-ACTIONS = dict(reject="rejected", revise="editing", accept="waiting", condition="checking",
+ACTIONS = dict(reject="rejected", skip_history="rejected", revise="editing", accept="waiting", condition="checking",
                defer="deferred", cancel="cancelled", recheck="rechecking")
 OPEN = {"review", "deferred"}
 PENDING = OPEN | {"waiting","editing","checking","rechecking","blocked"}
@@ -102,6 +102,11 @@ class Cards:
                 c["comments"].append(comment)
                 self.save(c, action)
                 result = "commented"
+            elif action == "skip_history" and not (
+                    c["source"] == "upstream" and "history_changed" in c.get("conflicts",[])):
+                result = "unchecked"
+            elif "history_changed" in c.get("conflicts",[]) and action in ("revise","reject"):
+                result = "unchecked"
             elif action == "recheck" and not can_recheck(c):
                 result = "unchecked"
             elif state in PENDING and not self.current_import(c):
@@ -126,10 +131,12 @@ class Cards:
                     if set(scope) != {"omit"} or not set(scope["omit"]) < set(c["paths"]):
                         raise ValueError("Invalid omission")
                 c.update(state=ACTIONS[action], scope=scope if action == "condition" else None)
+                if action == "skip_history":
+                    c["restart_range"] = True
                 if action in ("recheck","condition","revise"):
                     c["operation"] = rid
                 self.save(c, action)
-                if c["source"] == "upstream" and action in ("reject","cancel"):
+                if c["source"] == "upstream" and action in ("reject","cancel","skip_history"):
                     self.expire_imports()
                 result = "accepted" if action == "accept" else c["state"]
             self.db.execute("INSERT INTO decisions VALUES(?,?,?)", (rid, payload, result))

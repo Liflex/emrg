@@ -75,3 +75,19 @@ def test_upstream_rewrite_is_not_an_empty_update(tmp_path):
     card = cards.get(other)
     assert "history_changed" in card["blockers"] and not card["checks"]["ok"]
     assert card["start"] == old and card["tip"] == tip
+    assert cards.decide(other,1,2,"accept","cannot_merge") == "unchecked"
+    assert cards.decide(other,1,2,"skip_history","skip") == "rejected"
+    assert git(repo,"rev-parse","HEAD") == base
+    cards.decide(one,1,3,"comment","note","earlier")
+    (second/"unrelated.py").write_text("ok=1")
+    git(second,"add","unrelated.py")
+    git(second,"commit","-m","independent")
+    later = preview_import(cards.db,"upstream",git(second,"rev-parse","HEAD"),**args)
+    assert cards.get(later)["paths"] == ["unrelated.py"]
+    assert cards.get(later)["checks"]["ok"]
+    assert cards.decide(later,1,2,"skip_history","wrong") == "unchecked"
+    (second/"owned.py").write_text("modified")
+    git(second,"commit","-am","revisit excluded file")
+    overlap = preview_import(cards.db,"upstream",git(second,"rev-parse","HEAD"),**args)
+    assert one in cards.get(overlap)["blocked_by"]
+    assert not cards.get(overlap)["checks"]["ok"]
