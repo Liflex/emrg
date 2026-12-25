@@ -36,6 +36,8 @@ the profile directory separately. Electron runs main.js and preload.js. The rend
 the original React Shell, with a Changes dialog in its navigation rail. A local Node
 process loads the checkout's Vite configuration with write disabled. Its in-memory
 assets are available only in Electron. A renderer edit takes effect on window reopen.
+The window revision ignores renderer/dist and the generated renderer/src/node_modules/.vite
+cache. Running tests alone must leave the window valid across a core reload.
 After drain, the supervisor switches only
 a clean checkout at the expected base. It creates a new local branch and preserves
 the previous branch. Direct owner edits are trusted. A manual reload reads working

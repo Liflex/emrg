@@ -16,6 +16,8 @@ async function windowRevision(root) {
     const entries = await fs.promises.readdir(folder, {withFileTypes:true})
     for (const entry of entries.sort((a,b)=>a.name.localeCompare(b.name))) {
       const file = path.join(dir,entry.name)
+      // Vite's root is renderer/src. Vitest rewrites this cache on every run.
+      if (entry.isDirectory() && file === path.join('renderer','src','node_modules','.vite')) continue
       if (entry.isDirectory()) {
         if (dir === '' ? file === 'renderer' :
             dir === 'renderer' ? ['src','public'].includes(entry.name) : true) await visit(file)
