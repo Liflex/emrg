@@ -88,6 +88,10 @@ class Cards:
             else:
                 if comment.strip():
                     c["comments"].append(comment)
+                if action == "condition" and scope:
+                    if set(scope) != {"omit"} or not set(scope["omit"]) < set(c["paths"]):
+                        raise ValueError("Invalid omission")
+                    c["excluded"] = list(scope["omit"])
                 c.update(state=ACTIONS[action], scope=scope if action == "condition" else None)
                 self.save(c, action)
                 result = "accepted" if action == "accept" else c["state"]

@@ -39,7 +39,11 @@ class Runtime:
         self.rollback = None
         self.quit = False
         self.journal.recover()
-        self.delivery.ready(generation)
+        for c in self.cards.all():
+            if c["state"] in ("editing","checking"):
+                with self.db:
+                    c.update(state="review",checks={},blockers=["interrupted"])
+                    self.cards.save(c,"interrupted")
 
     def history(self):
         rows = self.db.execute("SELECT rid,sid,body,state,result FROM messages LEFT JOIN jobs "
@@ -219,6 +223,7 @@ async def serve(root,generation):
                 if loop.is_closed():
                     return
 
+    runtime.delivery.ready(generation)
     threading.Thread(target=listen,daemon=True).start()
     try:
         while not runtime.quit:

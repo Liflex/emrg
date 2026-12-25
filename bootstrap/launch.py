@@ -44,7 +44,13 @@ def selected(root,cfg):
     with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True)) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] != 1:
             raise ValueError("Unsupported controller format")
-        sha,generation = db.execute("SELECT bundle,generation FROM active").fetchone()
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "active" not in tables:
+            return cfg["repo"],1
+        row = db.execute("SELECT bundle,generation FROM active").fetchone()
+        if not row or row[0]=="initial":
+            return cfg["repo"],1
+        sha,generation = row
         if sha == cfg["initial"]:
             return cfg["repo"],generation
         body = json.loads(db.execute("SELECT body FROM versions WHERE sha=?",(sha,)).fetchone()[0])
@@ -72,6 +78,7 @@ def restore(root):
 def supervise(root,cfg):
     try:
         with exclusive(root):
+            failures = 0
             while True:
                 repo,gen = selected(root,cfg)
                 cmd = [cfg["python"],"-I","-B","-X","pycache_prefix="+str(root/uuid4().hex),
@@ -80,9 +87,16 @@ def supervise(root,cfg):
                 rc = subprocess.call(cmd,cwd=root,env=dict(os.environ,EMRG_FORK_HOME=str(root/"local")))
                 if rc == 42:
                     continue
-                if rc and restore(root):
-                    continue
-                return rc
+                if not rc:
+                    return 0
+                failures += 1
+                if failures > 3:
+                    return rc
+                try:
+                    restore(root)
+                except sqlite3.Error:
+                    return rc
+                time.sleep(.4)
     except OSError:
         return 2
 
@@ -110,7 +124,17 @@ def launch(root,client):
     if client == "bridge":
         for line in sys.stdin.buffer:
             try:
-                reply = request(root,json.loads(line))
+                data = json.loads(line)
+                for attempt in range(60):
+                    try:
+                        reply = request(root,data)
+                        if reply.get("status") != "reconnecting":
+                            break
+                    except (OSError, EOFError):
+                        reply = {"status":"reconnecting"}
+                    if data.get("op") not in ("snapshot","send","decide","comment"):
+                        break
+                    time.sleep(.2)
             except (OSError,EOFError):
                 reply = {"status":"reconnecting"}
             print(json.dumps(reply),flush=True)

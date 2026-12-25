@@ -20,7 +20,7 @@ footer{padding:10px 14px 0;font-size:13px;color:#a1bcb3}footer small{color:#98e6
 header,.line{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 header{padding:14px 28px;border-bottom:1px solid var(--line);background:#fff;justify-content:space-between;min-height:72px}
 h1{font-size:22px}h2{font-size:21px;line-height:1.28;margin:8px 0 16px}
-header label{display:flex;align-items:center;gap:12px;margin:0}header select{max-width:320px}
+header label{white-space:nowrap;display:flex;align-items:center;gap:12px;margin:0}header label select{width:auto;max-width:320px;margin:0}
 .scroll,.feed{flex:1;overflow:auto;padding:28px}
 .feed{display:flex;flex-direction:column}
 .empty{margin:auto;max-width:520px;text-align:center;padding:35px}

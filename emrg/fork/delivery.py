@@ -1,9 +1,11 @@
 """Controller cutover. A committed generation cannot take work until ready()."""
 import json
+from pathlib import Path
+import asyncio
+from .probe import probe
 
 from .bundles import verify_bundle
 from .cards import Cards
-from .imports import reconcile
 from .journal import Journal,write
 from .snapshot import compatible
 from .trees import git,commit_id
@@ -69,7 +71,10 @@ class Delivery:
             return "stale"
         if self.activity.drain():
             return "draining"
-        if not self.valid(self.version(target)) or not compatible(self.db,target):
+        version = self.version(target)
+        if not self.valid(version) or not compatible(self.db,target) or (
+                (Path(version["root"])/"pyproject.toml").exists() and
+                not await asyncio.to_thread(probe,Path(version["root"]))):
             self.activity.resume()
             return "blocked"
         self.journal.switch(expected,target)
@@ -91,6 +96,9 @@ class Delivery:
                     else:
                         card.update(state="review",checks={},blockers=["startup_failed"])
                     self.cards.save(card,card["state"])
+            for other in self.cards.all():
+                if other["base"] != target and other["state"] in ("review","waiting","checking","deferred","editing"):
+                    other.update(state="review",checks={},scope=None,blockers=["base_changed"])
+                    self.cards.save(other,"base_changed")
             self.db.execute("UPDATE active SET phase='running' WHERE generation=?",(generation,))
-        reconcile(self.db,target)
         self.activity.resume()

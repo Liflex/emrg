@@ -5,6 +5,8 @@ from uuid import uuid4
 
 from .bundles import fingerprint, prepare_bundle
 from .cards import Cards
+from .modules import catalog
+from .probe import probe
 from .conditions import resolve_condition
 from .trees import Trees, file_at, git, read
 
@@ -23,7 +25,7 @@ def inspect_change(work, base, modules):
     diff = git(work,"diff","--no-ext-diff",base,"HEAD")
     if len(diff) > 2_000_000 or "Binary files " in diff:
         raise ValueError("Manual inspection required")
-    checks = {"syntax":True,"paths":bool(paths),"runtime":True}
+    checks = {"syntax":True,"paths":bool(paths),"supported":True}
     changes = {}
     for name in paths:
         path = file_at(work,name)
@@ -31,7 +33,7 @@ def inspect_change(work, base, modules):
         changes[name] = fingerprint(value)
         if name.startswith(("bootstrap/","emrg/gui/","scripts/")) or name in (
                 "pyproject.toml","uv.lock"):
-            checks["runtime"] = False
+            checks["supported"] = False
         if value is not None:
             try:
                 if name.endswith(".py"):
@@ -40,10 +42,14 @@ def inspect_change(work, base, modules):
                     json.loads(value)
             except (SyntaxError,ValueError):
                 checks["syntax"] = False
+    candidate = {m["id"]:m for m in catalog(work/"modules",1)}
+    checks["modules"] = all(candidate.get(mid) == item for mid,item in modules.items())
+    if (work/"emrg/fork/instance.py").exists() or (work/"pyproject.toml").exists():
+        checks["startup"] = checks["supported"] and checks["syntax"] and probe(work)
     bundle = prepare_bundle(work,modules,dict(base=base,checks=list(checks)))
     return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,
                 checks=dict(checks,ok=all(checks.values())), modules=list(modules),
-                risks=["Static checks only. Inspect the patch before activation."])
+                risks=["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."])
 
 
 async def cycle(db,task):
@@ -58,6 +64,9 @@ async def cycle(db,task):
         if current:
             original.update(previous=current["diff"],comments=current["comments"])
         prior = [c for c in cards.all() if c.get("topic") == task["context"].get("feedback")]
+        if prior:
+            original.update(last_comments=prior[0]["comments"],last_checks=prior[0]["checks"],
+                            last_proposal=prior[0]["summary"])
         original["last_decision"] = prior[0]["state"] if prior else None
         scope = (current or {}).get("scope") or {}
         if kind == "condition" and scope.get("omit"):
@@ -84,11 +93,17 @@ async def cycle(db,task):
             path.write_bytes(value.encode("utf8"))
         trees.capture(work,list(changes),{k:before[k] for k in changes})
         inspected = inspect_change(work,base,task["modules"])
+        if "active" in {r[0] for r in db.execute("SELECT name FROM sqlite_master")}:
+            active = db.execute("SELECT bundle FROM active").fetchone()
+            if active and active[0] not in ("initial",base):
+                raise ValueError("Stale base")
         if not current:
             cid = cards.create(kind,base,str(summary)[:500],topic=original.get("feedback"),
                                requested=list(before),dialog=task.get("dialog",""))
             current = cards.get(cid)
         if kind == "condition":
+            if cards.get(current["id"])["version"] != current["version"]:
+                raise ValueError("Condition changed")
             resolve_condition(db,current["id"],inspected,inspected.pop("checks"))
         else:
             cards.review(current["id"],current["version"],**inspected,base=base)
