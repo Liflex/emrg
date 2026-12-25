@@ -49,7 +49,8 @@ def build_preview(previous, tip, *, repo, root, active, modules):
     ranges = [c for c in resolved if c["id"] not in superseded and
               (c.get("restart_range") or "history_changed" not in c["blockers"])]
     restart = next((c["tip"] for c in ranges if c.get("restart_range")),None)
-    start = ancestor or restart
+    # An upstream merge of our local branch must not override an owner-selected tip.
+    start = restart or ancestor
     if not start:
         return history_conflict(repo,active,active,tip)
     blocked = []

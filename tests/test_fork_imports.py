@@ -91,3 +91,18 @@ def test_upstream_rewrite_is_not_an_empty_update(tmp_path):
     overlap = preview_import(cards.db,"upstream",git(second,"rev-parse","HEAD"),**args)
     assert one in cards.get(overlap)["blocked_by"]
     assert not cards.get(overlap)["checks"]["ok"]
+    # A later merge can bring the local branch into rewritten upstream history.
+    # It must not move the explicit comparison boundary back onto the local branch.
+    git(second,"checkout","--detach",tip)
+    (repo/"local.py").write_text("value=1")
+    git(repo,"add","local.py")
+    git(repo,"commit","-m","local")
+    args["active"] = git(repo,"rev-parse","HEAD")
+    git(second,"merge","--no-ff","-m","include local",args["active"])
+    (second/"another.py").write_text("ok=1")
+    git(second,"add","another.py")
+    git(second,"commit","-m","another independent change")
+    merged = preview_import(cards.db,"upstream",git(second,"rev-parse","HEAD"),**args)
+    assert cards.get(merged)["start"] == tip
+    assert cards.get(merged)["paths"] == ["another.py"]
+    assert cards.get(merged)["checks"]["ok"]

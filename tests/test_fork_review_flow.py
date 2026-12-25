@@ -182,3 +182,36 @@ def test_only_committed_panels_can_join_candidate_checks(tmp_path):
     assert edited.set_enabled("draft",False,[]) == "changed"
     manifest(root,"draft",["generation"])
     assert not Modules(rt.db,root,source=True).active()
+
+
+@pytest.mark.parametrize("blocked",["module_path","prior_rejection"])
+def test_module_switch_cannot_clear_upstream_blockers(tmp_path,blocked):
+    from emrg.fork.imports import preview_import
+    rt = controller(tmp_path)
+    root = rt.repo / "modules"
+    manifest(root,"sample",["commit"])
+    gap = "# separate hunks\n" * 20
+    (rt.repo/"owned.py").write_text("value=0\n"+gap+"other=0\n")
+    git(rt.repo,"add","modules","owned.py")
+    git(rt.repo,"commit","-m","example")
+    rt.modules = Modules(rt.db,root,source=True)
+    args = dict(repo=rt.repo,root=tmp_path/"trees",active=git(rt.repo,"rev-parse","HEAD"),modules={})
+
+    def preview():
+        git(rt.repo,"commit","-am","upstream")
+        cid = preview_import(rt.db,"upstream",git(rt.repo,"rev-parse","HEAD"),**args)
+        return rt.cards.get(cid)
+
+    if blocked == "module_path":
+        manifest(root,"sample",["generation"])
+    else:
+        (rt.repo/"owned.py").write_text("value=1\n"+gap+"other=0\n")
+        rt.handle(request(preview(),"reject","decline"))
+        (rt.repo/"owned.py").write_text("value=1\n"+gap+"other=2\n")
+    card = preview()
+    assert card["bundle"] and (card["conflicts"] or card["blocked_by"])
+    rt.modules.set_enabled("sample",True,["version.read"])
+    changed = rt.cards.get(card["id"])
+    assert "modules_changed" in changed["blockers"]
+    for action in ("recheck","accept"):
+        assert rt.handle(request(changed,action,action))["status"] == "unchecked"
