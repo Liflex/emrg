@@ -719,6 +719,7 @@ export function reportedReading(raw: unknown): UpdateCheckReading | null {
 }
 
 export interface InitResult {
+  sessions_restored?: boolean;
   config_exists?: boolean;
   api_key_configured?: boolean;
   /** 生效的图片能力（main.js 从 pong 透传；布尔才是读数，缺失=未知） */

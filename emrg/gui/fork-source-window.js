@@ -27,40 +27,62 @@ async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,
     let saved
     try {
       saved=JSON.parse(safeStorage.decryptString(fs.readFileSync(file)))
-      if(saved.repo!==repo || saved.state?.format!==1 || !saved.ticket) throw Error('Invalid handoff')
+      if(saved.repo!==repo || saved.state?.format!==1) throw Error('Invalid handoff')
     } catch {
       fs.renameSync(file,file+'.invalid-'+Date.now())
       require('electron').dialog.showErrorBox('EMRG','Не удалось восстановить состояние окна. Зашифрованная копия сохранена в профиле.')
     }
     if(saved?.repo===repo && fs.existsSync(file)){
       const live=await request('snapshot',{desktop:true})
-      if(live.active?.generation!==saved.generation || live.active.bundle!==saved.bundle ||
-          saved.id!==loaded || await verifiedRevision(saved.bundle)!==loaded){
+      const {bundle,generation}=live.active||{}
+      // Older local builds wrote only repo and state. They convey no approval.
+      const legacy=!saved.ticket && !saved.id && !saved.bundle
+      if(!bundle || (!legacy && (generation!==saved.generation || bundle!==saved.bundle ||
+          saved.id!==loaded)) || await verifiedRevision(bundle)!==loaded){
         fs.renameSync(file,file+'.interrupted-'+Date.now())
-        await release(saved,saved.ticket)
+        if(saved.ticket) await release(saved,saved.ticket)
         throw Error('Версия изменилась во время запуска. Копия черновиков сохранена в профиле.')
       }
+      if(legacy || (await lock('window_validate',saved,saved.ticket)).status!=='ok'){
+        const lease=await lock('window_reserve',live.active,undefined,Date.now()+8000)
+        if(lease.status!=='ok') throw Error('EMRG занят. Черновики сохранены для следующего запуска.')
+        Object.assign(saved,{bundle,generation,id:loaded,ticket:lease.ticket})
+      }
       transfer=saved
+      timer=setTimeout(recover,45000)
     }
   }
 
   async function acknowledge(ticket){
     if(!transfer || !ticket || ticket!==transfer.ticket) return {status:'stale'}
     const saved=transfer
-    clearTimeout(timer)
     const result=await release(saved,ticket)
-    if(result.status!=='ok' && result.status!=='stale') return {status:'busy'}
+    if(result.status!=='ok' || saved!==transfer) return {status:'busy'}
+    clearTimeout(timer)
     transfer=null
     previous=null
     if(fs.existsSync(file)) fs.unlinkSync(file)
     return {status:'ok'}
   }
   function recover(){
-    if(!previous) return
-    blocked=loaded
-    ;({assets,loaded,guard}=previous)
-    previous=null
-    getWindow()?.webContents.reloadIgnoringCache()
+    if(!transfer)return
+    if(previous){
+      blocked=loaded
+      ;({assets,loaded,guard}=previous)
+      previous=null
+      timer=setTimeout(recover,30000)
+      getWindow()?.webContents.reloadIgnoringCache()
+      return
+    }
+    const saved=transfer
+    const backup=file+'.unconfirmed-'+Date.now()
+    try {
+      if(fs.existsSync(file)) fs.renameSync(file,backup)
+      else fs.writeFileSync(backup,safeStorage.encryptString(JSON.stringify(saved)),{flag:'wx'})
+    } finally {
+      transfer=null
+      void release(saved,saved.ticket)
+    }
   }
   const updater=createWindowUpdate({
     snapshot:()=>request('snapshot',{desktop:true}),
@@ -82,7 +104,7 @@ async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,
     },
     install(next,state,ticket){
       const saved={repo,state,ticket,id:next.id,generation:next.generation,bundle:next.bundle}
-      persist()
+      if(!persist()) throw Error('Could not persist session selection')
       const win=getWindow()
       if(!win || win.isDestroyed()) throw Error('Window closed')
       if(next.restart){

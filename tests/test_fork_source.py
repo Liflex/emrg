@@ -118,6 +118,8 @@ def test_window_lease_pauses_new_work_until_ack_or_expiry(tmp_path, monkeypatch)
     with pytest.raises(ValueError):
         runtime.activity.enter("chat")
     release = dict(req, op="window_release", ticket=ticket)
+    assert runtime.handle(dict(release, op="window_validate"))["status"] == "ok"
+    assert runtime.activity.draining
     assert runtime.handle(dict(release, ticket="older"))["status"] == "stale"
     assert runtime.handle(release)["status"] == "ok"
     assert not runtime.activity.draining
@@ -127,5 +129,6 @@ def test_window_lease_pauses_new_work_until_ack_or_expiry(tmp_path, monkeypatch)
         now = time.monotonic()
         m.setattr(time, "monotonic", lambda: now+91)
         assert not runtime.window_busy()
+        assert runtime.handle(dict(release, op="window_validate"))["status"] == "stale"
     assert not runtime.activity.draining
     runtime.db.close()

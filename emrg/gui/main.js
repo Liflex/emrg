@@ -524,6 +524,7 @@ function main() {
     }
   }
 
+  let restoringSessions;
   function registerIpc() {
     ipcMain.handle("emrg:init", async () => {
       // G34/G71/G112：daemon 起来 → 取配置 → ping → list_sessions。
@@ -557,8 +558,17 @@ function main() {
       const sessions = await listSessions();
       // P4 slice 2：启动恢复打开会话（gui_state.json → 重开连接 + resume 重订阅）。
       // 这里**不**把 `sessions` 交给它当白名单：那是家目录这一个 agent 的列表（issue #3350）。
-      await restoreOpenSessions();
+      if (personal) {
+        restoringSessions ??= restoreOpenSessions().catch(error => {
+          restoringSessions = undefined;
+          throw error;
+        });
+        await restoringSessions;
+      } else {
+        await restoreOpenSessions();
+      }
       return {
+        ...(personal ? { sessions_restored: true } : {}),
         config_exists: true,
         api_key_configured: true,
         server_id: pong?.identity?.instance_id || "",
@@ -2809,8 +2819,10 @@ function main() {
         activeSid: currentSessionId,
       };
       saveGuiState(os.homedir(), state);
+      return true;
     } catch (e) {
       logger.warn(`[gui] gui_state.json persist failed: ${e.message}`);
+      return false;
     }
   }
 

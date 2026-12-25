@@ -459,7 +459,7 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
         const result = await (window as unknown as EmrgWindow).emrg?.init?.();
         if (result) {
           bridge.applyInit(result);
-          windowInitialized();
+          if(result.sessions_restored) windowInitialized();
         }
       } catch (e) {
         // init 失败（daemon 未就绪/通道缺失）：静默降级，连接状态由后续事件驱动
@@ -472,7 +472,10 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
       void (async () => {
         try {
           const result = await (window as unknown as EmrgWindow).emrg?.init?.();
-          if (result) bridge.applyInit(result);
+          if (result) {
+            bridge.applyInit(result);
+            if(result.sessions_restored) windowInitialized();
+          }
         } catch (e) {
           console.error("[emrg] gui reinit failed", e);
         }

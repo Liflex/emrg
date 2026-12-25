@@ -227,11 +227,12 @@ class Runtime:
                 r.get("generation") != self.generation or active["phase"] != "running" or
                 r.get("bundle") != active["bundle"]):
             return dict(status="stale")
-        if r["op"] == "window_release":
+        if r["op"] in ("window_release","window_validate"):
             if not self.window_busy() or self.window_lease[0] != r.get("ticket"):
                 return dict(status="stale")
-            self.window_lease = None
-            self.activity.resume()
+            if r["op"] == "window_release":
+                self.window_lease = None
+                self.activity.resume()
             return dict(status="ok")
         if not time.time()*1000 < r.get("expires", 0) <= time.time()*1000 + 10000:
             return dict(status="stale")
@@ -267,7 +268,7 @@ class Runtime:
             return dict(status="ok", count=count, generation=self.generation)
         if op == "snapshot":
             return self.snapshot(desktop=r.get("desktop") is True)
-        if op in ("window_reserve", "window_release"):
+        if op in ("window_reserve", "window_release", "window_validate"):
             return self.window_transition(r)
         if self.window_busy():
             return dict(status="busy")
