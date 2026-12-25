@@ -57,7 +57,7 @@ from emrg.tools.file_policy import protected_paths
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE = REPO_ROOT / "tests/fixtures/upstream"
-READMES = (ARCHIVE / "README.md", ARCHIVE / "README.cn.md")
+READMES = (ARCHIVE / "README.md.txt", ARCHIVE / "README.cn.md.txt")
 EVOLUTION_TEMPLATE = REPO_ROOT / "emrg" / "server" / "evolution_prompt.md"
 
 #: A cell boundary — a pipe that is not escaped. GFM splits a row here, and this

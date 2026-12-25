@@ -332,7 +332,7 @@ def test_readmes_document_the_deleted_installer_case_in_both_languages():
         ("README.md", "false positive that deletes"),
         ("README.cn.md", "误报把文件删掉"),
     ):
-        text = (REPO_ROOT / "tests/fixtures/upstream" / rel).read_text(encoding="utf-8")
+        text = (REPO_ROOT / "tests/fixtures/upstream" / (rel+".txt")).read_text(encoding="utf-8")
         assert "MpCmdRun.exe -removedefinitions -dynamicsignatures" in text, (
             f"{rel} 没有给出刷新病毒库的第一步"
         )

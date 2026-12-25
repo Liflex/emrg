@@ -39,7 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = REPO_ROOT / "packaging" / "make-installer.sh"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build-release.yml"
 ARCHIVE = REPO_ROOT / "tests/fixtures/upstream"
-READMES = (ARCHIVE / "README.md", ARCHIVE / "README.cn.md")
+READMES = (ARCHIVE / "README.md.txt", ARCHIVE / "README.cn.md.txt")
 
 VERSION = "9.9.9"
 
