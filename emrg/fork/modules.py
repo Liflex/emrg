@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 
-from .cards import Cards
+from .cards import Cards, PENDING
 from .journal import write
 from .state import component
 
@@ -21,7 +21,8 @@ def catalog(root, api):
             if component(data["id"]) != name or name.casefold() in found:
                 raise ValueError("conflicting identifier")
             lo,hi = data["api"]
-            if not lo <= api <= hi or not isinstance(data["version"], str):
+            if (type(lo) is not int or type(hi) is not int or not lo <= api <= hi
+                    or not isinstance(data["version"], str) or not data["version"].strip()):
                 raise ValueError("incompatible API")
             if data["kind"] != "panel":
                 raise ValueError("adapter unavailable")
@@ -33,7 +34,11 @@ def catalog(root, api):
             if panel.resolve() != path.resolve().with_name("panel.json"):
                 raise ValueError("linked panel")
             view = json.loads(panel.read_text(encoding="utf8"))
-            if not isinstance(view["title"],str) or not set(view["fields"]) <= {"commit","generation"}:
+            fields = view["fields"]
+            if (not isinstance(view["title"],str) or not view["title"].strip()
+                    or not isinstance(fields,list) or not fields
+                    or any(field not in ("commit","generation") for field in fields)
+                    or len(fields) != len(set(fields))):
                 raise ValueError("unknown field")
             item = dict(data,error="",view=view)
         except (ValueError,TypeError,KeyError,OSError,AttributeError) as exc:
@@ -71,24 +76,41 @@ class Modules:
                 return valid
             result = valid
 
+    def status(self, active):
+        saved = {row[0] for row in self.db.execute("SELECT id FROM enabled")}
+        for mid in sorted(saved | self.items.keys()):
+            item = self.items.get(mid) or dict(id=mid,version="",error="missing_module",
+                                               permissions=[],requires=[])
+            dependants = sorted(k for k,m in active.items() if mid in m["requires"])
+            missing = sorted(set(item["requires"]) - active.keys())
+            yield dict(item,enabled=mid in active,granted=mid in saved,
+                       missing=missing,dependants=dependants)
+
     def set_enabled(self,mid,enabled,grants):
-        item = self.items[mid]
+        item = self.items.get(mid)
         with write(self.db):
             active = self.active()
-            if enabled and (item["error"] or item["permissions"] != grants or
+            if not isinstance(enabled,bool):
+                raise ValueError("Expected module switch")
+            if enabled and (not item or item["error"] or item["permissions"] != grants or
                             not set(item["requires"]) <= active.keys()):
                 raise ValueError("Incompatible module, dependency or grant")
             if not enabled and any(mid in m["requires"] for m in active.values()):
                 raise ValueError("Disable dependent modules first")
-            if (mid in active) == enabled:
+            saved = self.db.execute("SELECT 1 FROM enabled WHERE id=?", (mid,)).fetchone()
+            if (enabled and mid in active) or (not enabled and not saved):
                 return "unchanged"
             if enabled:
                 self.db.execute("INSERT OR REPLACE INTO enabled VALUES(?,?)",(mid,json.dumps(grants)))
             else:
                 self.db.execute("DELETE FROM enabled WHERE id=?",(mid,))
+            if active == self.active():
+                return "changed"
             for card in self.cards.all():
-                if card["state"] in ("review","checking","waiting","deferred","blocked"):
-                    card.update(state="review",checks={},scope=None,blockers=["modules_changed"])
+                if card["state"] in PENDING:
+                    blockers = list(dict.fromkeys([*card["blockers"],"modules_changed"]))
+                    state = "deferred" if card["state"] == "deferred" else "review"
+                    card.update(state=state,checks={},scope=None,blockers=blockers)
                     self.cards.save(card,"modules_changed")
             return "changed"
 

@@ -1,4 +1,5 @@
 export const states: Record<string,string> = {
+  outdated:'Заменено',rechecking:'Повторная проверка',needs_model:'Для доработки выберите фоновую модель.',
   rolled_back:'Выполнен откат',review:'На проверке',deferred:'Отложено',editing:'Доработка',checking:'Проверяем условие',
   waiting:'Ожидание завершения задач',committed:'Перезапуск',applied:'Применено',
   rejected:'Отклонено',cancelled:'Отменено',stale:'Редакция изменилась. Откройте её заново.',

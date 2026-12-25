@@ -33,7 +33,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       setChanged(!!reply.sourceChanged)
       if(open){
         set(reply)
-        setCount(reply.cards.filter(c=>['review','waiting','checking','editing'].includes(c.state)).length)
+        setCount(reply.cards.filter(c=>['review','waiting','checking','editing','rechecking'].includes(c.state)).length)
       }else setCount(reply.count)
     }catch{if(seq===request.current)disconnect(true)}
     finally{if(seq===request.current)pending.current=false}
@@ -59,6 +59,7 @@ export function ForkPanel({sid}:{sid:string|null}){
   async function call(op:string,payload:Data={}){
     const reply=await forkRequest(op,payload)
     warn(({error:'Проверьте параметры и выбранную модель.',stale:'Данные изменились. Проверьте редакцию.',
+      needs_model:'Для доработки выберите модель самоулучшения в «Провайдерах».',
       offline:'Связь прервалась. Проверьте результат в очереди перед повтором.',
       reopen:'Сохраните черновики и заново откройте EMRG с ярлыка.',
       reconnecting:'Идёт подключение. Повторите действие.',busy:'Дождитесь переключения.'} as Record<string,string>)[reply.status]||'')
@@ -89,7 +90,7 @@ export function ForkPanel({sid}:{sid:string|null}){
         {data.draining&&<p role="status">{data.jobs.includes('terminal')
           ?'Чтобы завершить обновление, закройте вкладки терминалов после выполнения команд.'
           :'Обновление начнётся после завершения активных задач.'}</p>}
-        {tab===0&&<>
+        <div hidden={tab!==0}>
           <div className="line">
             <button disabled={data.draining||data.jobs.includes('upstream')} onClick={()=>call('upstream')}>Проверить оригинал</button>
             <button disabled={data.draining} onClick={()=>call('reload_source',{generation:active.generation})}>Перечитать исходники</button>
@@ -123,9 +124,9 @@ export function ForkPanel({sid}:{sid:string|null}){
               <PickModel scope="background" label="Фоновая модель"/>
             </form>
           </details>
-          <ChangesPanel cards={data.cards} selected={null} decide={(id,rev,version,action,comment,scope)=>
+          <ChangesPanel cards={data.cards} selected={null} background={data.choices.some(c=>c.scope==='background')} decide={(id,rev,version,action,comment,scope)=>
             call('decide',{id,rev,version,action,comment,scope})}/>
-        </>}
+        </div>
         {tab===1&&<>{sid&&<PickModel scope={'chat/'+sid} label="Текущий чат"/>}<ProvidersPanel/></>}
         {tab===2&&<ModulesPanel/>}
       </ForkContext.Provider>}

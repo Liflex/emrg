@@ -5,8 +5,22 @@ from uuid import uuid4
 from .journal import write
 
 ACTIONS = dict(reject="rejected", revise="editing", accept="waiting", condition="checking",
-               defer="deferred", cancel="cancelled")
+               defer="deferred", cancel="cancelled", recheck="rechecking")
 OPEN = {"review", "deferred"}
+PENDING = OPEN | {"waiting","editing","checking","rechecking","blocked"}
+RESOLVED = {"applied","rejected","cancelled","rolled_back"}
+
+
+def decision_history(cards):
+    # A comment on a resolved card changes its row order, never its upstream range.
+    return sorted([c["id"],c["state"]] for c in cards
+                  if c["source"] == "upstream" and c["state"] in RESOLVED)
+
+
+def can_recheck(card):
+    return bool(card["state"] in OPEN and card["bundle"]
+                and card["blockers"] == ["modules_changed"]
+                and not card.get("blocked_by") and not card.get("conflicts"))
 
 
 class Cards:
@@ -46,12 +60,25 @@ class Cards:
     def all(self):
         return [json.loads(r[0]) for r in self.db.execute("SELECT body FROM cards ORDER BY rowid DESC")]
 
+    def current_import(self, card):
+        return (card["source"] != "upstream"
+                or card.get("decision_history", []) == decision_history(self.all()))
+
+    def expire_imports(self):
+        for other in self.all():
+            if other["source"] == "upstream" and other["state"] in PENDING:
+                other.update(state="outdated", checks={}, scope=None, blockers=["decisions_changed"])
+                self.save(other, "decisions_changed")
+
     def review(self, cid, version, **fields):
         with write(self.db):
             c = self.get(cid)
             if c["version"] != version or c["state"] not in ("editing", "checking"):
                 raise ValueError("Stale revision")
             if c["diff"]:
+                if c["source"] == "upstream" and "paths" in fields:
+                    fields["excluded"] = sorted((set(c.get("excluded", [])) | set(c["paths"]))
+                                                - set(fields["paths"]))
                 c["previous_diff"] = c["diff"]
                 c["rev"] += 1
             c.update(fields, state="review", scope=None)
@@ -75,13 +102,19 @@ class Cards:
                 c["comments"].append(comment)
                 self.save(c, action)
                 result = "commented"
+            elif action == "recheck" and not can_recheck(c):
+                result = "unchecked"
+            elif state in PENDING and not self.current_import(c):
+                c.update(state="outdated", checks={}, scope=None, blockers=["decisions_changed"])
+                self.save(c,"decisions_changed")
+                result = "stale"
             elif state in ("committed", "applied"):
                 result = "rollback_required"
             elif action in ("accept","condition") and (state in OPEN or state == "editing") and (
                     not c["bundle"] or c["checks"].get("ok") is not True):
                 result = "unchecked"
             elif action not in ACTIONS or (state not in OPEN and not (
-                    (action == "cancel" and state in ("editing","checking","waiting","blocked")) or
+                    (action == "cancel" and state in ("editing","checking","rechecking","waiting","blocked")) or
                     (action == "defer" and state == "waiting"))):
                 result = "closed"
             elif action in ("condition","revise") and not comment.strip():
@@ -92,9 +125,12 @@ class Cards:
                 if action == "condition" and scope:
                     if set(scope) != {"omit"} or not set(scope["omit"]) < set(c["paths"]):
                         raise ValueError("Invalid omission")
-                    c["excluded"] = list(scope["omit"])
                 c.update(state=ACTIONS[action], scope=scope if action == "condition" else None)
+                if action in ("recheck","condition","revise"):
+                    c["operation"] = rid
                 self.save(c, action)
+                if c["source"] == "upstream" and action in ("reject","cancel"):
+                    self.expire_imports()
                 result = "accepted" if action == "accept" else c["state"]
             self.db.execute("INSERT INTO decisions VALUES(?,?,?)", (rid, payload, result))
             return result

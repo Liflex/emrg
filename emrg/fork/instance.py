@@ -3,6 +3,7 @@ import asyncio
 import json
 from multiprocessing.connection import Listener
 from pathlib import Path
+from uuid import uuid4
 import threading
 import time
 from .schedule import Schedule
@@ -11,8 +12,10 @@ from bootstrap.launch import address, settings
 
 from .activity import Activity
 from .control import Control
+from .cards import can_recheck
+from .bundles import verify_bundle
 from .delivery import Delivery
-from .evolution import cycle
+from .evolution import cycle, inspect_change
 from .imports import build_preview, record_preview, refresh, upstream_cards
 from .modules import Modules
 from .owner import Rules
@@ -54,9 +57,10 @@ class Runtime:
                 self.delivery.reload_source(generation)
                 self.generation = generation+1
         for c in self.cards.all():
-            if c["state"] in ("editing","checking"):
+            if c["state"] in ("editing","checking","rechecking"):
                 with self.db:
-                    c.update(state="review",checks={},blockers=["interrupted"])
+                    reasons = ["modules_changed"] if c["state"] == "rechecking" else ["interrupted"]
+                    c.update(state="review",checks={},blockers=reasons)
                     self.cards.save(c,"interrupted")
 
     def history(self):
@@ -65,14 +69,14 @@ class Runtime:
         return [dict(row,partial=self.partial.get(row["rid"],"")) for row in rows]
 
     def snapshot(self, *, desktop=False):
-        cards = [{k:v for k,v in c.items() if k not in ("bundle","work","changes")}
+        cards = [dict({k:v for k,v in c.items() if k not in ("bundle","work","changes")},can_recheck=can_recheck(c))
                  for c in self.cards.all()]
         active = self.modules.active()
         return dict(status="ok",rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
                     messages=[] if desktop else self.history(),
                     providers=self.profiles.list_public(),choices=[dict(r) for r in
                         self.db.execute("SELECT * FROM choices")],
-                    modules=[dict(m,enabled=m["id"] in active) for m in self.modules.items.values()],
+                    modules=list(self.modules.status(active)),
                     jobs=list(self.activity.live.values()),draining=self.activity.draining,
                     errors=self.errors[-4:])
 
@@ -130,7 +134,7 @@ class Runtime:
                 return reply["content"]
             finally:
                 await client.close()
-        task = dict(self.context(),kind=data["kind"],propose=propose,paths=data["paths"],
+        task = dict(self.context(),current_modules=self.modules.active,kind=data["kind"],propose=propose,paths=data["paths"],
                     context=dict(feedback=data["feedback"]),dialog=data.get("dialog",""),
                     id=data.get("id"))
         try:
@@ -141,10 +145,51 @@ class Runtime:
         finally:
             if task["id"]:
                 c = self.cards.get(task["id"])
-                if c["state"] in ("checking","editing"):
+                if c["state"] in ("checking","editing") and c.get("operation") == data.get("operation"):
                     with self.db:
                         c.update(state="review",checks={},blockers=["revision_required"])
                         self.cards.save(c,"revision_required")
+
+    def change_modules(self, request):
+        waiting = [card["id"] for card in self.cards.all() if card["state"] == "waiting"]
+        status = self.modules.set_enabled(request["id"],request["enabled"],request["grants"])
+        if status == "changed" and waiting and not self.pending_switch:
+            # Release admission only if changing the active set cancelled the switch.
+            cards = [self.cards.get(cid) for cid in waiting]
+            if not any(card["state"] == "waiting" for card in cards):
+                self.activity.resume()
+                for card in cards:
+                    if can_recheck(card):
+                        self.handle(dict(op="decide", id=card["id"], rev=card["rev"],
+                                         version=card["version"], action="recheck", rid=uuid4().hex))
+        return dict(status=status)
+
+    async def recheck(self, original):
+        """Revalidate the same tree. A fresh owner decision is always required."""
+        bundle = original["bundle"]
+        modules = self.modules.active()
+        result = None
+        try:
+            if original["base"] == self.journal.current()["bundle"] and await asyncio.to_thread(
+                    verify_bundle, bundle):
+                checked = await asyncio.to_thread(inspect_change,Path(bundle["root"]),
+                    original["base"],modules,original.get("authorized",[]))
+                if (checked["bundle"]["commit"] == bundle["commit"]
+                        and checked["changes"] == original["changes"]
+                        and checked["diff"] == original["diff"]):
+                    result = checked
+        finally:
+            card = self.cards.get(original["id"])
+            if card["state"] == "rechecking" and card.get("operation") == original["operation"]:
+                with self.db:
+                    if not result:
+                        card.update(checks={},blockers=["recheck_required"])
+                    elif modules != self.modules.active():
+                        card.update(checks={},blockers=["modules_changed"])
+                    else:
+                        card.update(**result,blockers=[])
+                    card.update(state="review",scope=None)
+                    self.cards.save(card,"rechecked")
 
     async def upstream(self):
         tip = await asyncio.to_thread(refresh,self.repo)
@@ -176,7 +221,7 @@ class Runtime:
         if op == "badge":
             count = self.db.execute(
                 "SELECT COUNT(*) FROM cards WHERE json_extract(body, '$.state') "
-                "IN ('review','waiting','checking','editing')"
+                "IN ('review','waiting','checking','editing','rechecking')"
             ).fetchone()[0]
             return dict(status="ok", count=count, generation=self.generation)
         if op == "snapshot":
@@ -198,7 +243,7 @@ class Runtime:
             with self.db:
                 self.rules.remove(r["id"], r["scope"], r["target"])
         elif op == "module":
-            return dict(status=self.modules.set_enabled(r["id"],r["enabled"],r["grants"]))
+            return self.change_modules(r)
         elif op == "upstream":
             if "upstream" in self.activity.live.values() or self.activity.draining:
                 return dict(status="busy")
@@ -233,14 +278,23 @@ class Runtime:
                 return dict(status="busy")
             self.quit = True
         else:
-            if r.get("action") in ("revise","condition") and self.activity.draining:
+            action = r.get("action") if op == "decide" else None
+            if action in ("revise","condition","recheck") and self.activity.draining:
                 return dict(status="busy")
+            if action == "revise" or (action == "condition" and not r.get("scope")):
+                if not self.db.execute("SELECT 1 FROM decisions WHERE rid=?",(r["rid"],)).fetchone():
+                    try:
+                        resolve(self.profiles,"background")
+                    except ValueError:
+                        return dict(status="needs_model")
             reply = self.control.dispatch("owner",r)
+            if reply["status"] == "rechecking" and self.journal.slot("revision",r["rid"]):
+                self.spawn("recheck",lambda:self.recheck(reply["card"]))
             if reply["status"] in ("editing","checking") and self.journal.slot("revision",r["rid"]):
                 c = reply["card"]
                 kind = "revise" if c["state"] == "editing" else "condition"
                 self.spawn(kind,lambda:self.improve(dict(kind=kind,paths=c.get("requested",c["paths"]),
-                    feedback=c.get("topic") or c["summary"],id=c["id"])))
+                    feedback=c.get("topic") or c["summary"],id=c["id"],operation=r["rid"])))
             if r.get("desktop") is True:
                 return dict(status=reply["status"])
             return reply
@@ -266,7 +320,7 @@ class Runtime:
             scheduled = self.schedule.due(time.time())
             if scheduled and not any(
                 c.get("topic")==scheduled["feedback"] and c["state"] in
-                ("editing","checking","review","waiting","deferred")
+                ("editing","checking","rechecking","review","waiting","deferred")
                 for c in self.cards.all()
             ):
                 self.spawn("cycle",lambda:self.improve(scheduled))

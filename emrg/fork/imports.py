@@ -2,7 +2,7 @@
 from uuid import uuid4
 import subprocess
 
-from .cards import Cards
+from .cards import Cards, RESOLVED, decision_history
 from .evolution import inspect_change
 from .journal import write
 from .trees import Trees, git, commit_id
@@ -18,25 +18,53 @@ def upstream_cards(cards):
     return [c for c in cards.all() if c["source"] == "upstream"]
 
 
+def history_conflict(repo, active, prior, tip):
+    return dict(tip=tip, start=prior, base=active, work=None, conflicts=["history_changed"],
+                blocked_by=[], inspected=dict(checks={"ok":False},
+                diff=git(repo,"diff","--stat",prior,tip)[:20000],paths=[]))
+
+
+def common_base(repo, first, second):
+    try:
+        return git(repo,"merge-base",first,second)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 1:
+            raise
+        return None
+
+
 def build_preview(previous, tip, *, repo, root, active, modules):
     """Detached Git work and startup probes. No access to the controller database."""
     commit_id(tip)
-    if any(c["tip"] == tip and "base_changed" not in c["blockers"] for c in previous):
+    if any(c["tip"] == tip and c["state"] != "outdated" and
+           (c["state"] in RESOLVED or "base_changed" not in c["blockers"]) for c in previous):
         return None
-    start = git(repo,"merge-base",commit_id(active),tip)
-    if start == tip:
-        return None
-    resolved = [c for c in previous if c["state"] in ("applied","rejected","cancelled","rolled_back")]
+    ancestor = common_base(repo,commit_id(active),tip)
+    if not ancestor:
+        return history_conflict(repo,active,active,tip)
+    resolved = [c for c in previous if c["state"] in RESOLVED and "history_changed" not in c["blockers"]]
     blocked = []
+    start = ancestor
     if resolved:
-        start = resolved[0]["tip"]
-        if git(repo,"merge-base",start,tip) != start:
-            return None
+        # The newest *commit* is the boundary, even after an old card is commented on.
+        for card in resolved:
+            prior = commit_id(card["tip"])
+            if common_base(repo,prior,tip) != prior:
+                return history_conflict(repo,active,prior,tip)
+            shared = common_base(repo,start,prior)
+            if shared == start:
+                start = prior
+            elif shared != prior:
+                return history_conflict(repo,active,prior,tip)
         new_paths = set(git(repo,"diff","--name-only",start,tip).splitlines())
         for c in resolved:
-            excluded = c.get("excluded",[]) if c["state"]=="applied" else c["paths"]
+            excluded = set(c.get("excluded",[]))
+            if c["state"] != "applied":
+                excluded.update(c["paths"])
             if new_paths.intersection(excluded):
                 blocked.append(c["id"])
+    if start == tip:
+        return None
     work = Trees(repo,root).prepare(active,uuid4().hex)
     inspected = {}
     conflicts = []
@@ -77,8 +105,13 @@ def record_preview(cards, preview, previous, *, stale=False):
             inspected["checks"] = {"ok": False}
         cid = cards.create("upstream", preview["base"], f"Upstream {start[:8]} → {tip[:8]}",
                            tip=tip, start=start, blocked_by=preview["blocked_by"],
+                           decision_history=decision_history(previous),
                            conflicts=preview["conflicts"], work=preview["work"])
         cards.review(cid, 1, **inspected, blockers=blockers)
+        if "base_changed" in blockers:
+            card = cards.get(cid)
+            card.update(state="outdated")
+            cards.save(card,"preview_expired")
     return cid
 
 
@@ -95,7 +128,7 @@ def reconcile(db,active):
     changed = []
     with write(db):
         for c in cards.all():
-            if c["base"] == active or c["state"] in ("applied","cancelled","rejected","rolled_back"):
+            if c["base"] == active or c["state"] in RESOLVED | {"outdated"}:
                 continue
             c.update(state="review",checks={},scope=None,blockers=["base_changed"])
             cards.save(c,"base_changed")

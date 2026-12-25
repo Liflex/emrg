@@ -126,6 +126,8 @@ async def cycle(db,task):
     kind,base = task["kind"],task["base"]
     trees = Trees(task["repo"],task["root"])
     current = cards.get(task["id"]) if task.get("id") else None
+    if current and task.get("operation") and current.get("operation") != task["operation"]:
+        return None
     work = await asyncio.to_thread(trees.prepare, base, uuid4().hex)
     try:
         before = {name:read(file_at(work,name)) for name in task["paths"]}
@@ -179,7 +181,13 @@ async def cycle(db,task):
                 raise ValueError("Condition changed")
             resolve_condition(db,current["id"],inspected,inspected.pop("checks"))
         else:
-            cards.review(current["id"],current["version"],**inspected,base=base)
+            blockers = []
+            if task.get("current_modules") and task["modules"] != task["current_modules"]():
+                inspected["checks"] = {}
+                blockers = ["modules_changed"]
+            excluded = sorted(set(current.get("excluded", [])) - set(inspected["paths"]))
+            cards.review(current["id"],current["version"],**inspected,base=base,
+                         blockers=blockers,excluded=excluded)
         return current["id"]
     finally:
         if not any((c["bundle"] or {}).get("root") == str(work) for c in cards.all()):

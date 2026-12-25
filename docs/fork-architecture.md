@@ -100,3 +100,22 @@ installed plugins. It ignores candidate configuration and environment files.
 It does not run the app or test UI behavior.
 Bootstrap, dependency, Electron main process and unsolicited UI updates stay manual.
 A rule never changes the provider pool, keys, deployment status or tool permissions.
+
+## Decision history and local rechecks
+
+An upstream preview records the resolved card IDs and their outcomes. Rejecting
+or cancelling an import supersedes outstanding upstream previews in the same
+SQLite transaction. Local proposals are independent. Compare the decision history
+again at decision and cutover time. The next explicit refresh uses Git ancestry,
+not the last comment time, to select the processed range. Divergent history produces
+a blocked comparison containing both commit IDs. File exclusions accumulate across
+revisions and disappear only when a revision explicitly includes the file again.
+
+Changing active modules invalidates checks and withdraws pending approval. A waiting
+candidate is checked again automatically after admission resumes. The owner can ask
+for a local check on another eligible candidate. The original bundle, changes, diff
+and base must match. Verify the module set again after the worker finishes. Discard
+late results from cancelled or superseded operations. No model is called and
+success always returns to review. A request to rewrite text needs a configured
+background model before any decision is consumed. An exact whole-file omission
+can run locally. Draft comments are in-memory and scoped to the displayed revision.

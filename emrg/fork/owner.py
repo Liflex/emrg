@@ -154,7 +154,7 @@ class OwnerTool:
         paths = list(dict.fromkeys(edit["path"] for edit in args["edits"]))
         for name in paths:
             file_at(runtime.repo,name)
-        task = dict(context,kind="order",dialog=chat.sid,paths=paths,
+        task = dict(context,kind="order",dialog=chat.sid,paths=paths,current_modules=runtime.modules.active,
                     context={"feedback":args["summary"]},edits=args["edits"])
         cid = await cycle(runtime.db,task)
         if not cid:

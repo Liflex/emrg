@@ -10,3 +10,26 @@ catalog is valid. Dependencies in `requires` use other module IDs. Disable depen
 включения хранятся вне Git. Установка не запускает код из открытого проекта.
 Навыки, локальный MCP и шаблоны пока не имеют разрешённых адаптеров. Такие модули
 останутся выключенными. Публикация общего кода не включает каталог личных модулей.
+
+## Если панель не работает
+
+Панель показывает недостающие зависимости и подсказывает порядок отключения.
+Если модуль пропал или перестал загружаться, разрешение можно отозвать в «Модулях».
+После восстановления файлов отключённый модуль останется выключенным. Поле
+`fields` должно быть непустым массивом без дублей. Допустимы `commit` и `generation`.
+
+Изменение набора активных модулей отменяет ожидающее применение. Система
+перепроверит ожидавший патч локально. Для других подходящих карточек доступна
+кнопка «Проверить заново». В обоих случаях итог требует нового решения.
+Если поменялся сам патч, проверка остановится. Запросите новую редакцию.
+
+## Troubleshooting
+
+The panel lists missing dependencies and active dependants. Revoke a stored
+grant even when the module is missing or incompatible. Restoring its files then
+leaves it disabled. Use a nonempty array of unique `commit` and/or `generation`
+entries in `fields`.
+
+Changing the active set cancels waiting activation. Its candidate is rechecked
+locally. Use «Проверить заново» on other eligible cards. Both paths need a new
+decision. A modified candidate requires a fresh revision.

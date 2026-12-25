@@ -47,3 +47,12 @@ clean. Disable the recipient and confirm a later turn cannot select it. Verify a
 scheduled run receives neither the rule nor the project chat memory. Interrupt the
 test bridge and verify the next call reconnects without replaying decisions. Test
 a generation change with the panel closed and check that outdated writes fail.
+
+## Review queue regressions
+
+Run tests/test_fork_review_flow.py, tests/test_fork_imports.py and the ChangesPanel
+and ModulesPanel renderer tests. In a disposable source installation draft a comment,
+enable the version panel, return to the same revision and recheck without a model.
+Confirm that the text survives, the diff is unchanged and no update is applied.
+Accept during a synthetic stream and disable the module while waiting. The response
+must finish. A fresh decision must be required before the new code can run.

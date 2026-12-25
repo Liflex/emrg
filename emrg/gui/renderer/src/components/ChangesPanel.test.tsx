@@ -14,3 +14,21 @@ it('pins the displayed revision and an explicit omission',()=>{
   fireEvent.click(screen.getByText('Принять с условием'))
   expect(decide).toHaveBeenCalledWith('a',1,3,'condition','omit',{omit:['a.py']})
 })
+
+it('retains a draft for the same revision and rechecks without submitting it',()=>{
+  const decide=vi.fn().mockResolvedValue({status:'rechecking'})
+  const c={id:'a',rev:1,version:2,state:'review',summary:'patch',base:'abab',checks:{ok:true},
+    paths:['demo.py'],comments:[],modules:[],risks:[],blockers:[],permissions:[]} as unknown as Card
+  const view=(card:Card)=><ChangesPanel cards={[card]} selected="a" background={false} decide={decide}/>
+  const {rerender}=render(view(c))
+  fireEvent.change(screen.getByLabelText('Комментарий'),{target:{value:'draft'}})
+  expect(screen.getByText('На доработку')).toBeDisabled()
+  const changed={...c,version:3,checks:{},blockers:['modules_changed'],can_recheck:true}
+  rerender(view(changed))
+  expect(screen.getByLabelText('Комментарий')).toHaveValue('draft')
+  expect(screen.getByText('Принять')).toBeDisabled()
+  fireEvent.click(screen.getByText('Проверить заново'))
+  expect(decide).toHaveBeenCalledWith('a',1,3,'recheck','',undefined)
+  rerender(view({...c,rev:2,version:4}))
+  expect(screen.getByLabelText('Комментарий')).toHaveValue('')
+})

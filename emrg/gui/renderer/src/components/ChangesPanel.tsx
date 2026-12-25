@@ -6,6 +6,9 @@ const sources:Record<string,string>={upstream:'Оригинал',order:'Пору
 const checks:Record<string,string>={syntax:'Синтаксис',paths:'Файлы',supported:'Совместимость',
   policy:'Правила',renderer:'Сборка окна',modules:'Модули',startup:'Пробный запуск'}
 const reasons:Record<string,string>={startup_failed:'Новая версия не запустилась. Восстановлена предыдущая.',
+  decisions_changed:'Изменилось решение по другой карточке. Проверьте оригинал заново.',
+  history_changed:'История оригинала изменилась. Сравните прежнюю и новую ветки перед ручным объединением.',
+  manual:'Требуется ручная проверка конфликта.',
   base_changed:'Исходная версия изменилась. Подготовьте правку заново.',
   condition_requires_review:'Проверьте новую редакцию перед принятием.',
   revision_required:'Нужна новая редакция.',modules_changed:'Состав модулей изменился. Повторите проверку.',
@@ -14,26 +17,34 @@ const reasons:Record<string,string>={startup_failed:'Новая версия н�
 export type ChangesProps={
   cards:Card[]
   selected:string|null
+  background?:boolean
   decide:(id:string,rev:number,version:number,action:string,comment:string,scope?:Data)=>Promise<Reply>
 }
 
-export function ChangesPanel({cards,selected,decide}:ChangesProps){
+type Draft = {comment:string; omit:string[]}
+
+export function ChangesPanel({cards,selected,decide,background=true}:ChangesProps){
+  const [drafts,setDrafts]=useState<Record<string,Draft>>({})
   const [picked,pick]=useState(selected??cards[0]?.id??null)
   const c=cards.find(x=>x.id===picked)??cards[0]
   useEffect(()=>{if(c&&picked!==c.id)pick(c.id)},[c?.id,picked])
   if(!c) return <div className="empty"><h2>Пока нет предложений</h2>
     <p>Поручите правку выше или проверьте обновления оригинала.</p></div>
+  const key=c.id+'-'+c.rev
   return <section className="changes">
     <div className="queue">{cards.map(x=>
       <button key={x.id} aria-pressed={x.id===c.id} onClick={()=>pick(x.id)}>
         <small>{sources[x.source]??x.source} · {states[x.state]??x.state}</small>{x.summary}</button>)}</div>
-    <Review key={c.id+'-'+c.version} c={c} decide={decide}/>
+    <Review key={key} c={c} decide={decide} background={background}
+      draft={drafts[key]??{comment:'',omit:[]}}
+      update={draft=>setDrafts(all=>({...all,[key]:draft}))}/>
   </section>
 }
 
-function Review({c,decide}:{c:Card;decide:ChangesProps['decide']}){
-  const [comment,write]=useState('')
-  const [omit,exclude]=useState<string[]>([])
+function Review({c,decide,draft,update,background}:{
+  c:Card;decide:ChangesProps['decide'];draft:Draft;update:(d:Draft)=>void;background:boolean
+}){
+  const {comment,omit}=draft
   const [busy,setBusy]=useState(false)
   const [notice,report]=useState('')
   const open=['review','deferred'].includes(c.state)
@@ -41,36 +52,43 @@ function Review({c,decide}:{c:Card;decide:ChangesProps['decide']}){
     setBusy(true)
     try{
       const scope=action==='condition'&&omit.length?{omit}:undefined
-      const reply=await decide(c.id,c.rev,c.version,action,comment,scope)
-      report(states[reply.status]??reply.status)
+      const reply=await decide(c.id,c.rev,c.version,action,action==='recheck'?'':comment,scope)
+      if(['commented','accepted','editing','checking','deferred','cancelled','rejected'].includes(reply.status))
+        update({comment:'',omit:[]})
+      report(reply.status==='rechecking'?'':states[reply.status]??reply.status)
     }finally{setBusy(false)}
   }
   return <article>
     <small>{states[c.state]??c.state} · Редакция {c.rev} · База {c.base.slice(0,10)}</small>
     <h2>{c.summary}</h2>
     <p>{Object.entries(c.checks).filter(([k])=>k!=='ok').map(([k,v])=><span className={v?'pass':'fail'} key={k}>{v?'✓':'×'} {checks[k]??k} </span>)}</p>
-    {c.blockers.length>0&&<p className="fail">{c.blockers.map(b=>reasons[b]??b).join(' · ')}</p>}
+    {c.blockers.length>0&&<p className="fail">{c.blockers.map(b=>reasons[b]??(c.blocked_by?.includes(b)?'Пересечение с ранее исключёнными файлами · '+b.slice(0,8):b)).join(' · ')}</p>}
+    {c.can_recheck&&<div className="line"><button className="primary" disabled={busy}
+      onClick={()=>submit('recheck')}>Проверить заново</button>
+      <small>Без вызова модели. Решение о применении останется за вами.</small></div>}
     {c.risks.map(r=><p key={r}>{r}</p>)}
     <p>Модули · {c.modules.join(', ')||'нет'}　 Права · {c.permissions.join(', ')||'нет'}</p>
     <details open><summary>Сравнить файлы · {c.paths.length}</summary>
       <pre>{c.diff||'Нет сравнения'}</pre></details>
     {c.previous_diff&&<details><summary>Прошлая редакция</summary><pre>{c.previous_diff}</pre></details>}
     {c.comments.map((s,i)=><blockquote key={i}>{s}</blockquote>)}
-    <label>Комментарий<textarea value={comment} onChange={e=>write(e.target.value)}/></label>
-    {open&&c.paths.length>1&&<fieldset>
+    <label>Комментарий<textarea disabled={busy} value={comment} onChange={e=>update({...draft,comment:e.target.value})}/></label>
+    {open&&c.paths.length>1&&<fieldset disabled={busy}>
       <legend>Исключить файлы при принятии с условием</legend>
       {c.paths.map(p=><label key={p}><input type="checkbox" checked={omit.includes(p)}
-        onChange={e=>exclude(e.target.checked?[...omit,p]:omit.filter(x=>x!==p))}/>{p}</label>)}
+        onChange={e=>update({...draft,omit:e.target.checked?[...omit,p]:omit.filter(x=>x!==p)})}/>{p}</label>)}
       <small>При выборе файлов автоматически проверяется только их исключение.
         Для других условий оставьте список пустым и опишите задачу.</small></fieldset>}
     {open&&omit.length>0&&<p role="status">После проверки будут приняты только оставшиеся файлы.
       Комментарий сохранится как пояснение. Для других правок выберите «На доработку».</p>}
+    {open&&!background&&<p>Для доработки по тексту нужна модель самоулучшения. Исключить файлы можно локально.</p>}
     <div className="line">{Object.entries(actions).map(([id,title])=>{
-      const available=id==='comment'||(id==='defer'&&c.state==='waiting')||(id==='cancel'?['checking','waiting','editing','blocked'].includes(c.state):open)
+      const modelRequired=id==='revise'||(id==='condition'&&!omit.length)
+      const available=id==='comment'||(id==='defer'&&c.state==='waiting')||(id==='cancel'?['checking','waiting','editing','rechecking','blocked'].includes(c.state):open)
       const required=['comment','revise','condition'].includes(id)
       const checked=['accept','condition'].includes(id)
       if(!available)return null
-      return <button key={id} disabled={busy||(required&&!comment.trim())||(checked&&!c.checks.ok)
+      return <button key={id} disabled={busy||(modelRequired&&!background)||(required&&!comment.trim())||(checked&&!c.checks.ok)
         ||(id==='condition'&&omit.length===c.paths.length)||(id==='accept'&&omit.length>0)}
         className={id==='accept'?'primary':''} onClick={()=>submit(id)}>{title}</button>
     })}</div>

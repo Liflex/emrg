@@ -61,6 +61,12 @@ class Delivery:
         if card["state"] != "waiting":
             self.activity.resume()
             return "cancelled"
+        if not self.cards.current_import(card):
+            with write(self.db):
+                card.update(state="outdated",checks={},scope=None,blockers=["decisions_changed"])
+                self.cards.save(card,"decisions_changed")
+            self.activity.resume()
+            return "stale"
         if self.activity.drain():
             return "draining"
         bundle = card["bundle"]
@@ -133,7 +139,7 @@ class Delivery:
                         card.update(state="review",checks={},blockers=["startup_failed"])
                     self.cards.save(card,card["state"])
             for other in self.cards.all():
-                if "base_changed" not in other["blockers"] and other["base"] != target and other["state"] in ("review","waiting","checking","deferred","editing"):
+                if "base_changed" not in other["blockers"] and other["base"] != target and other["state"] in ("review","waiting","checking","deferred","editing","rechecking"):
                     other.update(state="review",checks={},scope=None,blockers=["base_changed"])
                     self.cards.save(other,"base_changed")
             self.db.execute("UPDATE active SET phase='running' WHERE generation=?",(generation,))

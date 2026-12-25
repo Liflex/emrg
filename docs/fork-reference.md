@@ -79,3 +79,22 @@ Finish commands and close terminal tabs before switching. After a connection los
 check the card before retrying a decision. If window code changed, save drafts and
 reopen EMRG from the shortcut. Changes shows the core revision and a separate
 window checksum.
+
+## Повторная проверка
+
+Черновик комментария сохраняется при переходах между карточками и разделами
+в открытом окне. Новая редакция получает отдельный черновик. Для сохранения
+после перезапуска отправьте комментарий кнопкой «Комментировать».
+Смена активных модулей снимает согласие с ожидающего патча. Повторная локальная
+проверка сохраняет его код. После неё решите, принимать ли патч.
+Отклонение или отмена обновления из оригинала делает прежние сравнения с ним
+неактуальными. Нажмите «Проверить оригинал» заново. Если история разошлась,
+сопоставьте показанные версии вручную.
+
+## Review again
+
+Comment drafts survive panel and card changes within the window. Submit a comment
+to retain it across restarts. A new revision has a separate draft. Changing active
+modules withdraws pending acceptance. Local checks keep the patch and require a
+new decision. After rejecting or cancelling an upstream import, refresh upstream
+to rebuild outstanding comparisons. Reconcile divergent history manually.
