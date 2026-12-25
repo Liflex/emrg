@@ -67,7 +67,7 @@ if (!rootArg) {
       fs.writeFileSync(prefs,JSON.stringify(current))
       return {ok:true}
     },
-    async prepare(getWindow) {
+    async prepare(getWindow, refreshProfile) {
       const s=session.defaultSession
       s.setPermissionRequestHandler((_w,_p,reply)=>reply(false))
       s.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},
@@ -85,7 +85,17 @@ if (!rootArg) {
       ipcMain.handle('liflex',(event,op,payload,rid)=>{
         if(event.senderFrame!==getWindow()?.webContents.mainFrame || event.senderFrame.url!==page ||
             !allowed.has(op)) return {status:'denied'}
-        return request(op,payload,rid)
+        return request(op,payload,rid).then(result=>{
+          if(op==='select' && result.status==='ok'){
+            if(payload.scope==='default') void refreshProfile()
+            if(payload.scope.startsWith('chat/')){
+              const sid=payload.scope.slice(5)
+              getWindow()?.webContents.send('emrg:event',{type:'session_model_set',sid,
+                data:{type:'session_model_set',session_id:sid,model:payload.provider+' / '+payload.model}})
+            }
+          }
+          return result
+        })
       })
     }
   }

@@ -3838,6 +3838,9 @@ class TaskScheduler:
 
     # ── The live set ────────────────────────────────────────────────
 
+    def _new_handler(self, name: str) -> TaskHandler:
+        return TaskHandler(name=name, identity=self.identity)
+
     def _start_handler(self, record: dict) -> TaskHandler:
         """Create and start the handler for one record.
 
@@ -3847,7 +3850,7 @@ class TaskScheduler:
         between a sync boot path and an `asyncio.to_thread` hot-reload path existed
         only for that probe.
         """
-        handler = TaskHandler(name=record["name"], identity=self.identity)
+        handler = self._new_handler(record["name"])
         # Where the truth is, not what it says — the handler reads the file itself.
         handler._tasks_file = self._tasks_file
         self._live[handler.name] = handler

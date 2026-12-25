@@ -2609,6 +2609,7 @@ function main() {
         if (win && !win.isDestroyed()) {
           // 主动关闭（切走/删除）不触发断线横幅——真断连/daemon 重启照常转发
           if (type === "disconnected" && conn._intentionalClose) return;
+          if (personal && type === "disconnected") scheduleReconnect();
           // 这一帧落在哪个会话下：帧自报的 `session_id` 胜过连接的（rant
           // 2026-11-24T14:29:19，规则与它的取舍在 `frame-route.js`）。`sid` 是这条
           // **连接**为哪个会话开的，无条件盖上去会让一条别人的帧和这个会话自己的帧
@@ -2926,13 +2927,17 @@ function main() {
   async function ensureConnected() {
     ensureConnManager();
     try {
-      await connManager.ensureDaemon();
+      const daemon = await connManager.ensureDaemon();
+      if (personal && !daemon._liflexWatching) {
+        daemon._liflexWatching = true;
+        daemon.onEvent(type => { if (type === "disconnected") scheduleReconnect(); });
+      }
       logger.info("[gui] connected to emrgd");
       cancelReconnect();
       reconnectDelayMs = 1000; // 退避复位
       daemonStoppedNotified = false; // 节流提示复位（下个生命周期可再提示）
       startHeartbeat(); // rant 2026-08-21T12:44:34：定时探活（断连主动重连）
-      sendToRenderer("status", { connected: true });
+      sendToRenderer("status", { connected: true, reconnecting: false });
     } catch (e) {
       const dm = connManager.daemonConn();
       if (dm?._authFailed) {
@@ -2965,7 +2970,13 @@ function main() {
       await ensureConnected();
       if (connManager.daemonConn()?.connected) {
         // G41（P2 改写）：恢复当前会话连接（若 daemon 重启后未由 recoverAll 重开）
-        if (currentSessionId && !connManager.get(currentSessionId)) {
+        if (personal) {
+          for (const [sid,entry] of openSessions) {
+            if (connManager.get(sid)?.connected) continue;
+            try { await connManager.open(sid,entry.projectPath); }
+            catch { scheduleReconnect(); return; }
+          }
+        } else if (currentSessionId && !connManager.get(currentSessionId)) {
           try { await openSession(currentSessionId, resolveSessionCwd(currentSessionId) || DEFAULT_CWD); } catch { /* 会话可能已删 */ }
         }
         const sessions = await listSessions();
@@ -3402,7 +3413,10 @@ function main() {
   }
 
   app.whenReady().then(async () => {
-    if (personal) await personal.prepare(() => win);
+    if (personal) await personal.prepare(() => win, async () => {
+      const pong = await waitForPong();
+      if (pong) sendToRenderer("status", {connected:true,model:pong.model,vision:pong.vision});
+    });
     registerIpc();
     createWindow();
     ensureAppImageExtracted(); // R65：自解压归 main.js（electron-builder AppRun 无官方自定义）

@@ -1583,6 +1583,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
           ...s,
           turnStartBySid: startedMs === null ? rest : { ...s.turnStartBySid, [k]: startedMs },
           busyBySid: { ...s.busyBySid, [k]: startedMs !== null },
+          disconnectedBySid: { ...s.disconnectedBySid, [k]: false },
           ...(storedTier === null
             ? {}
             : { sandboxBySid: { ...s.sandboxBySid, [k]: storedTier } }),

@@ -82,6 +82,14 @@ class DesktopServer(EmrgServer):
     async def _apply_active_profile(self):
         return None
 
+    async def _send(self, ws, data):
+        if data.get("type") == "resume_result" and data.get("meta"):
+            sid = data["session_id"]
+            row = self.runtime.db.execute("SELECT provider,model FROM choices WHERE scope=?",
+                                          ("chat/" + sid,)).fetchone()
+            data["meta"]["model"] = " / ".join(row) if row else ""
+        return await super()._send(ws, data)
+
     def _canonical_session_cwd(self, session_id):
         # The index points to private storage, not to the agent's working tree.
         from emrg.sessions_index import sessions_index_path, _load
@@ -130,9 +138,9 @@ class DesktopServer(EmrgServer):
                 _binding.reset(token)
                 await client.close()
 
-    def _start_turn(self, session, req, ws=None):
+    def _start_turn(self, session, req, ws=None, *, route=None):
         # A queued inbox entry is a new turn even when its predecessor wakes it.
-        route = self._route(session.session_id)
+        route = route or self._route(session.session_id)
         client = route.client(self.runtime.profiles)
         activity = self.runtime.activity
         ticket = activity.enter("chat", self._hold)
@@ -219,7 +227,7 @@ class DesktopServer(EmrgServer):
         if (kind in CONFIG_SERVICE_MESSAGE_TYPES or kind.startswith("github_") or kind in {
                 "get_config", "set_config", "put_profile", "delete_profile", "switch_profile",
                 "init_auto_evolve", "shutdown", "check_update", "skills_update", "skills_install",
-                "skills_available", "set_mcp", "trigger_task", "task_vibe_check", "deliver"}):
+                "skills_available", "set_mcp", "task_vibe_check", "deliver"}):
             return await self._send(ws, dict(error="Unavailable in local mode", session_id=msg.get("session_id")))
         if kind in {"terminal_open", "compact", "save_attachment", "save_image", "write_file"}:
             if self.runtime.activity.draining:
@@ -243,6 +251,8 @@ class DesktopServer(EmrgServer):
             self._hold = None
 
     async def start(self):
+        from .local_tasks import LocalScheduler
+        self._scheduler = LocalScheduler(self)
         self.socket = await serve(self._handle_client, "127.0.0.1", 0, origins=[None],
                                   max_size=64 * 1024 * 1024)
         endpoint = self.runtime.root / "local" / "desktop.json"
@@ -250,9 +260,12 @@ class DesktopServer(EmrgServer):
         tmp.write_text(json.dumps(dict(port=self.socket.sockets[0].getsockname()[1],
                                        token=self._auth_token, generation=self.runtime.generation)), encoding="utf-8")
         tmp.replace(endpoint)
+        self._scheduler.load_and_start()
 
     async def stop(self):
         self._running = False
+        self._scheduler.stop_all()
+        await self._scheduler.wait_all()
         self.socket.close()
         await self.socket.wait_closed()
         self._terminals.shutdown()
