@@ -18,13 +18,13 @@ def preview_publication(repo, destination, base, tip):
     history = []
     blocked = []
     for sha in git(repo,"rev-list",base+".."+tip).splitlines():
-        paths = git(repo,"diff-tree","--no-commit-id","-m","-r","--name-only",sha).splitlines()
+        paths = git(repo,"diff-tree","--root","--no-commit-id","-m","-r","--name-only",sha).splitlines()
         history.append(dict(commit=sha,message=git(repo,"show","-s","--format=%B",sha),
                             paths=paths,patch=git(repo,"show","--format=","--no-ext-diff",sha)))
         for p in paths:
             if (p.lower().endswith((".env",".pem",".sqlite3",".key",".log",".jsonl"))
-                    or p.startswith((".emrg/",".superpowers/"))
-                    or destination == "proposal" and p.startswith("modules/")):
+                    or p.lower().startswith((".emrg/",".superpowers/"))
+                    or destination == "proposal" and p.lower().startswith("modules/")):
                 blocked.append(p)
     return dict(repo=str(repo.resolve()),destination=destination,url=urls[0],base=base,tip=tip,
                 tree=git(repo,"rev-parse",tip+"^{tree}"),history=history,blocked=blocked,

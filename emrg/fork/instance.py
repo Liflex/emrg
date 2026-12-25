@@ -79,7 +79,7 @@ class Runtime:
             client = route.client(self.profiles)
             try:
                 async for part in client.chat_stream(messages):
-                    self.partial[rid] = part.get("content") or self.partial.get(rid,"")
+                    self.partial[rid] = self.partial.get(rid, "") + (part.get("content") or "")
                 if not self.partial.get(rid):
                     raise ValueError("Empty response")
                 self.journal.finish(rid,self.generation,self.partial[rid])

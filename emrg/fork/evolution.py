@@ -1,6 +1,7 @@
 """Local feedback and edit orders. Models return data and never operate Git."""
 from pathlib import Path
 import json
+import asyncio
 from uuid import uuid4
 
 from .bundles import fingerprint, prepare_bundle
@@ -20,7 +21,7 @@ def render_task(kind, context):
         dict(kind=kind, data=context), ensure_ascii=False)
 
 
-def inspect_change(work, base, modules):
+def inspect_change(work, base, modules, authorized=()):
     paths = git(work,"diff","--name-only",base,"HEAD").splitlines()
     diff = git(work,"diff","--no-ext-diff",base,"HEAD")
     if len(diff) > 2_000_000 or "Binary files " in diff:
@@ -42,12 +43,16 @@ def inspect_change(work, base, modules):
                     json.loads(value)
             except (SyntaxError,ValueError):
                 checks["syntax"] = False
+    protected = [p for p in paths if p.lower().startswith((
+        "emrg/fork/","emrg/server/","emrg/sandbox/","bootstrap/","scripts/","tests/",
+        "agent.md","agents.md","modules/"))]
+    checks["policy"] = set(protected) <= set(authorized)
     candidate = {m["id"]:m for m in catalog(work/"modules",1)}
     checks["modules"] = all(candidate.get(mid) == item for mid,item in modules.items())
     if (work/"emrg/fork/instance.py").exists() or (work/"pyproject.toml").exists():
-        checks["startup"] = checks["supported"] and checks["syntax"] and probe(work)
+        checks["startup"] = all(checks.values()) and probe(work)
     bundle = prepare_bundle(work,modules,dict(base=base,checks=list(checks)))
-    return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,
+    return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,permissions=protected,
                 checks=dict(checks,ok=all(checks.values())), modules=list(modules),
                 risks=["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."])
 
@@ -92,14 +97,15 @@ async def cycle(db,task):
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_bytes(value.encode("utf8"))
         trees.capture(work,list(changes),{k:before[k] for k in changes})
-        inspected = inspect_change(work,base,task["modules"])
+        authorized = (current or {}).get("authorized",list(before) if kind=="order" else [])
+        inspected = await asyncio.to_thread(inspect_change,work,base,task["modules"],authorized)
         if "active" in {r[0] for r in db.execute("SELECT name FROM sqlite_master")}:
             active = db.execute("SELECT bundle FROM active").fetchone()
             if active and active[0] not in ("initial",base):
                 raise ValueError("Stale base")
         if not current:
             cid = cards.create(kind,base,str(summary)[:500],topic=original.get("feedback"),
-                               requested=list(before),dialog=task.get("dialog",""))
+                               requested=list(before),authorized=authorized,dialog=task.get("dialog",""))
             current = cards.get(cid)
         if kind == "condition":
             if cards.get(current["id"])["version"] != current["version"]:

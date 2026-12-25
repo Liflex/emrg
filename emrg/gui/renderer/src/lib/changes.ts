@@ -1,5 +1,5 @@
 export const states: Record<string,string> = {
-  review:'На проверке',deferred:'Отложено',editing:'Доработка',checking:'Проверяем условие',
+  rolled_back:'Выполнен откат',review:'На проверке',deferred:'Отложено',editing:'Доработка',checking:'Проверяем условие',
   waiting:'Ожидание завершения задач',committed:'Перезапуск',applied:'Применено',
   rejected:'Отклонено',cancelled:'Отменено',stale:'Редакция изменилась. Откройте её заново.',
   rollback_required:'Нужен откат',blocked:'Заблокировано',commented:'Сохранено',accepted:'Принято',

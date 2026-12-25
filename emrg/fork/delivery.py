@@ -90,6 +90,11 @@ class Delivery:
                 git(self.repo,"update-ref","refs/emrg/"+name,sha)
         with write(self.db):
             for card in self.cards.all():
+                if (card["state"]=="applied" and current["phase"]=="restoring"
+                        and (card["bundle"] or {}).get("commit")==current["previous"]
+                        and card["base"]==target):
+                    card.update(state="rolled_back")
+                    self.cards.save(card,"rolled_back")
                 if card["state"] == "committed":
                     if (card["bundle"] or {}).get("commit") == target:
                         card.update(state="applied",applications=card["applications"]+1)
@@ -97,7 +102,7 @@ class Delivery:
                         card.update(state="review",checks={},blockers=["startup_failed"])
                     self.cards.save(card,card["state"])
             for other in self.cards.all():
-                if other["base"] != target and other["state"] in ("review","waiting","checking","deferred","editing"):
+                if "base_changed" not in other["blockers"] and other["base"] != target and other["state"] in ("review","waiting","checking","deferred","editing"):
                     other.update(state="review",checks={},scope=None,blockers=["base_changed"])
                     self.cards.save(other,"base_changed")
             self.db.execute("UPDATE active SET phase='running' WHERE generation=?",(generation,))
