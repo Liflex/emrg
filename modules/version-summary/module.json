@@ -1,0 +1,8 @@
+{
+  "id": "version-summary",
+  "version": "1.0.0",
+  "kind": "panel",
+  "permissions": ["version.read"],
+  "requires": [],
+  "api": [1, 1]
+}
