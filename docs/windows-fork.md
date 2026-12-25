@@ -1,27 +1,60 @@
 # Windows · EMRG Liflex
 
-Use PowerShell 7, Git, uv and Node.js 24 with npm. Select a reviewed local commit.
-Preparation downloads dependencies and builds the Electron window once.
-The installation directory must be new, outside the repository and private to your user.
+## Русский
 
-В PowerShell 7 откройте папку форка. Нужны Git, uv и Node.js 24 с npm.
-Выберите проверенный локальный коммит. Первый запуск подготовки скачивает зависимости,
-создаёт отдельное дерево Git и собирает окно. Повторный запуск с ярлыка не требует сборки.
+Основной режим запускает Python и тёмное окно Electron прямо из одной папки Git.
+Приложение читает [HTML](../emrg/gui/source/index.html), [JavaScript](../emrg/gui/source/app.js)
+и [стили](../emrg/gui/renderer/src/fork.css). Собирать интерфейс, компилировать приложение
+и скачивать установщик при запуске не нужно.
+
+На новом компьютере понадобятся Git, PowerShell 7, uv и Node.js с npm.
+Один раз выполните в папке исходников
 
 ```powershell
-$root = Join-Path $env:LOCALAPPDATA 'EMRG Liflex'
-./scripts/Prepare-Fork.ps1 -Repository (Get-Location).Path -Commit (git rev-parse HEAD) -Root $root
-./scripts/New-ForkShortcut.ps1 -Root $root
-& "$root/venv/Scripts/python.exe" -I -B "$root/launch.py" cli
+uv sync --frozen --no-install-project
+npm.cmd --prefix emrg/gui ci
+./scripts/Enable-Source.ps1
 ```
 
-Open **EMRG Liflex** on your desktop. A second launch focuses the window.
-Use the terminal command above for the same installation. Keep the Git repository,
-installation folder and Windows account. The profile, history and keys live here.
-Closing a window leaves the controller available to the terminal.
+Команды устанавливают зависимости, создают локальный профиль и ярлык **EMRG Liflex**.
+Готовые профиль и ярлык не перезаписываются. Повторный запуск открывает прежнее окно.
+В «Провайдерах» укажите адрес API, модели и при необходимости ключ. Выберите модель
+для новых чатов и отдельно для самоулучшения. Для терминала из той же папки
 
-Ярлык открывает окно, повторный запуск возвращает фокус. Закрытие окна оставляет
-контроллер доступным терминалу. Не удаляйте исходный репозиторий и папку установки.
-При сбое проверьте наличие install.json, launch.py и venv. Не заменяйте базу и ключи.
-Попробуйте запустить команду терминала для диагностики. При неизвестном формате
-остановитесь и сохраните всю папку установки для локального восстановления.
+```powershell
+& .\.venv\Scripts\python.exe -I -B .\bootstrap\launch.py cli "$env:LOCALAPPDATA\EMRG Liflex"
+```
+
+### Правки и обновления
+
+- За исходники отвечает папка Git, куда указывает ярлык. Профиль, ключи, очередь,
+  черновики и служебные деревья проверки находятся в `%LOCALAPPDATA%\EMRG Liflex`.
+  Не перемещайте эти папки, пока ими пользуется приложение.
+- После ручной правки Python нажмите **Перечитать код**. Контроллер дождётся завершения
+  работы и загрузит файлы с диска. Для ручных изменений HTML, CSS или JavaScript
+  закройте и снова откройте окно. Для правок зависимостей обновите их отдельно.
+- **Принять** разрешает смену исходников. После завершения задач программа переключает
+  чистую папку Git на новую локальную ветку `liflex/run-…` с проверенным коммитом.
+  Откат создаёт локальную ветку от предыдущей версии. Ни одна старая ветка не удаляется.
+  Если вы изменили файлы, сохраните свою работу и пересмотрите решение.
+- Закрытие окна оставляет контроллер доступным терминалу и расписанию. Для диагностики
+  используйте команду терминала выше. Не перезаписывайте профиль при ошибке запуска.
+
+## English
+
+The default desktop shortcut starts Python and Electron from one Git checkout.
+Install Git, PowerShell 7, uv and Node.js, then run the first block above once.
+The dark window loads HTML, CSS and JavaScript directly. No application compilation,
+renderer build, installer or dev server is required. The second block opens the CLI.
+
+Use **Перечитать код** after editing Python locally. Active work drains first.
+Reopen the window to read edited browser assets. Accepting a checked revision
+switches this clean checkout to a new local branch. Rollback preserves the current
+chat database. The previous branch remains available. Settings, keys, review trees
+and drafts stay in the local Windows profile. Keep the checkout and profile paths stable.
+
+## Prepared variant / Дополнительный вариант
+
+`Prepare-Fork.ps1` and `New-ForkShortcut.ps1` remain available for isolated release
+tests with a separately built renderer and a fresh root. They are unnecessary for
+the source shortcut. Для рабочего ярлыка из исходников эти два скрипта не нужны.

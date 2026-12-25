@@ -64,3 +64,9 @@ fieldset{color:#c3d6d0}
 :focus-visible{outline-color:#78d5b9}
 input[type=checkbox]{accent-color:#7fe0bf}
 footer div{font-family:Consolas,monospace;margin-top:6px}
+
+html,body,#root{height:100%;overflow:hidden}
+.shell{grid-template-rows:minmax(0,1fr)}
+footer .reload{font-size:13px;font-weight:500;display:block;padding:6px 0;color:#b9d1c9}
+header,footer,.composer{flex-shrink:0}
+header label{margin:0}

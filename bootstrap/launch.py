@@ -99,6 +99,8 @@ def selected(root,cfg):
         if sha == cfg["initial"]:
             return cfg["repo"],generation
         body = json.loads(db.execute("SELECT body FROM versions WHERE sha=?",(sha,)).fetchone()[0])
+        if cfg.get("source") and body.get("manual") and sha==body["commit"] and body["root"]==cfg["repo"]:
+            return cfg["repo"],generation
         if Path(body["root"]).resolve().parent != root/"trees" or sha != body["commit"]:
             raise ValueError("Unexpected version")
         digest = body.pop("digest")

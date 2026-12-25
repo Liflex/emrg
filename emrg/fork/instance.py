@@ -40,9 +40,18 @@ class Runtime:
         self.running = set()
         self.errors = []
         self.partial = {}
+        self.reload = False
         self.rollback = None
         self.quit = False
         self.journal.recover()
+        if self.delivery.source:
+            from .trees import git
+            head = git(self.repo,"rev-parse","HEAD")
+            current = self.journal.current()
+            if current["phase"]=="running" and head!=current["bundle"]:
+                # An owner started the app from a manually changed Git revision.
+                self.delivery.reload_source(generation)
+                self.generation = generation+1
         for c in self.cards.all():
             if c["state"] in ("editing","checking"):
                 with self.db:
@@ -173,6 +182,12 @@ class Runtime:
                 self.schedule.save(r,time.time())
         elif op == "unschedule":
             self.schedule.clear()
+        elif op == "reload_source":
+            if not self.delivery.source or r.get("generation")!=self.generation:
+                return dict(status="stale")
+            if self.activity.draining:
+                return dict(status="busy")
+            self.reload = True
         elif op == "rollback":
             active = self.journal.current()
             if not active["previous"] or any(r.get(k)!=active[k] for k in (
@@ -197,6 +212,8 @@ class Runtime:
 
     async def tick(self):
         waiting = next((c for c in self.cards.all() if c["state"]=="waiting"),None)
+        if self.reload:
+            return self.delivery.reload_source(self.generation)
         if self.rollback:
             result = await self.delivery.rollback(self.rollback,self.generation)
             if result == "blocked":
@@ -245,7 +262,7 @@ async def serve(root,generation):
                 if loop.is_closed():
                     return
 
-    runtime.delivery.ready(generation)
+    runtime.delivery.ready(runtime.generation)
     threading.Thread(target=listen,daemon=True).start()
     try:
         while not runtime.quit:

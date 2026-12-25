@@ -8,7 +8,7 @@ Journal.receive atomically records acceptance and a unique job. Unknown outcomes
 
 ## Runtime
 
-The source installation has a pinned, detached Git worktree. The bootstrap launches one
+The default shortcut uses the live source checkout. A separate prepared mode uses a pinned detached tree. The bootstrap launches one
 controller under a Windows file lock. The Electron fork entry and CLI use authenticated
 local named pipes. SQLite owns profiles, choices, cards, decisions and generations.
 Each installation currently manages one project. The model receives chat context or
@@ -25,3 +25,13 @@ The owner can opt into a daily repeat for one feedback scope. Its deadline and f
 selection survive restart. The controller advances the deadline before dispatch and
 skips missed slots and topics already waiting for review. Disabling the schedule
 does not interrupt a running turn.
+
+## Live source
+
+The shortcut points to the checkout's Python interpreter and bootstrap. It passes
+the profile directory separately. The source renderer loads native modules from
+the local installation without Vite. After drain, the supervisor switches only
+a clean checkout at the expected base. It creates a new local branch and preserves
+the previous branch. Direct owner edits are trusted. A manual reload reads working
+files and adopts a locally committed tip. The prepared mode uses a sealed manifest
+instead. Keep the two modes in distinct profiles.

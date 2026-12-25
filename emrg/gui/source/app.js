@@ -24,7 +24,7 @@ function Model({app,scope,label}){
     app.call('select',{scope,provider,model})
   }
   return html`<label>${label}<select aria-label=${label} onChange=${select} value=${value}>
-    <option value="" disabled>${scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
+    <option value="" selected=${!choice} disabled>${scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
     ${app.data.providers.flatMap(p=>p.models.map(m=>html`<option value=${JSON.stringify([p.id,m])}>${p.id} / ${m}</option>`))}
   </select></label>`
 }
@@ -258,6 +258,9 @@ function App(){
       <div class="threads">${chats.map(id=>html`<button aria-pressed=${sid===id&&tab===0} onClick=${()=>open(id)}>
         ${data.messages.find(m=>m.sid===id)?.body.slice(0,40)||(id==='main'?'Основной чат':'Новый чат')}</button>`)}</div>
       <footer><small>${offline?'◌ Подключение':'● Локальный профиль'}</small>
+        <button class="reload" disabled=${offline||data.draining}
+          title="Дождаться завершения задач и загрузить текущие файлы Git"
+          onClick=${()=>call('reload_source',{generation:active.generation})}>↻ Перечитать код</button>
         <div>v${active.generation} · ${active.bundle.slice(0,9)}</div></footer>
     </aside>
     <main>

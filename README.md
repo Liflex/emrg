@@ -10,7 +10,7 @@ GitHub issues, votes and pull requests are optional.
 
 ## Start
 
-Follow the [Windows guide](docs/windows-fork.md) with a reviewed commit. Open **EMRG Liflex**.
+Use the [Windows guide](docs/windows-fork.md) to create the **EMRG Liflex** shortcut. The dark desktop window runs from the Git checkout with no application build. Accepting an update switches the same clean folder to a local branch.
 In **Провайдеры**, enter an OpenAI-compatible base URL, model names and an optional API key.
 Pick separate defaults for chats and improvement. Model choices are local. Each selected
 endpoint receives the request and its context. Switching a chat model affects the next turn.

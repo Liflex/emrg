@@ -32,10 +32,26 @@ class Delivery:
             return False
         if "digest" in bundle:
             return verify_bundle(bundle)
-        if self.source and bundle["commit"]==self.initial:
-            return git(self.repo,"rev-parse","HEAD") in (self.initial,self.journal.current()["bundle"])
+        if self.source and (bundle["commit"]==self.initial or bundle.get("manual")):
+            return git(self.repo,"rev-parse","HEAD") in (bundle["commit"],self.journal.current()["bundle"])
         return git(self.repo,"rev-parse","HEAD") == bundle["commit"] and not git(
             self.repo,"diff","--name-only","HEAD")
+
+    def reload_source(self,expected):
+        """An explicit local owner action, independent of proposal acceptance."""
+        current = self.journal.current()
+        if not self.source or expected != current["generation"]:
+            return "stale"
+        if self.activity.drain():
+            return "draining"
+        tip = git(self.repo,"rev-parse","HEAD")
+        with write(self.db):
+            self.db.execute("INSERT OR IGNORE INTO versions VALUES(?,?)",
+                (tip,json.dumps(dict(root=str(self.repo),commit=tip,manual=True))))
+            self.journal.switch(expected,tip)
+            if tip == current["bundle"]:
+                self.db.execute("UPDATE active SET previous=?",(current["previous"],))
+        return "restoring"
 
     async def transition(self,cid,expected):
         current = self.journal.current()
