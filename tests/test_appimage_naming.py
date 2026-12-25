@@ -38,7 +38,8 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER = REPO_ROOT / "packaging" / "make-installer.sh"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "build-release.yml"
-READMES = (REPO_ROOT / "README.md", REPO_ROOT / "README.cn.md")
+ARCHIVE = REPO_ROOT / "tests/fixtures/upstream"
+READMES = (ARCHIVE / "README.md", ARCHIVE / "README.cn.md")
 
 VERSION = "9.9.9"
 

@@ -5,3 +5,18 @@ The launcher selects one installation under LocalAppData. Its control database, 
 The upstream layout is retained for compatibility tests. Fork processes explicitly select EMRG_FORK_HOME before importing the application. No migration from another installation is permitted.
 Windows 11 Home x64: the native probe ran in a disposable AppContainer with an empty capability set. It could write its disposable copy, could not read four sibling test files and neither its process nor its child connected to the loopback observer. These checks cover only their tested resources. The upstream host registry is disabled in fork mode. Isolated commands never fall back to the host shell. No workspace containing Git metadata is a job export.
 Journal.receive atomically records acceptance and a unique job. Unknown outcomes become inspect. A new generation starts in restoring, with dispatch disabled.
+
+## Runtime
+
+The source installation has a pinned, detached Git worktree. The bootstrap launches one
+controller under a Windows file lock. The Electron fork entry and CLI use authenticated
+local named pipes. SQLite owns profiles, choices, cards, decisions and generations.
+Each installation currently manages one project. The model receives chat context or
+the requested file list. Its only proposal output is JSON. The host checks paths and
+builds a separate commit. Executable imports are tested in a disposable AppContainer.
+
+A waiting decision closes admission to new roots. Messages are persisted before
+acknowledgement. When work ends the controller verifies the bundle, commits the next
+generation and exits. The supervisor starts it. Readiness follows pipe creation.
+Rollback changes the code pointer and retains current data. Unknown schema versions
+are rejected. See [current limits](fork-reference.md) before trusting a revision.

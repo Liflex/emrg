@@ -32,7 +32,7 @@ emrg = "emrg.fork.client:main"
 allow-direct-references = true
 
 [tool.hatch.build]
-include = ["emrg/**/*.py", "emrg/**/*.md", "emrg/**/*.j2", "LICENSE", "README.md", "README.cn.md"]
+include = ["emrg/**/*.py", "emrg/**/*.md", "emrg/**/*.j2", "LICENSE", "README.md", "README.cn.md", "README.ru.md", "docs/fork-*.md", "docs/windows-fork.md", "docs/modules.md"]
 
 [build-system]
 requires = ["hatchling"]

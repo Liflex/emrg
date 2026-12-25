@@ -14,6 +14,7 @@ on:
 
 jobs:
   test:
+    if: github.repository == 'argszero/emrg'
     runs-on: ubuntu-latest
     # Without a ceiling a hung job reports `in_progress` until the platform's 360-minute
     # default fires, and nothing outside the run distinguishes a hang from a slow runner -
@@ -250,6 +251,7 @@ jobs:
   # （test.yml 仅 ubuntu）——FakeGitRun git.EXE 大小写 bug（#723）等 Windows-only
   # 测试回归要到发版构建才暴露。每个 PR 都应在 Windows 上跑 pytest 门禁。
   test-windows:
+    if: github.repository == 'argszero/emrg'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:

@@ -17,8 +17,6 @@ name: Build Release
 # bash 自解压头 + runtime tarball payload，零网络零依赖。
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 jobs:
@@ -151,7 +149,7 @@ jobs:
     # 不构建（master 上那条路径是真构建的）。此条件让本 job 在依赖 **成功或跳过** 时
     # 都执行，在依赖 **失败** 时仍然不执行——后半段同样实测过（同一探针里 `needs:
     # <failed job>` + 同一条件的 job 结论是 skipped），所以门禁的权力没有被削弱。
-    if: ${{ !failure() && !cancelled() }}
+    if: ${{ github.repository == 'argszero/emrg' && !failure() && !cancelled() }}
     strategy:
       fail-fast: false
       matrix:

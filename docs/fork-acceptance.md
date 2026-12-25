@@ -1,0 +1,36 @@
+# Acceptance / Приёмка
+
+Use a fresh Windows 11 account or a private temporary directory and a temporary Desktop.
+Never load a real profile into a test installation. From the repository run
+
+```powershell
+uv sync --frozen
+npm.cmd --prefix emrg/gui ci
+npm.cmd --prefix emrg/gui/renderer ci
+npm.cmd --prefix emrg/gui/renderer run typecheck
+npm.cmd --prefix emrg/gui/renderer run build
+uv run --no-sync pytest -q tests -k fork --ignore=tests/fixtures
+npm.cmd --prefix emrg/gui/renderer test -- ChangesPanel ProvidersPanel ModulesPanel
+node --test emrg/gui/test/fork-client.test.js emrg/gui/test/fork-start.test.js
+```
+
+1. Follow [Windows preparation](windows-fork.md) with a new root whose name contains
+   spaces and Cyrillic. Pass `-Desktop $root` to the shortcut script. Launch twice.
+   Confirm one EMRG Liflex window. Open the empty queue.
+2. Configure two models on a loopback OpenAI-compatible simulator. Leave the key blank.
+   Choose a chat model and a different improvement model. Enable the version panel.
+   Write a draft, close the window and reopen. Check both choices and the draft.
+3. Return two distinct content chunks and a final stop. Check that the entire reply
+   remains visible. Ask for a change to one sample documentation file. Return JSON
+   containing a summary and complete replacement text under files. Inspect the diff.
+4. Send another slow message. Accept the proposal before the reply finishes.
+   Check the waiting state, both complete messages and a new generation. Roll back.
+   The generation advances again and both messages remain.
+5. Exercise cancellation, retry after failure, simultaneous clients and an interrupted
+   upgrade separately. Inspect the current generation, pending queue and previous reference.
+   A partial run never establishes full recovery. Repeat provider checks separately
+   with a live account only after owner consent.
+
+Результаты для имитатора не подтверждают работу с реальным провайдером.
+Проверяйте отдельно восстановление после аварии, принятие условия, конфликт обновлений
+и отсутствие внешней передачи. Не сохраняйте в Git журналы, ключи и историю чатов.
