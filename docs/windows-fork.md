@@ -33,8 +33,8 @@ npm.cmd --prefix emrg/gui/renderer ci
   черновики и служебные деревья проверки находятся в `%LOCALAPPDATA%\EMRG Liflex`.
   Не перемещайте эти папки, пока ими пользуется приложение.
 - После ручной правки Python нажмите **Перечитать исходники**. Контроллер дождётся завершения
-  работы и загрузит файлы с диска. Закройте вкладки терминалов, когда закончите работу в них. Для изменений TSX, CSS или JavaScript
-  закройте и снова откройте окно. Для правок зависимостей обновите их отдельно.
+  работы и загрузит файлы с диска. Закройте вкладки терминалов, когда закончите работу в них. Изменения интерфейса сначала зафиксируйте в Git.
+  Окно обновится автоматически. Если изменился сам Electron-код, приложение перезапустит окно. Для правок зависимостей обновите их отдельно.
 - **Принять** разрешает смену исходников. После завершения задач программа переключает
   чистую папку Git на новую локальную ветку `liflex/run-…` с проверенным коммитом.
   Откат создаёт локальную ветку от предыдущей версии. Ни одна старая ветка не удаляется.
@@ -51,7 +51,7 @@ TSX in memory without a manual build, installer or dev server. Click the model p
 the input to configure a provider. The ⇄ button opens Changes. The second block opens the CLI.
 
 Use **Перечитать исходники** after editing Python locally. Active work drains first. Finish commands and close live terminal tabs to allow a switch.
-Reopen the window to read edited browser assets. Accepting a checked revision
+Commit manual UI edits before reloading. The renderer refreshes in place. Electron host changes relaunch the window automatically. Accepting a checked revision
 switches this clean checkout to a new local branch. Rollback preserves the current
 chat database. The previous branch remains available. Settings, keys, review trees
 and drafts stay in the local Windows profile. Keep the checkout and profile paths stable.

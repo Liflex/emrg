@@ -9,7 +9,7 @@ function envelope(op, payload, rid) {
 }
 
 // Include the Electron entry points and source renderer, never build output or dependencies.
-async function windowRevision(root) {
+async function windowRevision(root,hostOnly=false) {
   const hash = createHash('sha256')
   async function visit(dir) {
     const folder = path.join(root, dir)
@@ -19,8 +19,8 @@ async function windowRevision(root) {
       // Vite's root is renderer/src. Vitest rewrites this cache on every run.
       if (entry.isDirectory() && file === path.join('renderer','src','node_modules','.vite')) continue
       if (entry.isDirectory()) {
-        if (dir === '' ? file === 'renderer' :
-            dir === 'renderer' ? ['src','public'].includes(entry.name) : true) await visit(file)
+        if (dir === '' ? !hostOnly && file === 'renderer' :
+            dir === 'renderer' ? ['src','public','css'].includes(entry.name) : true) await visit(file)
       } else if (entry.isFile()) {
         const data = await fs.promises.readFile(path.join(root,file))
         hash.update(JSON.stringify([file,data.length])).update(data)

@@ -322,6 +322,7 @@ export interface TranscriptStore {
   prependEntries(entries: TranscriptEntry[], sid?: string | null): void;
   setLoadBar(text: string | null, sid?: string | null): void;
   /** 输入框草稿读写（rant 2026-09-01T20:28:31：按 sid 隔离，切视图/切会话不丢） */
+  composerDrafts(): [string|null,string][];
   getComposerDraft(sid?: string | null): string;
   setComposerDraft(text: string, sid?: string | null): void;
   toggleRowOutput(sid: string | null, callId: string): void;
@@ -807,6 +808,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     getEntries: (sid) => st(sid).entries,
     getLoadBar: (sid) => st(sid).loadBar,
     getPrepends: (sid) => st(sid).prepends,
+    composerDrafts: () => [...sessions.values()].filter(s=>s.draft).map(s=>[s.sid,s.draft]),
     getComposerDraft: (sid) => st(sid).draft,
     handleDelta,
     handleDone,

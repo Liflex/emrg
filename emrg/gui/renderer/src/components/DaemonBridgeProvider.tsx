@@ -238,6 +238,7 @@ interface EmrgWindow {
   };
 }
 
+import {initial} from '../lib/windowHandoff'
 export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   // t 每次渲染可能是新函数对象（无 I18nProvider 时 useI18n 回退路径每帧新建），
@@ -250,6 +251,9 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const tt: TranslateFn = (key, params) => tRef.current(key, params);
     const transcript = createTranscriptStore({ t: tt });
+    for(const [sid,text] of initial<[string|null,string][]>('composer',[])){
+      transcript.setComposerDraft(text,sid);
+    }
     const bridge = createDaemonBridge({
       onEvent: (cb) => {
         const emrg = (window as unknown as EmrgWindow).emrg;

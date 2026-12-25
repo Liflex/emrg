@@ -213,12 +213,14 @@ function wsBridge(): WorkspaceBridge | undefined {
   return (window as unknown as { emrg?: WorkspaceBridge }).emrg;
 }
 
+import {initial,useWindowPart} from '../lib/windowHandoff'
 export function Shell() {
   const { t } = useI18n();
   const { bridge, transcript } = useDaemonBridge();
   const appState = useSnapshotStore(bridge.store);
   const [activeSid, setActiveSid] = useState<string | null>(null);
-  const [activeView, setActiveView] = useState<"sessions" | WorkspaceViewId>("sessions");
+  const saved=initial('shell',{view:'sessions' as "sessions"|WorkspaceViewId,left:true,right:false});
+  const [activeView, setActiveView] = useState<"sessions" | WorkspaceViewId>(saved.view);
   // ── The cockpit's four pieces of shell state (issue #2959) ──
   //
   // Column widths and what is open live here rather than in the components they size:
@@ -228,12 +230,14 @@ export function Shell() {
   // is remembered under one key per column so closing one never forgets the other.
   const [leftWidth, setLeftWidth] = useState(() => storedColumnWidth(LS_LEFT_WIDTH, LEFT_COLUMN_DEFAULT));
   const [rightWidth, setRightWidth] = useState(() => storedColumnWidth(LS_RIGHT_WIDTH, RIGHT_COLUMN_DEFAULT));
-  const [leftOpen, setLeftOpen] = useState(true);
+  const [leftOpen, setLeftOpen] = useState(saved.left);
   // The right column starts closed (host, 2026-12-03): it holds the file editor, which is
   // something the host asks for on purpose, so the conversation keeps the width until then.
   // Nothing remembers this choice — closed is the beginning of every launch, and opening a
   // file from the session column is what opens it.
-  const [rightOpen, setRightOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(saved.right);
+  useWindowPart('composer',()=>transcript.composerDrafts());
+  useWindowPart('shell',()=>({left:leftOpen,right:rightOpen,view:activeView}));
   // ── 会话终端面板（docs/20261225-终端.html §02）──
   //
   // 开合与高度记在这里，理由与三个栏宽相同：面板一收就卸载，宿主下午开的那个 shell

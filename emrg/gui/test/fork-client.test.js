@@ -92,3 +92,71 @@ test('Vitest results under the Vite root do not invalidate an open window',async
   fs.writeFileSync(path.join(src,'index.html'),'changed')
   assert.notEqual(await windowRevision(root),before)
 })
+const {createWindowUpdate}=require('../fork-window-update')
+function updateFixture(overrides={}) {
+  const calls=[]
+  const state={status:'ok',active:{phase:'running',generation:3,bundle:'A'},jobs:[],draining:false}
+  const version={changed:true,id:'new',restart:false}
+  const deps={
+    snapshot:async()=>state,version:async()=>({...version}),build:async()=>new Map(),
+    install:(...args)=>calls.push(args),...overrides
+  }
+  const updater=createWindowUpdate(deps)
+  const apply=()=>updater.apply({id:'new',generation:3,state:{format:1}})
+  return {state,version,calls,...updater,apply}
+}
+
+test('updates wait for all tasks and ignore stale or repeated window decisions',async()=>{
+  const t=updateFixture()
+  t.state.jobs=['chat','terminal']
+  assert.equal((await t.prepare(3)).status,'busy')
+  t.state.jobs=[]
+  assert.equal((await t.prepare(3)).status,'ready')
+  t.state.draining=true
+  assert.equal((await t.apply()).status,'busy')
+  t.state.draining=false
+  await t.prepare(3)
+  t.state.active.generation++
+  assert.equal((await t.apply()).status,'busy')
+  assert.equal(t.calls.length,0)
+  t.state.active.generation=3
+  await t.prepare(3)
+  assert.equal((await t.apply()).status,'ok')
+  assert.equal((await t.apply()).status,'stale')
+  assert.equal(t.calls.length,1)
+})
+
+test('source drift and a failed renderer build preserve the existing window',async()=>{
+  const t=updateFixture()
+  await t.prepare(3)
+  t.version.id='changed-again'
+  assert.equal((await t.apply()).status,'busy')
+  assert.equal(t.calls.length,0)
+  const failure=updateFixture({build:async()=>{throw Error('syntax error')}})
+  assert.equal((await failure.prepare(3)).status,'failed')
+  assert.equal((await failure.apply()).status,'stale')
+  assert.equal(failure.calls.length,0)
+})
+
+test('only one build can win and host code requires an Electron restart',async()=>{
+  const t=updateFixture()
+  t.version.restart=true
+  const p=t.prepare(3)
+  assert.equal((await t.prepare(3)).status,'busy')
+  await p
+  await Promise.all([t.apply(),t.apply()])
+  assert.equal(t.calls.length,1)
+  assert.equal(t.calls[0][0].restart,true)
+})
+
+test('imported styles invalidate the renderer without invalidating the host',async t=>{
+  const dir=fixture(t)
+  const css=path.join(dir,'renderer','css')
+  fs.mkdirSync(css,{recursive:true})
+  const host=await windowRevision(dir,true), before=await windowRevision(dir)
+  fs.writeFileSync(path.join(css,'base.css'),'body{color:red}')
+  assert.notEqual(await windowRevision(dir),before)
+  assert.equal(await windowRevision(dir,true),host)
+  fs.writeFileSync(path.join(dir,'preload.js'),'changed')
+  assert.notEqual(await windowRevision(dir,true),host)
+})

@@ -1,4 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
+import {initial,useWindowPart,refreshWindow,pending as waiting} from '../lib/windowHandoff'
 import {ChangesPanel} from './ChangesPanel'
 import {ModulesPanel} from './ModulesPanel'
 import {PickModel,ProvidersPanel} from './ProvidersPanel'
@@ -15,7 +16,11 @@ const upstreamStatus:Record<string,string>={
 export function ForkPanel({sid}:{sid:string|null}){
   const dialog=useRef<HTMLDialogElement>(null)
   const [data,set]=useState<Snapshot>()
-  const [tab,go]=useState(0)
+  const [saved]=useState(()=>initial('panel',{open:false,tab:0,expanded:false,paths:'',feedback:'',kind:'order',daily:false}))
+  const [tab,go]=useState(saved.tab)
+  const [progress,notify]=useState(waiting)
+  const ready=useRef(false)
+  const proposal=useRef<HTMLFormElement>(null)
   const [notice,warn]=useState('')
   const [offline,disconnect]=useState(false)
   const [confirm,rollback]=useState<Snapshot['active']>()
@@ -23,6 +28,16 @@ export function ForkPanel({sid}:{sid:string|null}){
 
   const [changed,setChanged]=useState(false)
   const [count,setCount]=useState(0)
+  useWindowPart('panel',()=>{
+    const el=dialog.current
+    if(busy || el?.querySelector('form[data-editing]') ||
+       el?.querySelector<HTMLInputElement>('input[type=password]')?.value) return undefined
+    const form=proposal.current
+    const fields=form && new FormData(form)
+    return {open:!!el?.open,tab,expanded:!!form?.closest('details')?.open,
+      paths:fields?.get('paths')??saved.paths,feedback:fields?.get('feedback')??saved.feedback,
+      kind:fields?.get('kind')??saved.kind,daily:fields?.has('daily')??saved.daily}
+  })
   const request=useRef(0)
   const pending=useRef(false)
   async function refresh(force=false){
@@ -31,11 +46,16 @@ export function ForkPanel({sid}:{sid:string|null}){
     pending.current=true
     const open=dialog.current?.open
     try{
-      const reply=await forkRequest(open?'snapshot':'badge') as Snapshot & {count:number}
+      const reply=await forkRequest(open?'snapshot':'badge') as Snapshot & {count:number;generation:number}
       if(seq!==request.current)return
       disconnect(reply.status!=='ok')
       if(reply.status!=='ok')return
+      if(!ready.current){
+        ready.current=true
+        void forkRequest('window_ready').catch(()=>{})
+      }
       setChanged(!!reply.sourceChanged)
+      if(reply.sourceChanged) void refreshWindow(reply.active?.generation??reply.generation,notify)
       if(open){
         set(reply)
         setCount(reply.cards.filter(c=>['review','waiting','checking','editing','rechecking'].includes(c.state)).length)
@@ -53,6 +73,7 @@ export function ForkPanel({sid}:{sid:string|null}){
     function changes(){show(0)}
     window.addEventListener('liflex-changes',changes)
     window.addEventListener('liflex-providers',providers)
+    if(saved.open && !dialog.current?.open) dialog.current?.showModal()
     void refresh()
     const timer=setInterval(refresh,2000)
     return ()=>{
@@ -66,7 +87,7 @@ export function ForkPanel({sid}:{sid:string|null}){
     warn(({error:'Проверьте параметры и выбранную модель.',stale:'Данные изменились. Проверьте редакцию.',
       needs_model:'Для доработки выберите модель самоулучшения в «Провайдерах».',
       offline:'Связь прервалась. Проверьте результат в очереди перед повтором.',
-      reopen:'Сохраните черновики и заново откройте EMRG с ярлыка.',
+      reopen:'Идёт обновление интерфейса.',
       reconnecting:'Идёт подключение. Повторите действие.',busy:'Дождитесь переключения.'} as Record<string,string>)[reply.status]||'')
     await refresh(true)
     return reply
@@ -89,7 +110,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       </div>
       {!data&&!offline&&<p role="status">Загружаем очередь…</p>}
       {offline&&<p role="status">Восстанавливаем соединение…</p>}
-      {changed&&<p className="fail" role="alert">Изменился код интерфейса. Сохраните черновики, закройте окно и снова запустите EMRG с ярлыка. До этого решения приостановлены.</p>}
+      {changed&&<p role="status">{progress}</p>}
       {notice&&<p className="fail" role="alert">{notice}</p>}
       {data&&active&&<ForkContext.Provider value={{data,call}}>
         {data.draining&&<p role="status">{data.jobs.includes('terminal')
@@ -109,8 +130,8 @@ export function ForkPanel({sid}:{sid:string|null}){
           </div>
           {data.schedule&&<p>Ежедневно · {data.schedule.paths.join(', ')} <button onClick={()=>call('unschedule')}>Выключить расписание</button></p>}
           {data.errors.length>0&&<p className="fail">{data.errors.at(-1)}</p>}
-          <details><summary>Предложить правку или запустить самоулучшение</summary>
-            <form onSubmit={async e=>{
+          <details open={saved.expanded}><summary>Предложить правку или запустить самоулучшение</summary>
+            <form ref={proposal} onSubmit={async e=>{
               e.preventDefault()
               const form=e.currentTarget
               const f=new FormData(form)
@@ -122,12 +143,12 @@ export function ForkPanel({sid}:{sid:string|null}){
                 if(r.status==='ok')form.reset()
               }finally{wait(false)}
             }}>
-              <label>Файлы через запятую<input required name="paths" placeholder="emrg/agent.py"/></label>
-              <label>Задача<textarea required name="feedback"/></label>
+              <label>Файлы через запятую<input required defaultValue={saved.paths} name="paths" placeholder="emrg/agent.py"/></label>
+              <label>Задача<textarea required defaultValue={saved.feedback} name="feedback"/></label>
               <div className="line">
-                <select name="kind" aria-label="Режим работы"><option value="order">Поручить правку</option>
+                <select defaultValue={saved.kind} name="kind" aria-label="Режим работы"><option value="order">Поручить правку</option>
                   <option value="feedback">Цикл самоулучшения</option></select>
-                {!data.schedule&&<label><input type="checkbox" name="daily"/> Повторять цикл каждые сутки</label>}
+                {!data.schedule&&<label><input type="checkbox" defaultChecked={saved.daily} name="daily"/> Повторять цикл каждые сутки</label>}
                 <button className="primary" disabled={busy||data.draining||!data.choices.some(c=>c.scope==='background')}>Подготовить</button>
               </div>
               <PickModel scope="background" label="Фоновая модель"/>

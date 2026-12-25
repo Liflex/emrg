@@ -336,18 +336,20 @@ interface EditorAnno extends EditorAnnoSpot {
   body: string;
 }
 
+import {initial,useWindowPart} from '../lib/windowHandoff'
 export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(function EditorPanel(
   { sid = null, loadFile, saveFile, statFile, loadBytes, loadOfficePdf, onAnnotateSend, pickFile },
   ref,
 ) {
   const { t, lang } = useI18n();
-  const [state, setState] = useState<EditorState>(EMPTY_EDITOR);
+  const savedWindow=initial('editor',{state:EMPTY_EDITOR,docs:{},buffers:{}});
+  const [state, setState] = useState<EditorState>(savedWindow.state);
   // What is on disk per path, and the stamp it is known to have. A present key holds the
   // answer — the file, or `null` for a read that failed — and an absent key means nothing
   // has come back yet.
-  const [docs, setDocs] = useState<Record<string, Snapshot>>({});
+  const [docs, setDocs] = useState<Record<string, Snapshot>>(savedWindow.docs);
   // What the editor holds per path. Set when a read answers, and changed only by typing.
-  const [buffers, setBuffers] = useState<Record<string, string>>({});
+  const [buffers, setBuffers] = useState<Record<string, string>>(savedWindow.buffers);
   const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
   // A save that failed, kept per path so it clears when that file saves or is reopened.
   const [saveFailed, setSaveFailed] = useState<{ path: string; message: string } | null>(null);
@@ -427,6 +429,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     const version = versions.current.get(id);
     return () => version === versions.current.get(id);
   }, []);
+  useWindowPart('editor',()=>{
+    if(annoDraft || annoItems.length || conflict || closeAsk || reloadAsk) return undefined;
+    // Keep the original file stamp for conflict checks. Clean files are read afresh.
+    const dirty=Object.keys(buffers).filter(id=>buffers[id]!==docs[id]?.content?.content);
+    return {state,docs:Object.fromEntries(dirty.map(id=>[id,docs[id]])),
+      buffers:Object.fromEntries(dirty.map(id=>[id,buffers[id]]))};
+  });
   buffersRef.current = buffers;
   docsRef.current = docs;
 

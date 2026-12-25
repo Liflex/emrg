@@ -44,7 +44,8 @@ export function ProvidersPanel(){
     <h2>Провайдер</h2>
     <div className="line"><button onClick={()=>select('')}>＋ Новый</button>
     {data.providers.map(p=><button key={p.id} aria-pressed={p.id===id} onClick={()=>select(p.id)}>{p.id}</button>)}</div>
-    <form key={id} onSubmit={async e=>{
+    <form key={id} onChange={e=>{e.currentTarget.dataset.editing='true'}}
+      onReset={e=>{delete e.currentTarget.dataset.editing}} onSubmit={async e=>{
       e.preventDefault()
       const form=e.currentTarget
       const f=new FormData(form)
@@ -72,6 +73,7 @@ export function ProvidersPanel(){
       <label><input type="checkbox" name="delegation" defaultChecked={item?.delegation}/>Разрешить подзадачи из других провайдеров</label>
       <small>Основная модель увидит имена доступных моделей. Выбранный провайдер получит задание и контекст подзадачи.</small>
       <button className="primary">Сохранить</button> <output>{notice}</output>
+      <button type="reset">Сбросить ввод</button>
     </form>
   </article></div>
 }

@@ -1,3 +1,4 @@
+import {restoreWindow} from './lib/windowHandoff'
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
@@ -39,8 +40,8 @@ if (!rootEl) {
 // 挂载之前和渲染之外的抛出，而 `ErrorBoundary` 只看得见组件树内部的错误。挂在 createRoot
 // 之前，第一次渲染崩了也有记录。
 installGlobalErrorLog();
-createRoot(rootEl).render(
+void restoreWindow().catch(()=>{}).then(()=>createRoot(rootEl).render(
   <StrictMode>
     <App />
   </StrictMode>,
-);
+));

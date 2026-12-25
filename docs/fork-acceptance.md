@@ -57,6 +57,14 @@ Confirm that the text survives, the diff is unchanged and no update is applied.
 Accept during a synthetic stream and disable the module while waiting. The response
 must finish. A fresh decision must be required before the new code can run.
 
+## Live window rehearsal
+
+Use an isolated source profile. Write a chat draft and a review comment, open an
+unsaved file and switch to a commit with a visible CSS or TSX change. Check the
+same Electron process, restored tabs, untouched files and full drafts. Change the
+preload and confirm automatic relaunch. Invalid renderer code must leave the
+working window intact. A provider edit must postpone the refresh until saved or reset.
+
 ## Upstream review rehearsal
 
 Use synthetic profiles and a disposable Git clone. Check manual and opted-in

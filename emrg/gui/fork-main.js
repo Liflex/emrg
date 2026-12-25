@@ -1,9 +1,9 @@
-const {app, ipcMain, session, protocol, nativeTheme, dialog} = require('electron')
+const {app, ipcMain, session, protocol, nativeTheme, dialog, safeStorage} = require('electron')
 const path = require('node:path')
 const {pathToFileURL} = require('node:url')
 const fs = require('node:fs')
 const {spawn, fork} = require('node:child_process')
-const {connect, windowRevision, guardWindow} = require('./fork-client')
+const {connect, guardWindow} = require('./fork-client')
 
 const rootArg = process.argv.slice(1).find(p=>path.isAbsolute(p) && fs.existsSync(path.join(p,'install.json')))
 const root = path.resolve(rootArg || path.join(process.env.LOCALAPPDATA,'EMRG Liflex'))
@@ -25,15 +25,23 @@ async function sourceRenderer() {
       execPath:cfg.node || 'node.exe', cwd:renderer, serialization:'advanced',
       windowsHide:true, stdio:['ignore','ignore','pipe','ipc']
     })
+    const timeout=setTimeout(()=>{child.kill();reject(Error('Renderer build timed out'))},60000)
+    child.once('close',()=>clearTimeout(timeout))
     let reason = ''
     child.stderr.on('data', chunk=>{ reason=(reason+chunk).slice(-2000) })
     child.once('error',reject)
     child.once('message',resolve)
     child.once('close',()=>reject(new Error(reason || 'Unable to load EMRG renderer')))
   })
+  if(!(assets instanceof Map) || !assets.has('index.html')) throw Error('Invalid renderer assets')
+  return assets
+}
+
+function serve(current) {
   const types = {'.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript',
     '.svg':'image/svg+xml','.woff2':'font/woff2','.png':'image/png','.wasm':'application/wasm'}
   protocol.handle('liflex',request=>{
+    const assets = current()
     const url = new URL(request.url)
     const file = url.pathname.slice(1)
     if(url.host!=='app' || !assets.has(file)) return new Response(null,{status:404})
@@ -72,11 +80,13 @@ if (!rootArg) {
       s.setPermissionRequestHandler((_w,_p,reply)=>reply(false))
       s.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},
         (_details,reply)=>reply({cancel:true}))
-      const windowVersion = cfg.source ? await windowRevision(__dirname) : null
-      try { if(cfg.source) await sourceRenderer() }
-      catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       const request=connect(root)
-      const panel=guardWindow(request,windowVersion,()=>windowRevision(__dirname))
+      let panel
+      try {
+        panel=cfg.source ? await require('./fork-source-window').sourceWindow({
+          app,safeStorage,repo:cfg.repo,dir:windowDir,getWindow,request,build:sourceRenderer,serve
+        }) : guardWindow(request,null)
+      } catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       module.exports.canSend = async sid=>{
         const reply = await request('can_send',{sid})
         if(reply.status==='offline') throw new Error('Восстанавливаем связь с EMRG. Повторите отправку.')
@@ -90,6 +100,7 @@ if (!rootArg) {
       }
       const allowed=new Set(['badge','snapshot','provider','select','remove_rule','module','improve','unschedule','upstream','upstream_daily',
         'decide','comment','rollback','reload_source'])
+      if(cfg.source) for(const op of ['window_state','window_ready','window_prepare','window_apply']) allowed.add(op)
       ipcMain.handle('liflex',(event,op,payload,rid)=>{
         if(event.senderFrame!==getWindow()?.webContents.mainFrame || event.senderFrame.url!==page ||
             !allowed.has(op)) return {status:'denied'}

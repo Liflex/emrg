@@ -62,7 +62,9 @@ They cannot certify the behaviour of approved code. Back up the entire installat
 
 Перед переключением завершите команды и закройте вкладки терминала.
 При потере связи проверьте состояние карточки перед повтором решения.
-Если изменился код окна, сохраните черновики и заново запустите EMRG с ярлыка.
+Изменения интерфейса применяются автоматически. Для ручной правки сначала создайте
+локальный коммит и нажмите «Перечитать исходники». Сохраните изменения формы
+провайдера или сбросьте ввод. При смене кода Electron окно перезапустится само.
 В «Изменениях» показаны ревизия ядра и отдельная контрольная сумма окна.
 
 ## Switching versions and scheduled tasks
@@ -76,8 +78,9 @@ saved rule. Changing the endpoint clears delegation permission in the form. Herd
 memory. Its provider receives the template and allowed project file results.
 
 Finish commands and close terminal tabs before switching. After a connection loss,
-check the card before retrying a decision. If window code changed, save drafts and
-reopen EMRG from the shortcut. Changes shows the core revision and a separate
+check the card before retrying a decision. Commit manual GUI edits and reload sources.
+The window refreshes automatically after work finishes. Save or reset provider
+edits first. Electron host changes trigger an automatic relaunch. Changes shows the core revision and a separate
 window checksum.
 
 ## Повторная проверка

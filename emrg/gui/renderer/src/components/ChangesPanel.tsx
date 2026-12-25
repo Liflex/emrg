@@ -1,3 +1,4 @@
+import {initial,useWindowPart} from '../lib/windowHandoff'
 import {useEffect,useState} from 'react'
 import type {Card,Reply,Data} from '../lib/forkProtocol'
 import {states,actions} from '../lib/changes'
@@ -29,8 +30,10 @@ export type ChangesProps={
 type Draft = {comment:string; omit:string[]}
 
 export function ChangesPanel({cards,selected,decide,background=true}:ChangesProps){
-  const [drafts,setDrafts]=useState<Record<string,Draft>>({})
-  const [picked,pick]=useState(selected??cards[0]?.id??null)
+  const saved=initial('changes',{drafts:{},picked:null as string|null})
+  const [drafts,setDrafts]=useState<Record<string,Draft>>(saved.drafts)
+  const [picked,pick]=useState(saved.picked??selected??cards[0]?.id??null)
+  useWindowPart('changes',()=>({drafts,picked}))
   const c=cards.find(x=>x.id===picked)??cards[0]
   useEffect(()=>{if(c&&picked!==c.id)pick(c.id)},[c?.id,picked])
   if(!c) return <div className="empty"><h2>Пока нет предложений</h2>

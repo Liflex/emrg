@@ -35,7 +35,7 @@ The shortcut points to the checkout's Python interpreter and bootstrap. It passe
 the profile directory separately. Electron runs main.js and preload.js. The renderer is
 the original React Shell, with a Changes dialog in its navigation rail. A local Node
 process loads the checkout's Vite configuration with write disabled. Its in-memory
-assets are available only in Electron. A renderer edit takes effect on window reopen.
+assets are available only in Electron. A committed renderer edit takes effect in the same window after the controller switches.
 The window revision ignores renderer/dist and the generated renderer/src/node_modules/.vite
 cache. Running tests alone must leave the window valid across a core reload.
 After drain, the supervisor switches only
@@ -80,8 +80,20 @@ loop. The controller verifies the preview's inputs before recording the result.
 Electron polls a count while Changes is closed. Desktop snapshots exclude CLI
 transcripts. A broken bridge fails outstanding calls and reconnects on a later
 request without replaying them. After a generation change the next badge or snapshot compares
-the loaded window's source digest with the current sources. A mismatch pauses panel
-actions pending manual reopening. The open window retains unsaved drafts.
+the loaded window's source digest with the current sources. A mismatch pauses panel actions. The desktop prepares a new in-memory Vite build
+while the old page remains interactive. The main process rechecks the clean GUI tree,
+commit, generation and idle state before installation. Only the local main frame may
+request window_prepare, window_apply, window_state or window_ready. These operations
+never enter the controller or model conversation. A failed build leaves the old page
+intact. A renderer that does not acknowledge startup in 30 seconds triggers a reload
+of the previous assets. Decisions remain disabled while the sources differ.
+
+The renderer hands off unsent chat text by session, file tabs with dirty buffers
+and their original stamps, the open panel and review drafts. It never replays
+submissions. Unsaved provider fields postpone the transition. A renderer refresh
+keeps state in memory. An Electron or preload change relaunches the process using
+an encrypted, one-use snapshot in the local window directory. The replacement
+acknowledges readiness before cleanup. The prepared desktop retains its original path.
 
 ## Chat-driven changes
 
