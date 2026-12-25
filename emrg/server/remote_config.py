@@ -1138,6 +1138,9 @@ def command_get_config(*, client: Optional[httpx.Client] = None) -> dict[str, An
     failure, and it is named, because "log in" and "your token is dead" are different
     instructions.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     try:
         auth = read_auth()
     except RemoteConfigError as exc:
@@ -1199,6 +1202,9 @@ def command_set_config(
     ``profile`` defaults to this machine's active profile. Naming it is what the settings
     page does, because it read the name from :func:`command_get_config` a moment earlier.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(payload, dict):
         return RemoteConfigError(
             "bad_request", detail=f"set_config needs an object, not {type(payload).__name__}"
@@ -1270,6 +1276,9 @@ def command_switch_profile(name: Any, *, client: Optional[httpx.Client] = None) 
     Only this machine's row moves. Another machine pointed at the profile it already had
     keeps it, which is what makes "A uses work, B uses home" hold.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(name, str) or not name.strip():
         return RemoteConfigError(
             "bad_request", detail="switch_profile needs a profile name"
@@ -1294,6 +1303,9 @@ def command_put_profile(
     The everyday settings save does not come here (:func:`command_set_config` does); this
     is "new profile", and the migration that carries a pre-service file up.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(name, str) or not name.strip():
         return RemoteConfigError("bad_request", detail="put_profile needs a name").as_dict()
     if not isinstance(body, str):
@@ -1316,6 +1328,9 @@ def command_delete_profile(
     name: Any, *, client: Optional[httpx.Client] = None
 ) -> dict[str, Any]:
     """``delete_profile`` — drop one profile, unless a machine still selects it."""
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(name, str) or not name.strip():
         return RemoteConfigError("bad_request", detail="delete_profile needs a name").as_dict()
     auth, refusal = _logged_in(client=client)
@@ -1332,6 +1347,9 @@ def command_delete_profile(
 
 def command_login_start(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
     """``login_start`` — the code to show the host, and how long it lives."""
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     try:
         code = request_device_code(client=client)
     except RemoteConfigError as exc:
@@ -1376,6 +1394,9 @@ def command_login_poll(
 
     The frame answers *who* logged in. The token goes to the key file and stays there.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(device_code, str) or not device_code.strip():
         return RemoteConfigError(
             "bad_request", detail="login_poll needs the device_code login_start answered"
@@ -1417,6 +1438,9 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
     * ``bad_token_file`` — the key file cannot be read. Logout is the way out of a broken
       login too.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     try:
         auth = read_auth()
     except RemoteConfigError as exc:
@@ -1445,6 +1469,9 @@ def command_logout(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
 
 def command_list_machines(*, client: Optional[httpx.Client] = None) -> dict[str, Any]:
     """``list_machines`` — every machine of this account, with its name and whether it runs."""
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     try:
         auth = read_auth()
     except RemoteConfigError as exc:
@@ -1465,6 +1492,9 @@ def command_rename_machine(
     machine_id: Any, name: Any, *, client: Optional[httpx.Client] = None
 ) -> dict[str, Any]:
     """``rename_machine`` — the name this account shows for one of its machines."""
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(machine_id, str) or not machine_id.strip():
         return RemoteConfigError("bad_request", detail="rename_machine needs machine_id").as_dict()
     if not isinstance(name, str):
@@ -1490,6 +1520,9 @@ def command_delete_machine(
     machine_id: Any, *, client: Optional[httpx.Client] = None
 ) -> dict[str, Any]:
     """``delete_machine`` — revoke that machine's token on the service."""
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return {"ok": False, "error": "local_only"}
     if not isinstance(machine_id, str) or not machine_id.strip():
         return RemoteConfigError("bad_request", detail="delete_machine needs machine_id").as_dict()
     try:
@@ -1526,6 +1559,9 @@ def migrate_local_config(
     Answers ``None`` when there is nothing to migrate, so a caller can call it on every
     login and on every startup without a flag of its own.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return None
     target = config_path() if path is None else Path(path)
     try:
         if not target.exists():

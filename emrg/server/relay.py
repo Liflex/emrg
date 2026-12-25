@@ -666,6 +666,9 @@ def link_from_auth(server) -> Optional[RelayLink]:
     A machine with no key file is not misconfigured — it is a fresh install or a host who has not
     logged in yet — so this answers ``None`` and the daemon runs exactly as it did before.
     """
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        return None
     record = read_auth()
     if record is None or not record.token or not record.machine_id:
         return None

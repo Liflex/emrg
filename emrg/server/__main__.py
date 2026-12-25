@@ -171,6 +171,9 @@ def _redirect_std_streams() -> None:
 
 
 def main() -> None:
+    import os as _fork_os
+    if _fork_os.environ.get("EMRG_FORK_HOME"):
+        raise SystemExit("Use the local fork controller")
     from emrg.config import EmrgConfig
     from emrg.server.config_apply import StartupConfigError, load_config_for_startup
 
