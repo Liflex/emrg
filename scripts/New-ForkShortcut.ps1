@@ -12,10 +12,7 @@ if(!(Test-Path -LiteralPath $target) -or !(Test-Path -LiteralPath $launch) -or
    (Get-Content "$Root\install.json" -Raw -Encoding utf8|ConvertFrom-Json).format -ne 1){
   throw 'Prepare the fork first'
 }
-$s=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
-$s.TargetPath=$target
-$s.WorkingDirectory=$Root
-$s.Arguments='-I -B "'+$launch+'" gui'
-$s.Description='EMRG Liflex'
-$s.Save()
+$arguments='-I -B "'+$launch+'" gui'
+& "$PSScriptRoot/Write-ForkShortcut.ps1" -Link $link -Target $target `
+  -WorkingDirectory $Root -Arguments $arguments -Description 'EMRG Liflex'
 Write-Output $link

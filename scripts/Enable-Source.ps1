@@ -29,10 +29,7 @@ $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
 try{$rng.GetBytes($key)}finally{$rng.Dispose()}
 [IO.File]::WriteAllBytes("$Root\control.key",$key)
 [IO.File]::WriteAllText("$Root\install.json",($cfg|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-$s=(New-Object -ComObject WScript.Shell).CreateShortcut($link)
-$s.TargetPath=$pythonw
-$s.WorkingDirectory=$repo
-$s.Arguments='-I -B "'+$launcher+'" gui "'+$Root+'"'
-$s.Description='EMRG Liflex · Git'
-$s.Save()
+$arguments='-I -B "'+$launcher+'" gui "'+$Root+'"'
+& "$PSScriptRoot/Write-ForkShortcut.ps1" -Link $link -Target $pythonw `
+  -WorkingDirectory $repo -Arguments $arguments -Description 'EMRG Liflex · Git'
 Write-Output $link

@@ -8,6 +8,10 @@ Journal.receive atomically records acceptance and a unique job. Unknown outcomes
 
 ## Runtime
 
+Both Windows launch modes use Shell.Application to save Unicode paths. The installer
+checks the target, working directory and arguments before moving the temporary link
+into place. An existing desktop shortcut is never overwritten.
+
 The default shortcut uses the live source checkout. A separate prepared mode uses a pinned detached tree. The bootstrap launches one
 controller under a Windows file lock. The Electron fork entry and CLI use authenticated
 local named pipes. SQLite owns profiles, choices, cards, decisions and generations.

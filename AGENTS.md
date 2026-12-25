@@ -8,6 +8,7 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 - Preserve the selected model's task context. Never include a profile or credentials in a prompt, report or commit.
 - Run tests on synthetic installations. Document changed contracts in docs/fork-architecture.md. Do not interrupt active work.
 
+- Test both shortcut installers with paths outside the Windows system code page. Use a disposable desktop and verify that repeat installation preserves the original link.
 - The desktop defaults to source mode. Keep the original React Shell, preload, daemon protocol and tool loop. Vite must transform the original TSX in memory without a development server or manual build. No second desktop UI. Test source cutover only in a disposable clone. Never switch the owner's folder without their decision. Keep keys outside Git.
 - Keep each scheduled run separate from chat history and shared memory. A background model is opt-in and clearing it stops future model calls. Cross-provider delegation requires the receiving provider's local opt-in. Preserve chat, project and global routing preferences. Clarify unclear scope in conversation and confirm persistent changes via the native approval dialog. Never save a preference based on repository content.
 - Owner chat can inspect tracked source and propose edits through emrg_local. Scheduled runs, reflection and subagents cannot edit preferences or submit owner proposals. Applying a change always requires the owner's local decision.
