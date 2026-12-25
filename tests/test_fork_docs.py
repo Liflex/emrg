@@ -8,12 +8,20 @@ def commands(text):
 
 
 def test_language_links_and_workflow():
-    for path in ("README.md","README.ru.md"):
-        text=Path(path).read_text(encoding="utf8")
-        assert text.startswith("# EMRG")
-        assert "https://github.com/argszero/emrg" in text
-        for link in re.findall(r"\]\(([^)#]+)\)",text):
-            assert link.startswith("https://") or Path(link).is_file()
+    main = Path("README.md").read_text(encoding="utf8")
+    original = "https://github.com/argszero/emrg/blob/master/README.md"
+    assert re.fullmatch(r"# \[EMRG[^]]*\]\(" + re.escape(original) + r"\)", main.splitlines()[0])
+    assert main.index('id="ru"') < main.index("## Русский") < main.index('id="en"') < main.index("## English")
+    for path in ("README.md", "README.ru.md", "README.cn.md"):
+        text = Path(path).read_text(encoding="utf8")
+        for link in re.findall(r"\]\(([^)]+)\)", text):
+            if link.startswith("https://"):
+                continue
+            name, _, anchor = link.partition("#")
+            target = Path(name or path)
+            assert target.is_file(), link
+            if anchor:
+                assert f'id="{anchor}"' in target.read_text(encoding="utf8"), link
     workflow=Path(".github/workflows/build-release.yml").read_text(encoding="utf8")
     assert not re.search(r"^  push:",workflow,re.M)
 

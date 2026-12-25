@@ -1,50 +1,111 @@
-# EMRG · Liflex
+# [EMRG — оригинальный README / Original README](https://github.com/argszero/emrg/blob/master/README.md)
 
-[Русский](README.ru.md) · [Original EMRG by argszero](https://github.com/argszero/emrg) · [MIT](LICENSE)
+**Liflex** — форк EMRG, который развивает философию самоулучшения агента. Агент может менять собственный код и проверять результат. Вы решаете, какие изменения войдут в вашу версию и когда они начнут работать.
 
-This Windows source fork keeps EMRG's feedback loop. You decide which revision runs.
-A request can start work immediately. The agent prepares a local Git change, records
-checks and brings it to **Изменения** (Changes). Your chats stay available during review.
-You can comment, request another pass, defer, reject or accept a specific revision.
-GitHub issues, votes and pull requests are optional.
+**Liflex** is a fork of EMRG that extends its philosophy of self-improvement. The agent can edit its own code and test the result. You decide which changes become part of your version and when they go live.
 
-## What makes this fork different
+[Русский](#ru) · [English](#en) · [MIT](LICENSE)
 
-- **The owner decides.** The agent can prepare a requested edit, a self-improvement or an upstream adaptation. Approval applies to the revision you reviewed. Send conditions and feedback back to the agent for another pass.
-- **Public code, local profile.** The fork publishes source and optional panels. Chat history, keys and model choices stay on your machine. The provider you configure receives the request and the context you share.
-- **A working Git checkout.** Local changes, publishing to this fork and contributing upstream are independent decisions. Personal modules stay in Liflex.
+<a id="ru"></a>
 
-## Start
+## Русский
 
-Use the [Windows guide](docs/windows-fork.md) to create the **EMRG Liflex** shortcut. The shortcut opens EMRG's original dark React workspace from this Git checkout. Vite transforms the TSX in memory when Electron starts. No installer or manual build is needed. Accepting an update switches the same clean folder to a local branch.
-Russian is the default language. Choose **Настройки → Оформление → Язык** to change it. Open the ⇄ button on the left. In **Провайдеры**, enter an OpenAI-compatible base URL, model names and an optional API key.
-Pick separate defaults for chats and improvement. Model choices are local. Each selected
-endpoint receives the request and its context. Switching a chat model affects the next turn.
+### Как устроен форк
 
-## Working with the fork
+EMRG от [argszero и участников проекта](https://github.com/argszero/emrg) развивается по правилам своего сообщества. В Liflex у каждого владельца есть своя копия Git, свои модели и свой набор модулей. Можно попросить агента изменить привычный рабочий процесс, даже если такая функция нужна только вам.
 
-- Use the original sessions, editor, attachments and interactive terminal. Find the model picker above the input.
-- Ask a tool-capable chat model to change EMRG. It can find tracked source, read it and submit edits to Changes for review without a separate background model.
-- Describe delegation preferences in chat. The agent should clarify an ambiguous scope. Confirm the text and scope in chat. Inspect saved rules in **Провайдеры** and explicitly enable any additional providers that may receive delegated work.
-- Open **⇄ Изменения** to request a fork edit or start an improvement cycle. For edits, list
-  the files the selected background provider may see. The running version stays separate.
-- Ask the agent to check the original project, or open **Изменения → Проверить оригинал**.
-  **Проверять ежедневно** checks on enable and once a day while the app runs. It is off by default.
-  This contacts the public Git repository. The check itself uses no model and does not upload chats.
-  Read the commit list and review notes. Ask the agent to adapt a conflicting update in a separate
-  checkout. Protected runtime changes require a tested integration branch and your decision.
-  The fork never pushes to the original project automatically.
-- When upstream history changes, review the differences and optionally skip that version. This keeps local code and earlier file exclusions intact.
-- Desktop scheduled tasks still use the isolated local scheduler. The original 0.4.47
-  cross-session delivery tools and timer are inactive in this profile.
-- Install [optional panels](docs/modules.md) from the public fork. Preview drafts locally. Commit the panel locally before enabling it.
-  Personal additions stay separate from proposals for the original project.
-## Applying updates
+Предположим, вы хотите видеть расходы по моделям рядом с чатом. Опишите это агенту. Он может изучить исходники, подготовить правку в отдельной рабочей копии и показать её вместе с результатами проверок. Пока вы обсуждаете предложение, открытые чаты продолжают работать. Для локального решения достаточно вашего согласия. Создавать задачу или запрос на слияние в GitHub не требуется.
 
-The controller waits for active work to finish. React updates load in the open window. Electron host changes relaunch the window automatically and restore the session, composer drafts, editor tabs and pending review comments. Finish pending attachments and forms, and close idle terminal tabs before switching. Rollback keeps chat history.
+### Первый запуск в Windows
 
-Commit manual UI edits locally and choose **Изменения → Перечитать исходники**. Inspect the diff before approving code that runs as your user.
+1. [Подготовьте исходники и создайте ярлык](docs/windows-fork.md). Понадобятся Git, PowerShell 7, uv и Node.js 24 с npm.
+2. Откройте **EMRG Liflex** с рабочего стола. Запустится штатное окно EMRG с чатами, редактором, вложениями и терминалом. По умолчанию включены тёмная тема и русский язык. Язык меняется в **Настройки → Оформление → Язык**.
+3. Откройте **⇄ Изменения → Провайдеры**. Укажите адрес API, совместимого с OpenAI, названия моделей и при необходимости ключ. Выберите модель для новых чатов. Для фонового самоулучшения модель задаётся отдельно.
 
-This is a development build. See [commands and limits](docs/fork-reference.md),
-[verification](docs/fork-acceptance.md) and [architecture](docs/fork-architecture.md).
-The original project and its contributors retain their own process and attribution.
+Ярлык запускает код из папки Git. Vite преобразует интерфейс в памяти при запуске. Установщик и ручная сборка не нужны.
+
+### Модели и личные данные
+
+Профиль, ключи, настройки и история чатов хранятся на компьютере. Выбранный провайдер получает запрос и контекст задачи. Для фоновой правки укажите, какие файлы разрешено передать модели. Чтобы другой провайдер мог получать подзадачи, отдельно разрешите это в его настройках.
+
+Модель над полем ввода можно сменить со следующего сообщения. Правила делегирования задаются в чате, например «В этом проекте поручай ревью второй модели». Если область действия неясна, агент должен её уточнить. Перед сохранением подтвердите текст и область действия. Правила можно посмотреть в **Провайдерах**.
+
+### Как принимать изменения
+
+В разделе **⇄ Изменения** собраны ваши поручения, предложения агента и обновления оригинала. Здесь можно запустить цикл самоулучшения и вернуться к результатам в удобный момент. В карточке видны различия по файлам и результаты проверок.
+
+- **Принять** применяет проверенную редакцию. **Комментировать** сохраняет замечание без согласия на применение.
+- **На доработку** возвращает правку агенту с вашим комментарием. Новая редакция снова проходит проверку и ждёт вашего решения.
+- **Принять с условием** позволяет исключить отмеченные файлы после проверки. Для другого условия оставьте список пустым и опишите задачу. Агент покажет новую редакцию для повторного решения.
+- Можно **отложить** или **отклонить** предложение, а начатую операцию — **отменить**, пока это доступно.
+
+### Обновления оригинала и личные модули
+
+Попросите в чате «Проверь оригинал» или нажмите **Проверить оригинал**. Режим **Проверять ежедневно** по умолчанию выключен. При включении проверка выполняется сразу, затем раз в сутки, пока приложение работает. Она читает публичный репозиторий без вызова модели и отправки переписки.
+
+Посмотрите список коммитов и замечания по совместимости. При конфликте попросите агента адаптировать обновление. Для защищённых частей ядра нужна проверка в отдельной ветке. Если история оригинала переписана, можно пропустить версию, сохранив местный код и прежние исключения.
+
+Исходники [личных модулей](docs/modules.md) открыты в этом форке. Каждый сам выбирает, какие панели включить. Черновик можно посмотреть сразу, а для включения нужен локальный коммит. Публикация в Liflex и предложение общей функции оригиналу требуют отдельных решений. Для оригинала готовьте отдельную историю без личных модулей.
+
+### Как переключается версия
+
+После завершения активных задач ядро переключается на принятую версию. Изменения React загружаются в открытом окне. При обновлении оболочки Electron окно автоматически открывается заново с прежним чатом, черновиками сообщений, вкладками редактора и комментариями к правкам. Перед переключением закончите работу с вложениями и формами, закройте вкладки терминала. При откате история чатов сохраняется.
+
+Если вы меняли исходники вручную, создайте локальный коммит и нажмите **Изменения → Перечитать исходники**. Проверяйте код перед применением, поскольку он выполняется с правами вашей учётной записи.
+
+Это версия для разработки. Задачи выполняет изолированный локальный планировщик. Таймер и пересылка сообщений между чатами из EMRG 0.4.47 в этом профиле отключены.
+
+[Команды и ограничения](docs/fork-reference.md) · [Проверки](docs/fork-acceptance.md) · [Архитектура](docs/fork-architecture.md)
+
+---
+
+<a id="en"></a>
+
+## English
+
+### How the fork works
+
+[argszero and the EMRG contributors](https://github.com/argszero/emrg) continue to develop the original project under their own community rules. In Liflex, each owner has a Git checkout, a choice of models and a set of optional modules. You can ask the agent to change a workflow even if you are the only person who needs it.
+
+Suppose you want a breakdown of model costs next to your chat. Describe it to the agent. It can inspect the source, prepare a patch in a separate working tree and show you the changes and test results. Your chats stay available while you review the proposal. Your approval is enough for a local change. GitHub issues and pull requests are optional.
+
+### First launch on Windows
+
+1. [Prepare the source and create the shortcut](docs/windows-fork.md). You will need Git, PowerShell 7, uv and Node.js 24 with npm.
+2. Open **EMRG Liflex** from the desktop. It runs the original EMRG window with chats, editor, attachments and terminal. The defaults are dark mode and Russian. Switch languages under **Настройки → Оформление → Язык**.
+3. Open **⇄ Изменения → Провайдеры**. Enter an OpenAI-compatible API base URL, model names and an optional key. Pick a default for new chats. Background improvement uses a separate model selection.
+
+The shortcut runs the source in your Git checkout. Vite transforms the interface in memory at startup. No installer or manual build is required.
+
+### Models and personal data
+
+Your profile, keys, settings and chat history are stored on your computer. The selected provider receives your request and the task context. For background edits, specify which files the model may receive. Enable delegation separately for each additional provider that may receive subtasks.
+
+Switch models above the input to change the next turn. Set delegation rules in conversation, for example “Use the second model for reviews in this project.” The agent should ask if the scope is unclear. Confirm the wording and scope before saving. Review saved rules under **Провайдеры**.
+
+### Reviewing changes
+
+**⇄ Изменения** (Changes) collects your requests, agent proposals and upstream updates. Start an improvement cycle here and return when convenient. Each card shows file differences and check results.
+
+- **Принять** applies the reviewed revision. **Комментировать** records a comment without approving the change.
+- **На доработку** sends the patch back to the agent with your instructions. The revised patch goes through checks and awaits your decision.
+- **Принять с условием** can exclude selected files after verification. For any other condition, leave the file selection empty and describe your request. The agent will present the revised patch for another decision.
+- **Отложить** defers a proposal, **Отклонить** rejects it and **Отменить** cancels an operation while cancellation is available.
+
+### Upstream updates and personal modules
+
+Ask the agent to check upstream or select **Проверить оригинал**. Daily checks (**Проверять ежедневно**) are off by default. Enabling them runs a check immediately and once a day while the app is running. The check reads the public repository without invoking a model or uploading chats.
+
+Review the commits and compatibility notes. Ask the agent to adapt a conflicting update. Changes to protected core files require a tested integration branch. If upstream history is rewritten, you can skip that version while keeping your code and previous exclusions.
+
+[Personal modules](docs/modules.md) are public in this fork. Each user chooses which panels to enable. Preview a draft immediately and commit it locally before enabling it. Publishing to Liflex and contributing a shared improvement upstream are separate decisions. Prepare a separate history without personal modules for upstream contributions.
+
+### Switching versions
+
+The core switches to the approved version after active work finishes. React changes load in the open window. Electron host changes reopen the window automatically with your chat, message drafts, editor tabs and pending review comments. Finish attachments and forms and close terminal tabs before switching. Rollback preserves chat history.
+
+For manual edits, commit locally and choose **Изменения → Перечитать исходники**. Review code before applying it as it runs with your account permissions.
+
+This is a development version. An isolated local scheduler runs desktop tasks. The EMRG 0.4.47 cross-session delivery tools and timer are disabled in this profile.
+
+[Commands and limits](docs/fork-reference.md) · [Verification](docs/fork-acceptance.md) · [Architecture](docs/fork-architecture.md)
