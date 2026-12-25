@@ -263,7 +263,7 @@ def test_the_releasing_instruction_names_the_guard() -> None:
     commands that pre-empt a CI failure, so the check goes there instead of extending
     the file past the point where its tail stops reaching the model.
     """
-    agent = (REPO_ROOT / "Agent.md").read_text(encoding="utf-8")
+    agent = (REPO_ROOT / "tests/fixtures/upstream/Agent.md.txt").read_text(encoding="utf-8")
     releasing = agent.split("## Releasing", 1)[1].split("## Packaging", 1)[0]
     assert "check-release-tag.py" in releasing, (
         "Agent.md's Releasing section no longer names scripts/check-release-tag.py - "

@@ -31,11 +31,17 @@ def default_root():
 
 
 def main():
+    import argparse
+    from emrg.__main__ import _harden_redirected_output
+    _harden_redirected_output()
+    parser = argparse.ArgumentParser(prog="emrg", description="EMRG — Liflex local chat")
+    parser.add_argument("--gui",action="store_true",help="open the prepared local window")
+    args = parser.parse_args()
     root = default_root()
     if not (root/"install.json").is_file():
         raise SystemExit("Prepare the fork with scripts/Prepare-Fork.ps1 first.")
     python = json.loads((root/"install.json").read_text(encoding="utf8"))["python"]
-    raise SystemExit(subprocess.call([python,"-I","-B",str(root/"launch.py"),"cli"]))
+    raise SystemExit(subprocess.call([python,"-I","-B",str(root/"launch.py"),"gui" if args.gui else "cli"]))
 
 
 def cli(send):

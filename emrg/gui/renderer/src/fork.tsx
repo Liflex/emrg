@@ -20,7 +20,10 @@ function App(){
   const [daily,repeat]=useState(false)
   const [paths,scope]=useState('')
   const [sending,busy]=useState(false)
-  const [confirm,rollback]=useState(false)
+  const [confirm,rollback]=useState<Snapshot['active']|null>(null)
+  const [outbox,pending]=useState<{rid:string;sid:string;body:string}|null>(()=>
+    JSON.parse(localStorage.getItem('outbox')||'null'))
+  const retrying=useRef(false)
   const end=useRef<HTMLDivElement>(null)
   async function refresh(){
     const snapshot=await forkRequest('snapshot') as Snapshot
@@ -36,6 +39,22 @@ function App(){
     void poll()
     return ()=>{stopped=true}
   },[])
+  useEffect(()=>{
+    if(!outbox||!data||retrying.current)return
+    if(data.messages.some(m=>m.rid===outbox.rid)){
+      localStorage.removeItem('outbox')
+      if(localStorage.getItem('draft/'+outbox.sid)===outbox.body){
+        localStorage.removeItem('draft/'+outbox.sid)
+        if(sid===outbox.sid)write('')
+      }
+      pending(null)
+      return
+    }
+    retrying.current=true
+    void forkRequest('send',{sid:outbox.sid,body:outbox.body},outbox.rid)
+      .then(reply=>{if(reply.status==='error')warn('Сообщение не принято. Проверьте текст.')})
+      .catch(()=>disconnect(true)).finally(()=>{retrying.current=false})
+  },[data,outbox,sid])
   async function call(op:string,payload:Data={}){
     const reply=await forkRequest(op,payload)
     warn(({error:'Проверьте параметры и выбранную модель',stale:'Данные изменились. Проверьте редакцию.',
@@ -57,6 +76,8 @@ function App(){
   const count=data.cards.filter(c=>['review','waiting','checking','editing'].includes(c.state)).length
   const canSend=data.choices.some(c=>order==='send'?['chat/'+sid,'default'].includes(c.scope):c.scope==='background')
   const active=data.active
+  const back=confirm&&confirm.generation===active.generation&&confirm.bundle===active.bundle
+    &&confirm.previous===active.previous?confirm:null
   return <ForkContext.Provider value={{data,call}}><div className="shell">
     <aside><div className="brand"><b>e</b> EMRG <small>LIFLEX</small></div>
       {tabs.map((t,i)=><button key={i} aria-pressed={tab===i} onClick={()=>go(i)}>
@@ -71,8 +92,8 @@ function App(){
       <header><h1>{tabs[tab]}</h1>
         {tab===0&&<PickModel label="Модель чата" scope={'chat/'+sid}/>}
         {tab===1&&<div className="line">
-        {active.previous&&<button onClick={()=>confirm?void call('rollback',{generation:active.generation}).then(()=>rollback(false)):rollback(true)}>
-          {confirm?'Подтвердить откат':'Откатить версию'}</button>}
+        {active.previous&&<button onClick={()=>back?void call('rollback',back).then(()=>rollback(null)):rollback(active)}>
+          {back?'Подтвердить откат на '+back.previous?.slice(0,9):'Откатить версию'}</button>}
         <button disabled={data.draining||data.jobs.includes('upstream')} onClick={()=>call('upstream')}>Проверить оригинал</button></div>}
       </header>
       {(data.draining||data.jobs.length>0||offline)&&<div className="banner">
@@ -96,16 +117,22 @@ function App(){
         </div>)}<div ref={end}/></div>
         <form className="composer" onSubmit={async e=>{
           e.preventDefault()
-          if(sending||!draft.trim()||!canSend)return
+          if(sending||outbox||!draft.trim()||!canSend)return
+          if(order==='send'){
+            const message={rid:crypto.randomUUID(),sid,body:draft}
+            localStorage.setItem('outbox',JSON.stringify(message))
+            pending(message)
+            return
+          }
           busy(true)
           try{
-            const r=order==='send'?await call('send',{sid,body:draft}):await call('improve',{
+            const r=await call('improve',{
               kind:order,dialog:sid,daily:order==="feedback"&&daily,feedback:draft,paths:paths.split(',').map(p=>p.trim()).filter(Boolean)})
             if(r.status==='ok'){
               repeat(false)
               localStorage.removeItem('draft/'+sid)
               if(localStorage.getItem('chat')===sid||!localStorage.getItem('chat'))write('')
-              if(order!=='send')go(1)
+              go(1)
             }
           }finally{busy(false)}
         }}>
@@ -115,14 +142,14 @@ function App(){
             <input type="checkbox" checked={daily} onChange={e=>repeat(e.target.checked)}/>
             Повторять каждые 24 часа с этими файлами и выбранной фоновой моделью
           </label>}
-          <textarea aria-label="Сообщение" disabled={sending} value={draft} placeholder="Напишите сообщение…"
+          <textarea aria-label="Сообщение" maxLength={100000} disabled={sending||outbox?.sid===sid} value={draft} placeholder="Напишите сообщение…"
             onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){
               e.preventDefault();e.currentTarget.form?.requestSubmit()
             }}} onChange={e=>{write(e.target.value);localStorage.setItem('draft/'+sid,e.target.value)}}/>
           <div className="line"><select aria-label="Режим работы" value={order} onChange={e=>orderMode(e.target.value)}>
             <option value="send">Сообщение</option><option value="order">Поручить правку</option>
             <option value="feedback">Цикл самоулучшения</option></select>
-            <button disabled={offline||sending||!draft.trim()||!canSend||(order!=='send'&&data.draining)} className="primary">
+            <button disabled={offline||sending||!!outbox||!draft.trim()||!canSend||(order!=='send'&&data.draining)} className="primary">
               {order==='send'?'Отправить ↑':'Подготовить'}</button></div>
         </form></>:<div className="scroll">
           {tab===1?<ChangesPanel cards={data.cards} selected={null} decide={(id,rev,version,action,comment,scope)=>

@@ -13,3 +13,6 @@ The original project's developer guide is available
 For the full original comparison run `uv run --no-sync pytest tests/ -v` with Git Bash
 on PATH. Use `uv run --no-sync python scripts/check-workflows.py` for the local
 actionlint check. Exit 2 means the check was unavailable and is never a pass.
+
+For the gates that load a sibling by file path, a failed import must produce an
+explicit measurement error. Keep these diagnostics separate from a failed assertion.

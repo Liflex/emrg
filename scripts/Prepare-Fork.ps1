@@ -41,5 +41,7 @@ $rng=[Security.Cryptography.RandomNumberGenerator]::Create()
 try{$rng.GetBytes($key)}finally{$rng.Dispose()}
 [IO.File]::WriteAllBytes("$Root\control.key",$key)
 $cfg=@{format=1;initial=$Commit;repo=$tree;python=$python;gui=$gui}
-[IO.File]::WriteAllText("$Root\install.json",($cfg|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText("$Root\preparing.json",($cfg|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+& $python -I -B -c "import json,sys;from pathlib import Path;p=Path(sys.argv[1]);sys.path.insert(0,str(p));from launch import seal;c=json.loads((p/'preparing.json').read_text(encoding='utf8'));c['seal']=seal(p,c);(p/'install.json').write_text(json.dumps(c),encoding='utf8')" $Root
+if($LASTEXITCODE){throw "Installation seal failed"}
 Write-Output "Prepared $Commit in $Root"

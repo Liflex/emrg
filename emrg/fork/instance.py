@@ -173,9 +173,11 @@ class Runtime:
         elif op == "unschedule":
             self.schedule.clear()
         elif op == "rollback":
-            if r["generation"] != self.generation or not self.journal.current()["previous"]:
+            active = self.journal.current()
+            if not active["previous"] or any(r.get(k)!=active[k] for k in (
+                    "generation","bundle","previous")):
                 return dict(status="stale")
-            self.rollback = self.journal.current()["previous"]
+            self.rollback = active["previous"]
         elif op == "shutdown":
             if self.activity.blockers():
                 return dict(status="busy")

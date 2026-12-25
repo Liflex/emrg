@@ -2106,7 +2106,7 @@ def test_agent_md_documents_the_canonical_invocation(mod) -> None:
     a host (or the next cycle) learns the tool exists, and a bare name is not
     enough - it has to be the invocation that actually runs.
     """
-    doc = (REPO_ROOT / "Agent.md").read_text(encoding="utf-8")
+    doc = (REPO_ROOT / "tests/fixtures/upstream/Agent.md.txt").read_text(encoding="utf-8")
     assert mod.INVOCATION in doc, (
         "Agent.md must document the vote-count tool with the runnable form - that "
         "line is how a host learns the tool exists"

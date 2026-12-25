@@ -37,6 +37,42 @@ def exclusive(root):
             msvcrt.locking(lock.fileno(),msvcrt.LK_UNLCK,1)
 
 
+def manifest(tree):
+    files = {}
+    def on_error(error):
+        raise error
+    for folder,dirs,names in os.walk(tree,onerror=on_error):
+        path = Path(folder)
+        dirs[:] = [d for d in dirs if d not in ("__pycache__",".git",".pytest_cache")]
+        for entry in dirs+names:
+            file = path/entry
+            if file.is_symlink() or getattr(file,"is_junction",lambda:False)():
+                raise ValueError("Linked runtime input")
+        for name in names:
+            if name==".git":
+                continue
+            file = path/name
+            with file.open("rb") as stream:
+                digest = sha256()
+                for chunk in iter(lambda:stream.read(1024*1024),b""):
+                    digest.update(chunk)
+            files[file.relative_to(tree).as_posix()] = digest.hexdigest()
+    return files
+
+
+def fingerprint(record):
+    return sha256(json.dumps(record,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+
+
+def seal(root,cfg):
+    return fingerprint([manifest(Path(cfg["repo"])),manifest(root/"venv")])
+
+
+def verify_installation(root,cfg):
+    if cfg.get("seal") != seal(root,cfg):
+        raise ValueError("Prepared installation changed. Restore the approved build.")
+
+
 def selected(root,cfg):
     dbfile = root/"local"/"control.sqlite3"
     if not dbfile.exists():
@@ -56,6 +92,9 @@ def selected(root,cfg):
         body = json.loads(db.execute("SELECT body FROM versions WHERE sha=?",(sha,)).fetchone()[0])
         if Path(body["root"]).resolve().parent != root/"trees" or sha != body["commit"]:
             raise ValueError("Unexpected version")
+        digest = body.pop("digest")
+        if fingerprint(body) != digest or manifest(Path(body["root"])) != body["files"]:
+            raise ValueError("Version changed after review")
         return body["root"],generation
 
 
@@ -80,7 +119,13 @@ def supervise(root,cfg):
         with exclusive(root):
             failures = 0
             while True:
-                repo,gen = selected(root,cfg)
+                verify_installation(root,cfg)
+                try:
+                    repo,gen = selected(root,cfg)
+                except (ValueError,OSError):
+                    if restore(root):
+                        continue
+                    raise
                 cmd = [cfg["python"],"-I","-B","-X","pycache_prefix="+str(root/uuid4().hex),
                        "-c","import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
                        "runpy.run_module('emrg.fork',run_name='__main__')",repo,str(root),str(gen)]
@@ -139,6 +184,7 @@ def launch(root,client):
                 reply = {"status":"reconnecting"}
             print(json.dumps(reply),flush=True)
         return 0
+    verify_installation(root,cfg)
     ensure(root,cfg)
     if client == "gui":
         gui = Path(cfg["gui"])

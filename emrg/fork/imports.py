@@ -25,7 +25,7 @@ def preview_import(db,source,tip,*,repo,root,active,modules):
     start = git(repo,"merge-base",commit_id(active),tip)
     if start == tip:
         return None
-    resolved = [c for c in previous if c["state"] in ("applied","rejected","cancelled")]
+    resolved = [c for c in previous if c["state"] in ("applied","rejected","cancelled","rolled_back")]
     blocked = []
     if resolved:
         start = resolved[0]["tip"]

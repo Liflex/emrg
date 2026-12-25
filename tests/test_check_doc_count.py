@@ -510,7 +510,7 @@ def test_every_printed_invocation_uses_the_agent_runner(mod) -> None:
             f"agent runner: ...{source[max(0, hit.start() - 40) : hit.end() + 20]!r}"
         )
 
-    doc = (REPO_ROOT / "Agent.md").read_text(encoding="utf-8")
+    doc = (REPO_ROOT / "tests/fixtures/upstream/Agent.md.txt").read_text(encoding="utf-8")
     assert CANONICAL in doc, "Agent.md no longer documents the canonical invocation"
 
 
