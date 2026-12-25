@@ -174,12 +174,14 @@ test('a late task prevents installation and a failed swap releases admission',as
 })
 test('a late successful reservation cannot install after expiry',async()=>{
   let finish
-  const t=updateFixture({reserve:()=>new Promise(resolve=>{finish=resolve})})
+  const freed=[]
+  const t=updateFixture({reserve:()=>new Promise(resolve=>{finish=resolve}),release:async(_,id)=>freed.push(id)})
   await t.prepare(3)
   const result=await t.apply(Date.now()+50)
   assert.equal(result.status,'failed')
   finish({status:'ok',ticket:'late'})
   await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(freed,['late'])
   assert.equal(t.calls.length,0)
 })
 

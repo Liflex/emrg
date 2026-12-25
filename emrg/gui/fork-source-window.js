@@ -38,7 +38,7 @@ async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,
       // Older local builds wrote only repo and state. They convey no approval.
       const legacy=!saved.ticket && !saved.id && !saved.bundle
       if(!bundle || (!legacy && (generation!==saved.generation || bundle!==saved.bundle ||
-          saved.id!==loaded)) || await verifiedRevision(bundle)!==loaded){
+          saved.id!==loaded)) || (await verifiedRevision(bundle).catch(()=>null))!==loaded){
         fs.renameSync(file,file+'.interrupted-'+Date.now())
         if(saved.ticket) await release(saved,saved.ticket)
         throw Error('Версия изменилась во время запуска. Копия черновиков сохранена в профиле.')

@@ -47,7 +47,13 @@ function createWindowUpdate({snapshot, version, build, reserve, release, install
     let ticket
     try {
       if(await within(idle(generation),end-clock())!==next.bundle || clock()>=end) return {status:'busy'}
-      const locked=await within(reserve(next,end),end-clock())
+      const pending=reserve(next,end)
+      let locked
+      try { locked=await within(pending,end-clock()) }
+      catch(error){
+        void pending.then(late=>late?.ticket && release(next,late.ticket)).catch(()=>{})
+        throw error
+      }
       if(locked.status!=='ok') return {status:'busy'}
       ticket=locked.ticket
       // Check files under the controller's idle reservation. No asynchronous gap
