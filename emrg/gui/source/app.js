@@ -43,7 +43,7 @@ function Providers({app}){
     if(reply.status==='ok'){
       pick(provider.id)
       setMessage('Профиль сохранён')
-    }else setMessage('Проверьте адрес, модели и ключ. Для смены адреса повторно укажите ключ.')
+    }else setMessage('Проверьте адрес, модели и ключ. HTTP разрешён только для локального адреса. При смене адреса заново укажите ключ.')
   }
   return html`<div class="settings"><article>
     <h2>Выбор моделей</h2><p>Провайдер получает запрос и контекст задачи. Смена модели действует со следующего хода.</p>
@@ -235,7 +235,7 @@ function App(){
   },[data,pending])
   async function call(op,body={}){
     const reply=await api(op,body)
-    warn(notices[reply.status]||'')
+    warn(op==='provider'&&reply.status==='error'?'':notices[reply.status]||'')
     await refresh()
     return reply
   }
@@ -280,7 +280,7 @@ function App(){
         <button onClick=${()=>call('unschedule')}>Выключить расписание</button></div>`}
       ${tab===1&&data.errors.length>0&&html`<div class="banner">${data.errors.at(-1)}</div>`}
       ${tab===0?html`<${Chat} app=${app} key=${sid} sid=${sid} go=${go}/>`:
-        html`<div class="scroll"><${[null,Changes,Providers,Modules][tab]} app=${app}/></div>`}
+        html`<div key="panels" class="scroll"><${[null,Changes,Providers,Modules][tab]} app=${app}/></div>`}
     </main>
   </div>`
 }
