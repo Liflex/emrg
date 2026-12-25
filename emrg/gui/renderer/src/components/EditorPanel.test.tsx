@@ -1502,6 +1502,53 @@ describe("EditorPanel carries the tab's machine (host, 2026-12-23)", () => {
  * 标签就重新读盘；两台机器可以有同一个绝对路径，读的必须是当前标签那一台。
  */
 describe("EditorPanel reads the file again (host, 2026-12-25)", () => {
+  it("preserves an unsaved buffer across tab switches", async () => {
+    const { open } = renderPanel();
+    open("/p/emrg/a.txt", "/p/emrg", false);
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+    typeInto("XYZ");
+    open("/p/emrg/b.txt", "/p/emrg", false);
+    await waitFor(() => expect(surface()).not.toHaveTextContent("alpha"));
+    open("/p/emrg/a.txt", "/p/emrg", false);
+    await act(async () => {});
+    expect(surface()).toHaveTextContent("gammaXYZ");
+    expect(screen.getAllByTestId("editor-tab")[0]).toHaveAttribute("data-dirty", "true");
+  });
+
+  it("confirms and saves the dirty background tab on its own machine", async () => {
+    const { open, ref, saveFile } = renderPanel();
+    const path = "/p/emrg/a.txt";
+    open(path, "/p/emrg", false);
+    await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
+    typeInto("XYZ");
+    act(() => ref.current?.openFile({path, root:"/p/emrg", preview:false, origin:"remote|macmini|s1"}));
+    await waitFor(() => expect(surface()).not.toHaveTextContent("XYZ"));
+    fireEvent.click(screen.getAllByTestId("editor-tab-close")[0]);
+    expect(screen.getByTestId("editor-close-ask")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("editor-close-save"));
+    await waitFor(() => expect(saveFile).toHaveBeenCalledWith(path, "alpha\nbeta\ngammaXYZ","s1",null));
+  });
+
+  it("ignores an activation read when editing started in flight", async () => {
+    let finish!: (file: FileContent) => void;
+    let delay = false;
+    const loadFile = async (path:string) => {
+      if (delay) return new Promise<FileContent>(resolve => { finish=resolve; });
+      return {content:path.endsWith("a.txt")?"alpha":"beta",binary:false,truncated:false,totalLines:null,size:null};
+    };
+    const {open}=renderPanel({loadFile});
+    open("/p/emrg/a.txt","/p/emrg",false);
+    await waitFor(()=>expect(surface()).toHaveTextContent("alpha"));
+    open("/p/emrg/b.txt","/p/emrg",false);
+    await waitFor(()=>expect(surface()).toHaveTextContent("beta"));
+    delay=true;
+    open("/p/emrg/a.txt","/p/emrg",false);
+    await waitFor(()=>expect(surface()).toHaveTextContent("alpha"));
+    typeInto("XYZ");
+    await act(async()=>finish({content:"external",binary:false,truncated:false,totalLines:null,size:null}));
+    expect(surface()).toHaveTextContent("alphaXYZ");
+  });
+
   it("切回一个标签就重新读盘：改过的文件显示的是新文本", async () => {
     let a = "alpha";
     const loadFile = vi.fn(async (p: string) => ({

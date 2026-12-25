@@ -56,3 +56,13 @@ enable the version panel, return to the same revision and recheck without a mode
 Confirm that the text survives, the diff is unchanged and no update is applied.
 Accept during a synthetic stream and disable the module while waiting. The response
 must finish. A fresh decision must be required before the new code can run.
+
+## Upstream review rehearsal
+
+Use synthetic profiles and a disposable Git clone. Check manual and opted-in
+daily comparisons, unchanged tips, failed fetches, expiry after another decision,
+direct imports of excluded paths and rejection of unverified core changes.
+Compare the adapted Git tree with an independently merged tree. Verify the
+active checkout, chats and modules stay unchanged. For editor changes check
+a clean refresh, unsaved text, delayed reads and two origins with the same path.
+Run the original scheduled-message tests separately from the isolated desktop tests.

@@ -8,7 +8,7 @@ from .state import component
 
 
 def git(repo, *args, data=None):
-    cmd = ["git", "-c", "core.hooksPath=NUL", "-c", "commit.gpgSign=false",
+    cmd = ["git", "-c", "core.quotePath=false", "-c", "core.hooksPath=NUL", "-c", "commit.gpgSign=false",
            "-c", "user.name=EMRG Local", "-c", "user.email=local@localhost",
            "--literal-pathspecs", *map(str, args)]
     result = subprocess.run(cmd, input=data, capture_output=True, cwd=repo, timeout=120,

@@ -419,6 +419,14 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   // resolve after the render that started them and must not read a stale closure.
   const buffersRef = useRef(buffers);
   const docsRef = useRef(docs);
+  const versions = useRef(new Map<string, number>());
+  const invalidateReads = useCallback((id: string) => {
+    versions.current.set(id, (versions.current.get(id) ?? 0) + 1);
+  }, []);
+  const guardRead = useCallback((id: string) => {
+    const version = versions.current.get(id);
+    return () => version === versions.current.get(id);
+  }, []);
   buffersRef.current = buffers;
   docsRef.current = docs;
 
@@ -496,12 +504,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
    * moves only when a write returned.
    */
   const isDirty = useCallback(
-    (path: string): boolean => {
-      const snapshot = docs[keyOf(path)]?.content?.content;
-      const buffer = buffers[keyOf(path)];
+    (id: string): boolean => {
+      const snapshot = docs[id]?.content?.content;
+      const buffer = buffers[id];
       return buffer !== undefined && snapshot !== undefined && buffer !== snapshot;
     },
-    [buffers, docs, keyOf],
+    [buffers, docs],
   );
 
   const activeSnapshot = activeFile ? docs[keyOf(activeFile.path)] : undefined;
@@ -510,7 +518,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   const previewKind = activeFile ? previewKindOf(activeFile.path) : "text";
   const activeContent = activeSnapshot?.content ?? null;
   const activeText = activeFile ? textFor(activeFile.path) : "";
-  const activeDirty = activeFile ? isDirty(activeFile.path) : false;
+  const activeDirty = activeFile ? isDirty(activeFile.id) : false;
   const activeLanguage = useMemo(() => languageFor(activeFile?.path ?? ""), [activeFile?.path]);
   // Whether this tab is showing its page, and whether it could: only a page has a second way
   // to be read, so only a page gets a mode.
@@ -696,6 +704,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       content: FileContent | null,
       reason: string | null = null,
       startLine = 1,
+      stillCurrent: () => boolean = () => true,
     ): Promise<void> => {
       let stamp: DiskStamp = { mtime: null, size: null };
       if (statFile) {
@@ -706,6 +715,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           /* an unmeasurable probe is not a change, and not a load failure either */
         }
       }
+      if (!stillCurrent()) return;
       setDocs((prev) => ({ ...prev, [keyOf(path)]: { content, stamp, reason, startLine } }));
       if (content) setBuffers((prev) => ({ ...prev, [keyOf(path)]: content.content }));
     },
@@ -722,6 +732,10 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
     // A document (PDF / sheet / Office) is read as whole bytes by the preview body, not
     // paged as text here: `read_file` would answer a binary with an empty content.
     if (previewKindOf(path) !== "text") return;
+    const saved = docsRef.current[activeFile.id]?.content?.content;
+    const draft = buffersRef.current[activeFile.id];
+    if (draft !== undefined && draft !== saved) return;
+    const fresh = guardRead(activeFile.id);
     // A build without a reader is not a pending read: answer it at once, so the panel shows
     // its "cannot read" note instead of a spinner that never ends.
     if (!loadFile) {
@@ -745,12 +759,12 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         answer = null;
       }
       if (cancelled) return;
-      await recordRead(path, answer, reason, 1);
+      await recordRead(path, answer, reason, 1, () => !cancelled && fresh());
     })();
     return () => {
       cancelled = true;
     };
-  }, [activeFile, loadFile, recordRead, originOf, keyOf]);
+  }, [activeFile, loadFile, recordRead, originOf, keyOf, guardRead]);
 
   /** How many lines one path's buffer holds — the span a page covers. */
   const linesIn = useCallback(
@@ -804,20 +818,24 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
    * cannot have, because there is nothing else to move.
    */
   const save = useCallback(
-    async (path: string): Promise<boolean> => {
-      const text = buffersRef.current[keyOf(path)] ?? docsRef.current[keyOf(path)]?.content?.content ?? "";
+    async (id: string): Promise<boolean> => {
+      const tab = state.tabs.find((item) => item.id === id);
+      if (!tab) return false;
+      const {path, origin} = tab;
+      const text = buffersRef.current[id] ?? docsRef.current[id]?.content?.content ?? "";
       if (!saveFile || !sid) {
         setSaveFailed({ path, message: t("editor.saveUnavailable") });
         return false;
       }
       try {
-        const written = await saveFile(path, text, sid, originOf(path));
+        const written = await saveFile(path, text, sid, origin);
+        invalidateReads(id);
         setDocs((prev) => {
-          const current = prev[keyOf(path)];
+          const current = prev[id];
           if (!current?.content) return prev;
           return {
             ...prev,
-            [keyOf(path)]: {
+            [id]: {
               // A whole-file save makes the snapshot exactly the buffer, and a buffer that
               // now holds the whole file is no longer truncated.
               content: { ...current.content, content: text, truncated: false },
@@ -832,7 +850,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
           };
         });
         setSaveFailed((prev) => (prev?.path === path ? null : prev));
-        return true;
+        return buffersRef.current[id] === text;
       } catch (error) {
         const reason = messageOf(error);
         setSaveFailed({
@@ -842,7 +860,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         return false;
       }
     },
-    [saveFile, sid, t, originOf, keyOf],
+    [saveFile, sid, t, state.tabs, invalidateReads],
   );
 
   /**
@@ -873,6 +891,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         setConflict({ path, kind: change, probed });
         return;
       }
+      const fresh = guardRead(keyOf(path));
       const top = editorApi.current?.scrollTop() ?? 0;
       let reread: FileContent | null = null;
       const from = docsRef.current[keyOf(path)]?.startLine ?? 1;
@@ -881,13 +900,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       } catch {
         reread = null;
       }
-      await recordRead(path, reread, null, from);
+      await recordRead(path, reread, null, from, fresh);
       // A reload replaces the document in place, and this puts the reader back where they
       // were: "未动过则静默重载并保持滚动位置" is the acceptance's own wording.
       scrollByTab.current.set(keyOf(path), top);
       editorApi.current?.setScrollTop(top);
     },
-    [statFile, loadFile, recordRead, originOf, keyOf],
+    [statFile, loadFile, recordRead, originOf, keyOf, guardRead],
   );
 
   // Probe when a tab becomes active, and when the window regains focus — the two moments a
@@ -901,11 +920,11 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   useEffect(() => {
     const onFocus = (): void => {
       const path = state.active === NO_FILE_OPEN ? null : state.active;
-      if (path) void probe(path);
+      if (path) void probe(pathOf(path));
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [state.active, probe]);
+  }, [state.active, probe, pathOf]);
 
   // Restore the tab's own scroll position when it becomes active again. Written in a
   // layout effect so the position is in place before the frame is painted: a restore in a
@@ -952,13 +971,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
 
   const requestClose = useCallback(
     (tabId: string): void => {
-      if (isDirty(pathOf(tabId))) {
+      if (isDirty(tabId)) {
         setCloseAsk(tabId);
         return;
       }
       setState((prev) => closeTab(prev, tabId));
     },
-    [isDirty, pathOf],
+    [isDirty],
   );
 
   const answerClose = useCallback(
@@ -967,13 +986,20 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       setCloseAsk(null);
       if (!id || answer === "cancel") return;
       if (answer === "save") {
-        const saved = await save(pathOf(id));
+        const saved = await save(id);
         // A save that failed keeps the tab: closing it would throw the only copy away.
         if (!saved) return;
+      } else {
+        invalidateReads(id);
+        setBuffers((prev) => {
+          const next = {...prev};
+          delete next[id];
+          return next;
+        });
       }
       setState((prev) => closeTab(prev, id));
     },
-    [closeAsk, save, pathOf],
+    [closeAsk, save, invalidateReads],
   );
 
   /**
@@ -990,13 +1016,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
    */
   const requestReload = useCallback(
     (path: string): void => {
-      if (isDirty(path)) {
+      if (isDirty(keyOf(path))) {
         setReloadAsk(path);
         return;
       }
       void reloadFromDisk(path);
     },
-    [isDirty, reloadFromDisk],
+    [isDirty, reloadFromDisk, keyOf],
   );
 
   const zoom = useCallback(
@@ -1013,9 +1039,14 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   );
 
   const closeMany = useCallback((id: string, how: "others" | "right"): void => {
-    setState((prev) => (how === "others" ? closeOthers(prev, id) : closeToTheRight(prev, id)));
+    setState((prev) => {
+      const kept = how === "others" ? closeOthers(prev, id) : closeToTheRight(prev, id);
+      const ids = new Set(kept.tabs.map(tab => tab.id));
+      const tabs = prev.tabs.filter(tab => ids.has(tab.id) || isDirty(tab.id));
+      return {...kept, tabs};
+    });
     setTabMenu(null);
-  }, []);
+  }, [isDirty]);
 
   /**
    * Copy a tab's path.
@@ -1302,7 +1333,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
         >
           {state.tabs.map((tab) => {
             const selected = tab.id === state.active;
-            const dirty = isDirty(tab.path);
+            const dirty = isDirty(tab.id);
             return (
               <div
                 key={tab.id}
@@ -1440,9 +1471,9 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             const path = tabMenu.path;
             if (id === "close") {
               setTabMenu(null);
-              requestClose(path);
-            } else if (id === "closeOthers") closeMany(path, "others");
-            else if (id === "closeRight") closeMany(path, "right");
+              requestClose(tabMenu.id);
+            } else if (id === "closeOthers") closeMany(tabMenu.id, "others");
+            else if (id === "closeRight") closeMany(tabMenu.id, "right");
             else copyTabPath(path);
           }}
         />
@@ -1474,7 +1505,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
               aria-label={t("editor.save")}
               title={t("editor.save")}
               disabled={!activeDirty}
-              onClick={() => void save(activeFile.path)}
+              onClick={() => void save(activeFile.id)}
             >
               {toolIcon(TOOL_PATHS.save)}
             </button>
@@ -1801,7 +1832,8 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             // be a second place the rule could differ.
             onSelect={onEditorSelect}
             marks={annoMarks}
-            onChange={(next) =>
+            onChange={(next) => {
+              invalidateReads(activeFile.id);
               setBuffers((prev) => ({
                 ...prev,
                 // The buffer keeps the ending its file has. The editor works in `\n`
@@ -1812,9 +1844,9 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
                   next,
                   lineEndingFor(docs[activeFile.id]?.content?.content ?? next),
                 ),
-              }))
-            }
-            onSave={() => void save(activeFile.path)}
+              }));
+            }}
+            onSave={() => void save(activeFile.id)}
             // Written through on every scroll, so a silent reload can put the reader back.
             onScrollTop={(top) => scrollByTab.current.set(activeFile.id, top)}
             // A tab whose file was not read yet has no editor for one render, so switching

@@ -7,6 +7,11 @@ import {forkRequest,type Data,type Snapshot} from '../lib/forkProtocol'
 
 const tabs = ['Изменения','Провайдеры','Модули']
 
+const upstreamStatus:Record<string,string>={
+  checking:'Сравниваем версии…',new:'Сравнение готово',unchanged:'Новых предложений нет',
+  failed:'Проверка не удалась. Повторите вручную.',stale:'База изменилась. Проверьте заново.'
+}
+
 export function ForkPanel({sid}:{sid:string|null}){
   const dialog=useRef<HTMLDialogElement>(null)
   const [data,set]=useState<Snapshot>()
@@ -93,10 +98,14 @@ export function ForkPanel({sid}:{sid:string|null}){
         <div hidden={tab!==0}>
           <div className="line">
             <button disabled={data.draining||data.jobs.includes('upstream')} onClick={()=>call('upstream')}>Проверить оригинал</button>
+            <label title="При включении и затем раз в сутки, пока EMRG работает. Только чтение github.com/argszero/emrg.">
+              <input type="checkbox" checked={!!data.upstream_daily} disabled={data.draining}
+                onChange={e=>call('upstream_daily',{enabled:e.target.checked})}/> Проверять ежедневно
+            </label>
             <button disabled={data.draining} onClick={()=>call('reload_source',{generation:active.generation})}>Перечитать исходники</button>
             {active.previous&&<button disabled={data.draining||offline} onClick={()=>back?void call('rollback',back).then(()=>rollback(undefined)):rollback(active)}>
               {back?'Подтвердить откат на '+back.previous?.slice(0,9):'Откатить версию'}</button>}
-            <small>{data.jobs.join(' · ')}</small>
+            <small role="status">{upstreamStatus[data.upstream_status??'']} {data.jobs.filter(job=>job!=='upstream').join(' · ')}</small>
           </div>
           {data.schedule&&<p>Ежедневно · {data.schedule.paths.join(', ')} <button onClick={()=>call('unschedule')}>Выключить расписание</button></p>}
           {data.errors.length>0&&<p className="fail">{data.errors.at(-1)}</p>}

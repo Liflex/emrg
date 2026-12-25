@@ -5,6 +5,7 @@ import subprocess
 from .cards import Cards, RESOLVED, decision_history
 from .evolution import inspect_change
 from .journal import write
+from .upstream_review import assess, conflict_hunks
 from .trees import Trees, git, commit_id
 
 
@@ -35,6 +36,20 @@ def common_base(repo, first, second):
 
 
 def build_preview(previous, tip, *, repo, root, active, modules):
+    result = _compare(previous,tip,repo=repo,root=root,active=active,modules=modules)
+    if result:
+        exclusions = {c["id"]:set(c.get("excluded",[])) |
+                      (set() if c["state"]=="applied" else set(c["paths"]))
+                      for c in previous if c["state"] in RESOLVED}
+        result.update(assess(repo,result["start"],tip,exclusions))
+        for cid in result["dependencies"]:
+            if cid not in result["blocked_by"]:
+                result["blocked_by"].append(cid)
+            result["inspected"]["checks"]["ok"] = False
+    return result
+
+
+def _compare(previous, tip, *, repo, root, active, modules):
     """Detached Git work and startup probes. No access to the controller database."""
     commit_id(tip)
     if any(c["tip"] == tip and c["state"] != "outdated" and
@@ -94,6 +109,7 @@ def build_preview(previous, tip, *, repo, root, active, modules):
         conflicts = [p for p in inspected["paths"] if p.startswith("modules/")]
     except (subprocess.SubprocessError,ValueError,UnicodeError):
         conflicts = git(work,"diff","--name-only","--diff-filter=U").splitlines() or ["manual"]
+        inspected["hunks"] = conflict_hunks(work,conflicts)
         inspected.update(diff=git(repo,"diff","--stat",start,tip)[:20000], checks={"ok":False},
                          paths=git(repo,"diff","--name-only",start,tip).splitlines())
     if conflicts or blocked:
@@ -108,12 +124,17 @@ def record_preview(cards, preview, previous, *, stale=False):
     start, tip = preview["start"], preview["tip"]
     blockers = preview["conflicts"] + preview["blocked_by"]
     inspected = preview["inspected"]
+    if preview.get("attention") and inspected["checks"].get("ok"):
+        inspected["checks"]["ok"] = False
+        blockers.append("integration_review")
     with write(cards.db):
         if stale or upstream_cards(cards) != previous:
             blockers.append("base_changed")
             inspected["checks"] = {"ok": False}
         cid = cards.create("upstream", preview["base"], f"Upstream {start[:8]} → {tip[:8]}",
                            tip=tip, start=start, blocked_by=preview["blocked_by"],
+                           commits=preview.get("commits",[]),commit_count=preview.get("commit_count",0),
+                           attention=preview.get("attention",[]),dependencies=preview.get("dependencies",{}),
                            decision_history=decision_history(previous),
                            conflicts=preview["conflicts"], work=preview["work"])
         cards.review(cid, 1, **inspected, blockers=blockers)

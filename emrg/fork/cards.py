@@ -107,6 +107,11 @@ class Cards:
                 result = "unchecked"
             elif "history_changed" in c.get("conflicts",[]) and action in ("revise","reject"):
                 result = "unchecked"
+            elif c["source"] == "upstream" and action == "revise" and (
+                    c.get("conflicts") or c.get("blocked_by") or c.get("attention")):
+                # A normal model rewrite starts from the active checkout and would
+                # lose the incoming side of the merge and its review constraints.
+                result = "unchecked"
             elif action == "recheck" and not can_recheck(c):
                 result = "unchecked"
             elif state in PENDING and not self.current_import(c):
