@@ -1,5 +1,6 @@
 """One immutable model binding per turn, including auxiliary calls."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+import json
 
 import httpx
 
@@ -40,3 +41,19 @@ def resolve(profiles: Profiles, scope: str, parent: Route | None = None) -> Rout
     row = profiles.choice(scope)
     return Route(row["id"], row["model"], row["url"], row["key_ref"],
                  row["context_window"], row["vision"], tuple(row["models"]))
+
+
+def delegation_pool(profiles: Profiles, parent: Route) -> dict[str, Route]:
+    """Freeze allowed endpoints for this turn. Never export keys or addresses."""
+    pool = {f"{parent.provider} / {model}": replace(parent, model=model) for model in parent.models}
+    for row in profiles.db.execute("SELECT id,body,key_ref FROM providers"):
+        if row["id"] == parent.provider:
+            continue
+        config = json.loads(row["body"])
+        if not config.get("delegation"):
+            continue
+        for model in config["models"]:
+            pool[f"{row['id']} / {model}"] = Route(
+                row["id"], model, config["url"], row["key_ref"], config["context_window"],
+                config["vision"], tuple(config["models"]))
+    return pool

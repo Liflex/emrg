@@ -16,6 +16,7 @@ export function ForkPanel({sid}:{sid:string|null}){
   const [confirm,rollback]=useState<Snapshot['active']>()
   const [busy,wait]=useState(false)
 
+  const [changed,setChanged]=useState(false)
   const [count,setCount]=useState(0)
   const request=useRef(0)
   const pending=useRef(false)
@@ -29,6 +30,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       if(seq!==request.current)return
       disconnect(reply.status!=='ok')
       if(reply.status!=='ok')return
+      setChanged(!!reply.sourceChanged)
       if(open){
         set(reply)
         setCount(reply.cards.filter(c=>['review','waiting','checking','editing'].includes(c.state)).length)
@@ -71,7 +73,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
         <path d="M4 7h15m-4-4 4 4-4 4M20 17H5m4-4-4 4 4 4"/>
       </svg>
-      {!!count&&<sup>{count}</sup>}<span className="rail-tip" role="tooltip">Изменения</span>
+      {(changed||!!count)&&<sup>{changed?'!':count}</sup>}<span className="rail-tip" role="tooltip">Изменения</span>
     </button>
     <dialog className="liflex-panel" ref={dialog} onClose={()=>rollback(undefined)} aria-label="EMRG Liflex">
       <div className="line">
@@ -81,7 +83,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       </div>
       {!data&&!offline&&<p role="status">Загружаем очередь…</p>}
       {offline&&<p role="status">Восстанавливаем соединение…</p>}
-      {data?.sourceChanged&&<p className="fail" role="alert">Изменился код интерфейса. Сохраните черновики, закройте окно и снова запустите EMRG с ярлыка. До этого решения приостановлены.</p>}
+      {changed&&<p className="fail" role="alert">Изменился код интерфейса. Сохраните черновики, закройте окно и снова запустите EMRG с ярлыка. До этого решения приостановлены.</p>}
       {notice&&<p className="fail" role="alert">{notice}</p>}
       {data&&active&&<ForkContext.Provider value={{data,call}}>
         {data.draining&&<p role="status">{data.jobs.includes('terminal')

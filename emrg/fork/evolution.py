@@ -57,6 +57,21 @@ def inspect_change(work, base, modules, authorized=()):
                 risks=["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."])
 
 
+def apply_edits(before, edits):
+    files = dict(before)
+    for edit in edits:
+        name, old, new = edit["path"], edit["old"], edit["new"]
+        if not isinstance(old,str) or not isinstance(new,str):
+            raise ValueError("Expected text")
+        if files[name] is None and old == "":
+            files[name] = new
+        elif old and files[name] is not None and files[name].count(old) == 1:
+            files[name] = files[name].replace(old,new,1)
+        else:
+            raise ValueError("Expected one exact match, or a new file")
+    return files
+
+
 async def cycle(db,task):
     cards = Cards(db)
     kind,base = task["kind"],task["base"]
@@ -74,7 +89,10 @@ async def cycle(db,task):
                             last_proposal=prior[0]["summary"])
         original["last_decision"] = prior[0]["state"] if prior else None
         scope = (current or {}).get("scope") or {}
-        if kind == "condition" and scope.get("omit"):
+        if kind == "order" and "edits" in task:
+            files = apply_edits(before, task["edits"])
+            summary = original["feedback"]
+        elif kind == "condition" and scope.get("omit"):
             old = Path(current["bundle"]["root"])
             files = {path:read(file_at(old,path)) for path in current["paths"]
                      if path not in scope["omit"]}

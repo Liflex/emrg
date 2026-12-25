@@ -37,3 +37,13 @@ node --test emrg/gui/test/fork-client.test.js emrg/gui/test/fork-start.test.js
 Результаты для имитатора не подтверждают работу с реальным провайдером.
 Проверяйте отдельно восстановление после аварии, принятие условия, конфликт обновлений
 и отсутствие внешней передачи. Не сохраняйте в Git журналы, ключи и историю чатов.
+
+## Conversation checks
+
+Use a synthetic tool-capable provider. Ask for a scoped delegation preference and a
+source proposal in chat. Check the rule in Providers, a cross-provider call only to
+an enabled recipient, and a pending diff in Changes while the working copy stays
+clean. Disable the recipient and confirm a later turn cannot select it. Verify a
+scheduled run receives neither the rule nor the project chat memory. Interrupt the
+test bridge and verify the next call reconnects without replaying decisions. Test
+a generation change with the panel closed and check that outdated writes fail.

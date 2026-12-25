@@ -1,0 +1,98 @@
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from emrg.fork.owner import Chat, OwnerTool, instructions, turn
+from emrg.fork.routes import delegation_pool, resolve
+from emrg.fork.trees import git
+from tests.test_fork_native import desktop, models
+from tests.test_fork_source import controller
+
+
+def test_owner_can_propose_from_chat_without_a_background_model(tmp_path):
+    async def exercise():
+        runtime = controller(tmp_path)
+        tool = OwnerTool(runtime, runtime.rules)
+        chat = Chat("one", runtime.repo, "rewrite the core", {})
+        args = dict(action="propose", quote="rewrite", summary="Owner change",
+                    edits=[dict(path="owned.py", old="original", new="value = 1"),
+                           dict(path="docs/example.md", old="", new="# Docs")])
+        assert (await tool.execute(args)).error
+        token = turn.set(chat)
+        try:
+            assert (await tool.execute(dict(args, quote="not requested"))).error
+            assert (await tool.execute(dict(action="read", path="../private"))).error
+            assert (await tool.execute(dict(action="read", path=".env"))).error
+            assert "owned.py" in (await tool.execute(dict(action="list", path="owned"))).content
+            assert "original" in (await tool.execute(dict(action="read", path="owned.py"))).content
+            assert (await tool.execute(dict(args, edits=[dict(args["edits"][0],old="stale")]))).error
+            assert not runtime.cards.all()
+            result = await tool.execute(args)
+            assert not result.error, result.content
+            card, = runtime.cards.all()
+            assert card["dialog"] == "one" and card["state"] == "review"
+            assert card["checks"]["ok"] and "+value = 1" in card["diff"]
+            assert not git(runtime.repo,"status","--porcelain")
+            assert (runtime.repo / "owned.py").read_text() == "original"
+            assert (await tool.execute(dict(action="accept",id=card["id"]))).error
+        finally:
+            turn.reset(token)
+            runtime.db.close()
+    asyncio.run(exercise())
+
+
+def test_rule_scope_edit_and_removal(tmp_path):
+    runtime = controller(tmp_path)
+    chat = Chat("one",runtime.repo,"remember for reviews",{})
+    other = Chat("two",runtime.repo,"",{})
+    remote = Chat("three",tmp_path,"",{})
+    rules = runtime.rules
+    for scope in ("chat","project","global"):
+        rules.change(chat,scope,"rule "+scope)
+    assert len(rules.list(chat)) == 3 and len(rules.list(other)) == 2
+    assert [r["scope"] for r in rules.list(remote)] == ["global"]
+    rid = rules.list(chat)[0]["id"]
+    with pytest.raises(ValueError):
+        rules.change(other,"chat","removed",rid)
+    rid = rules.change(chat,"chat","revised",rid)
+    assert "revised" in instructions(rules,chat) and "revised" not in instructions(rules,other)
+    assert str(runtime.repo) not in instructions(rules,chat)
+    rules.change(chat,"chat","",rid)
+    assert "revised" not in instructions(rules,chat)
+    runtime.db.close()
+
+
+def test_cross_provider_opt_in_and_revocation(desktop, monkeypatch):
+    from emrg.server.daemon import EmrgServer
+
+    async def exercise():
+        profiles = desktop.runtime.profiles
+        models(profiles)
+        route = resolve(profiles, "default")
+        assert "beta / same" not in delegation_pool(profiles,route)
+        row = dict(id="beta",url="https://beta.invalid/v1",models=["same"],delegation=True)
+        profiles.save(row,"")
+        chat = Chat("one", Path(desktop.runtime.repo), "review", delegation_pool(profiles,route))
+        assert "beta / same" in instructions(desktop.rules,chat)
+        assert "https://" not in instructions(desktop.rules,chat)
+
+        async def capture(server, **kwargs):
+            assert not turn.get() and not kwargs["parent_tools"]
+            return dict(text=server.llm.config.base_url)
+
+        monkeypatch.setattr(EmrgServer, "_run_subagent_tool", capture)
+        session = desktop._get_or_create_session("one",chat.cwd)
+        token = turn.set(chat)
+        try:
+            async with desktop._bind(session):
+                result = await desktop._run_subagent_tool(model="beta / same",parent_tools=["emrg_local"])
+                assert result["text"] == "beta / same\nhttps://beta.invalid/v1"
+                assert desktop.llm.config.base_url == "https://alpha.invalid/v1"
+                profiles.save(dict(row,delegation=False),"")
+                assert "error" in await desktop._run_subagent_tool(model="beta / same")
+                assert "error" in await desktop._run_subagent_tool(model="gamma / same")
+        finally:
+            turn.reset(token)
+            await desktop.llm.close()
+    asyncio.run(exercise())

@@ -56,3 +56,25 @@ test('window revision tracks TSX and Electron code, ignoring renderer output',as
   fs.writeFileSync(path.join(dir,'main.js'),'changed')
   assert.notEqual(changed,await windowRevision(dir))
 })
+
+test('closed panel badge gates writes through delayed verification and pins generations',async ()=>{
+  let generation=1, release
+  const calls=[]
+  const request=async (op,payload)=>{
+    calls.push([op,payload.window_generation])
+    return {status:'ok',generation}
+  }
+  const panel=require('../fork-client').guardWindow(request,'same',async ()=>
+    generation===1?'same':new Promise(resolve=>{release=resolve}))
+  await panel('badge')
+  await panel('select')
+  assert.deepEqual(calls.at(-1),['select',1])
+  generation++
+  const pending=panel('badge')
+  await Promise.resolve()
+  assert.notEqual((await panel('decide')).status,'ok')
+  release('changed')
+  assert.equal((await pending).sourceChanged,true)
+  assert.equal((await panel('decide')).status,'reopen')
+  assert.equal(calls.filter(([op])=>op==='decide').length,0)
+})

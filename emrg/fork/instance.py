@@ -15,6 +15,7 @@ from .delivery import Delivery
 from .evolution import cycle
 from .imports import build_preview, record_preview, refresh, upstream_cards
 from .modules import Modules
+from .owner import Rules
 from .profiles import Profiles
 from .routes import resolve
 from .secrets import Vault
@@ -29,6 +30,7 @@ class Runtime:
         self.control = Control(self.db)
         self.cards = self.control.cards
         self.profiles = Profiles(self.db,Vault(root/"keys"))
+        self.rules = Rules(self.db)
         self.activity = Activity()
         self.schedule = Schedule(self.db)
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules")
@@ -66,7 +68,7 @@ class Runtime:
         cards = [{k:v for k,v in c.items() if k not in ("bundle","work","changes")}
                  for c in self.cards.all()]
         active = self.modules.active()
-        return dict(status="ok",schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
+        return dict(status="ok",rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
                     messages=[] if desktop else self.history(),
                     providers=self.profiles.list_public(),choices=[dict(r) for r in
                         self.db.execute("SELECT * FROM choices")],
@@ -176,9 +178,11 @@ class Runtime:
                 "SELECT COUNT(*) FROM cards WHERE json_extract(body, '$.state') "
                 "IN ('review','waiting','checking','editing')"
             ).fetchone()[0]
-            return dict(status="ok", count=count)
+            return dict(status="ok", count=count, generation=self.generation)
         if op == "snapshot":
             return self.snapshot(desktop=r.get("desktop") is True)
+        if r.get("desktop") and r.get("window_generation") != self.generation:
+            return dict(status="stale")
         if op == "send":
             if not r["body"].strip():
                 raise ValueError("Empty")
@@ -190,6 +194,9 @@ class Runtime:
                 self.profiles.clear(r["scope"])
             else:
                 self.profiles.select(r["scope"],r["provider"],r["model"])
+        elif op == "remove_rule":
+            with self.db:
+                self.rules.remove(r["id"], r["scope"], r["target"])
         elif op == "module":
             return dict(status=self.modules.set_enabled(r["id"],r["enabled"],r["grants"]))
         elif op == "upstream":
@@ -254,7 +261,8 @@ class Runtime:
         if waiting:
             return await self.delivery.transition(waiting["id"],self.generation)
         self.activity.resume()
-        if not self.activity.live:
+        if not self.activity.live and self.db.execute(
+                "SELECT 1 FROM choices WHERE scope='background'").fetchone():
             scheduled = self.schedule.due(time.time())
             if scheduled and not any(
                 c.get("topic")==scheduled["feedback"] and c["state"] in

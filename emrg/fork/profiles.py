@@ -33,6 +33,7 @@ class Profiles:
             raise ValueError("Missing models")
         body = dict(id=pid, url=url, models=models,
                     context_window=int(provider.get("context_window", 131072)),
+                    delegation=provider.get("delegation") is True,
                     vision=bool(provider.get("vision", False)))
         if body["context_window"] <= 0:
             raise ValueError("Invalid context limit")

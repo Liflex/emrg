@@ -5,11 +5,12 @@ export type Card = {
   risks:string[]; permissions:string[]; modules:string[]; comments:string[]; dialog:string
   blockers:string[]; applications:number
 }
-export type Provider = {id:string; url:string; models:string[]; has_key:boolean; vision:boolean; context_window:number}
+export type Provider = {id:string; url:string; models:string[]; has_key:boolean; delegation?:boolean; vision:boolean; context_window:number}
 export type Choice = {scope:string; provider:string; model:string}
 export type Panel = {id:string; version:string; permissions:string[]; enabled:boolean; error:string; view?:{title:string; fields:string[]}}
 export type Reply = {status:string; error?:string; card?:Card}
 export type Snapshot = Reply & {
+  rules?:{id:string; scope:string; target:string; body:string}[]
   providers:Provider[]; choices:Choice[]; modules:Panel[]; cards:Card[]
   messages:{sid:string;rid:string;body:string;state:string;result:string;partial:string}[]
   active:{generation:number;bundle:string;previous:string|null}

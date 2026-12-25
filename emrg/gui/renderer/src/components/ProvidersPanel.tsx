@@ -31,6 +31,14 @@ export function ProvidersPanel(){
     <p>Провайдер получает запрос и контекст задачи. Смена модели действует со следующего хода.</p>
     <PickModel scope="default" label="Новые чаты"/>
     <PickModel scope="background" label="Самоулучшение"/>
+    <h2>Правила подзадач</h2>
+    <p>Опишите в чате, кому поручать работу. Например, «Для ревью в этом проекте выбирай вторую модель». Если срок действия непонятен, агент уточнит его.</p>
+    {!data.rules?.length&&<small>Сохранённых правил пока нет.</small>}
+    {data.rules?.map(rule=><blockquote key={rule.id}>
+      <small>{rule.scope==='global'?'Все проекты':(rule.scope==='chat'?'Чат · ':'Проект · ')+rule.target}</small>
+      <p>{rule.body}</p>
+      <button onClick={()=>call('remove_rule',{id:rule.id,scope:rule.scope,target:rule.target})}>Удалить правило</button>
+    </blockquote>)}
     <p>Профили хранятся на этом компьютере. Ключи защищены учётной записью Windows.</p>
   </article><article>
     <h2>Провайдер</h2>
@@ -42,7 +50,7 @@ export function ProvidersPanel(){
       const f=new FormData(form)
       const secret=String(f.get('secret')||'')
       const provider={id:f.get('id'),url:f.get('url'),models:String(f.get('models')).split(',').map(s=>s.trim()),
-        context_window:Number(f.get('limit')),vision:f.has('vision')}
+        delegation:f.has('delegation'),context_window:Number(f.get('limit')),vision:f.has('vision')}
       const reply=await call('provider',{provider,secret:secret||(f.has('clear')?'':null)})
       if(reply.status==='ok'){
         form.reset()
@@ -57,6 +65,8 @@ export function ProvidersPanel(){
       {item?.has_key&&<label><input type="checkbox" name="clear"/>Удалить ключ</label>}
       <label>Контекст в токенах<input required type="number" min="1" name="limit" defaultValue={item?.context_window??131072}/></label>
       <label><input type="checkbox" name="vision" defaultChecked={item?.vision}/>Поддержка изображений</label>
+      <label><input type="checkbox" name="delegation" defaultChecked={item?.delegation}/>Разрешить подзадачи из других провайдеров</label>
+      <small>Основная модель увидит имена доступных моделей. Выбранный провайдер получит задание и контекст подзадачи.</small>
       <button className="primary">Сохранить</button> <output>{notice}</output>
     </form>
   </article></div>

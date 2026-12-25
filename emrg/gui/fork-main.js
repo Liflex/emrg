@@ -3,7 +3,7 @@ const path = require('node:path')
 const {pathToFileURL} = require('node:url')
 const fs = require('node:fs')
 const {spawn, fork} = require('node:child_process')
-const {connect, windowRevision} = require('./fork-client')
+const {connect, windowRevision, guardWindow} = require('./fork-client')
 
 const rootArg = process.argv.slice(1).find(p=>path.isAbsolute(p) && fs.existsSync(path.join(p,'install.json')))
 const root = path.resolve(rootArg || path.join(process.env.LOCALAPPDATA,'EMRG Liflex'))
@@ -73,10 +73,10 @@ if (!rootArg) {
       s.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},
         (_details,reply)=>reply({cancel:true}))
       const windowVersion = cfg.source ? await windowRevision(__dirname) : null
-      let generation, sourceChanged = false
       try { if(cfg.source) await sourceRenderer() }
       catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       const request=connect(root)
+      const panel=guardWindow(request,windowVersion,()=>windowRevision(__dirname))
       module.exports.canSend = async sid=>{
         const reply = await request('can_send',{sid})
         if(reply.status==='offline') throw new Error('Восстанавливаем связь с EMRG. Повторите отправку.')
@@ -88,22 +88,12 @@ if (!rootArg) {
         if(result.status!=='ok') throw new Error('Session storage temporarily unavailable')
         return result.path
       }
-      const allowed=new Set(['badge','snapshot','provider','select','module','improve','unschedule','upstream',
+      const allowed=new Set(['badge','snapshot','provider','select','remove_rule','module','improve','unschedule','upstream',
         'decide','comment','rollback','reload_source'])
       ipcMain.handle('liflex',(event,op,payload,rid)=>{
         if(event.senderFrame!==getWindow()?.webContents.mainFrame || event.senderFrame.url!==page ||
             !allowed.has(op)) return {status:'denied'}
-        if(sourceChanged && !['snapshot','badge'].includes(op)) return {status:'reopen'}
-        return request(op,{...payload,desktop:true},rid).then(async result=>{
-          if(cfg.source && op==='snapshot' && result.status==='ok'){
-            if(generation!==result.active.generation){
-              const current = await windowRevision(__dirname).catch(()=>null)
-              sourceChanged = current!==windowVersion
-              if(current) generation = result.active.generation
-            }
-            result.windowVersion = windowVersion.slice(0,9)
-            result.sourceChanged = sourceChanged
-          }
+        return panel(op,payload,rid).then(result=>{
           if(op==='select' && result.status==='ok'){
             if(payload.scope==='default') void refreshProfile()
             if(payload.scope.startsWith('chat/')){

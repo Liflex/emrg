@@ -67,4 +67,29 @@ function connect(root, spawnChild=spawn, now=Date.now) {
     })
   }
 }
-module.exports = {connect,envelope,windowRevision}
+// A window may outlive multiple controllers. Pin writes to the verified generation.
+function guardWindow(request, loaded, revision) {
+  let checked, matching = false
+  return async (op, payload, rid) => {
+    const read = op==='snapshot' || op==='badge'
+    if(!read && !matching) return {status:checked===undefined?'reconnecting':'reopen'}
+    const reply = await request(op,{...payload,desktop:true,window_generation:checked},rid)
+    if(read && reply.status==='ok'){
+      const generation = reply.active?.generation ?? reply.generation
+      if(!Number.isInteger(generation)) return {status:'reconnecting'}
+      if(generation!==checked){
+        matching = false
+        const current = loaded ? await revision().catch(()=>null) : null
+        if(checked!==undefined && generation<checked) return {status:'stale'}
+        if(loaded && !current) return {status:'reconnecting'}
+        matching = current===loaded
+        checked = generation
+      }
+      reply.windowVersion = loaded?.slice(0,9)
+      reply.sourceChanged = !matching
+    }
+    return reply
+  }
+}
+
+module.exports = {connect,envelope,windowRevision,guardWindow}

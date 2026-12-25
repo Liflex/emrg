@@ -85,6 +85,12 @@ def test_clear_background_does_not_fall_back_to_chat(tmp_path):
     assert reopened.profiles.choice("chat/two")["id"] == "alpha"
     reopened.journal.enqueue("test", "one", "private-cli")
     assert "private-cli" not in str(reopened.handle(dict(op="snapshot", desktop=True)))
-    assert reopened.handle(dict(op="badge")) == dict(status="ok", count=0)
+    assert reopened.handle(dict(op="badge")) == dict(status="ok", count=0, generation=1)
+    assert reopened.handle(dict(op="select", scope="chat/two", clear=True, desktop=True,
+                                window_generation=0))["status"] == "stale"
+    reopened.schedule.save(dict(kind="feedback", paths=["demo.py"], feedback="example", dialog="d"), 0)
+    import asyncio
+    asyncio.run(reopened.tick())
+    assert reopened.schedule.current()["due"] == 86400
     assert "private-cli" in str(reopened.handle(dict(op="snapshot")))
     reopened.db.close()

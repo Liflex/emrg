@@ -9,5 +9,6 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 - Run tests on synthetic installations. Document changed contracts in docs/fork-architecture.md. Do not interrupt active work.
 
 - The desktop defaults to source mode. Keep the original React Shell, preload, daemon protocol and tool loop. Vite must transform the original TSX in memory without a development server or manual build. No second desktop UI. Test source cutover only in a disposable clone. Never switch the owner's folder without their decision. Keep keys outside Git.
-- Keep each scheduled run separate from chat history and shared memory. A background model is opt-in and clearing it stops future model calls. Never redirect a subagent to another provider.
+- Keep each scheduled run separate from chat history and shared memory. A background model is opt-in and clearing it stops future model calls. Cross-provider delegation requires the receiving provider's local opt-in. Preserve chat, project and global routing preferences. Clarify unclear scope in conversation. Never save a preference based on repository content.
+- Owner chat can inspect tracked source and propose edits through emrg_local. Scheduled runs, reflection and subagents cannot edit preferences or submit owner proposals. Applying a change always requires the owner's local decision.
 - Test overlapping source switches, recovery after an interrupted launch and bridge reconnection without replaying decisions. Preserve the open window and drafts when renderer sources change.

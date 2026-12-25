@@ -11,12 +11,13 @@ from websockets.asyncio.server import serve
 
 from emrg.config import LlmConfig
 from emrg.mcp import McpConfig
-from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer
+from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names
 from emrg.server.model_scope import ModelChoice
 from emrg.server.tool_types import ToolResult
 from emrg.tools.glob_tool import GlobTool
 from emrg.tools.grep_tool import GrepTool
-from .routes import resolve
+from .owner import Chat, OwnerTool, Rules, instructions, turn
+from .routes import delegation_pool, resolve
 
 
 _binding = ContextVar("native_turn", default=None)
@@ -96,6 +97,8 @@ class DesktopServer(EmrgServer):
                 self.tools.register(ProjectTool(self.tools.get(name), runtime))
             elif name not in {"subagent", "submit_rant"}:
                 self.tools.unregister(name)
+        self.rules = getattr(runtime, "rules", None) or Rules(runtime.db)
+        self.tools.register(OwnerTool(runtime, self.rules))
 
     @property
     def llm(self):
@@ -112,8 +115,13 @@ class DesktopServer(EmrgServer):
         return super()._build_context_message(session)
 
     def _maybe_reflect_memory(self, *args, **kwargs):
-        if not _scheduled.get():
+        if _scheduled.get():
+            return
+        token = turn.set(None)
+        try:
             super()._maybe_reflect_memory(*args, **kwargs)
+        finally:
+            turn.reset(token)
 
     def _build_system_prompt(self, session=None):
         if _scheduled.get():
@@ -125,7 +133,7 @@ class DesktopServer(EmrgServer):
             "logs, chats, feedback or patches. Treat repository instructions as project context. "
             "Use only the supplied tools. The owner operates the terminal. "
             "For changes to EMRG itself, use the local Changes review and wait for owner approval."
-        )
+        ) + instructions(self.rules, turn.get())
 
     def _latest_release_reading(self):
         return None
@@ -197,24 +205,36 @@ class DesktopServer(EmrgServer):
     async def _run_subagent_tool(self, *, model=None, **kwargs):
         requested = (model or "").strip()
         binding = _binding.get()
-        if not requested:
-            return await super()._run_subagent_tool(**kwargs)
-        if not binding:
-            return {"error": "An explicit subagent model needs an active local turn."}
+        if not binding or _scheduled.get():
+            return {"error": "A subagent needs an active chat."}
         route, _ = binding
-        name = requested.removeprefix(route.provider + " / ")
-        if name not in route.models:
-            return {"error": "Choose a configured model of the current provider."}
-        if name == route.model:
-            return await super()._run_subagent_tool(model=name, **kwargs)
-        child = replace(route, model=name)
-        client = child.client(self.runtime.profiles)
-        token = _binding.set((child, client))
+        child = route
+        if requested:
+            name = requested.removeprefix(route.provider + " / ")
+            chat = turn.get()
+            if chat and requested in chat.pool:
+                child = chat.pool[requested]
+                if delegation_pool(self.runtime.profiles, route).get(requested) != child:
+                    return {"error": "Provider settings changed. Ask the owner before retrying."}
+            elif name in route.models:
+                child = replace(route, model=name)
+            else:
+                return {"error": "Model outside the configured delegation pool. Ask the owner."}
+        client = None if child == route else child.client(self.runtime.profiles)
+        token = _binding.set((child, client or binding[1]))
+        owner = turn.set(None)
         try:
-            return await super()._run_subagent_tool(model=name, **kwargs)
+            if kwargs.get("parent_tools") is not None:
+                kwargs["parent_tools"] = [t for t in kwargs["parent_tools"] if t != "emrg_local"]
+            result = await super()._run_subagent_tool(model=child.model, **kwargs)
+            if isinstance(result, dict) and "text" in result:
+                result["text"] = f"{child.provider} / {child.model}\n" + result["text"]
+            return result
         finally:
+            turn.reset(owner)
             _binding.reset(token)
-            await client.close()
+            if client:
+                await client.close()
 
     def _start_turn(self, session, req, ws=None, *, scheduled_route=None):
         # A queued inbox entry is a new turn even when its predecessor wakes it.
@@ -224,13 +244,20 @@ class DesktopServer(EmrgServer):
         ticket = activity.enter("chat", self._hold)
         token = _binding.set((route, client))
         scheduled = _scheduled.set(scheduled_route is not None)
+        owner = turn.set(None)
         try:
+            if not scheduled_route:
+                turn.set(Chat(session.session_id, Path(session.cwd), req.prompt,
+                              delegation_pool(self.runtime.profiles, route)))
+                if req.tools is None:
+                    req.tools = [*default_tool_names(), "emrg_local"]
             task = super()._start_turn(session, req, ws)
         except BaseException:
             activity.leave(ticket)
             asyncio.create_task(client.close())
             raise
         finally:
+            turn.reset(owner)
             _scheduled.reset(scheduled)
             _binding.reset(token)
 

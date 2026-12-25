@@ -59,8 +59,11 @@ the original Git worker stay off.
 The scheduler allocates a fresh native session per run. A task-local flag omits
 the chat system prefix, dynamic context, shared memory and reflection. The selected
 background model receives the template and any permitted project tool results.
-Clearing that choice does not redirect work to a chat provider. An explicit
-subagent model must belong to the parent turn's frozen provider and model list.
+Clearing that choice does not redirect work to a chat provider. The parent turn freezes its own models plus providers explicitly enabled for delegation.
+Recheck revocation before delegating. The chat model chooses a target by interpreting
+the user's request and active chat, project and global preferences. These are instructions,
+not access grants. Only model identifiers and relevant preferences enter this prompt.
+The pool uses configured APIs. No external Herdr process is launched.
 
 Only one source reload or rollback can wait at a time. Another request returns
 busy while switching or while an approved card waits. The supervisor records a
@@ -70,6 +73,23 @@ loop. The controller verifies the preview's inputs before recording the result.
 
 Electron polls a count while Changes is closed. Desktop snapshots exclude CLI
 transcripts. A broken bridge fails outstanding calls and reconnects on a later
-request without replaying them. After a generation change the next snapshot compares
+request without replaying them. After a generation change the next badge or snapshot compares
 the loaded window's source digest with the current sources. A mismatch pauses panel
 actions pending manual reopening. The open window retains unsaved drafts.
+
+## Chat-driven changes
+
+A normal desktop turn with the default tool set exposes emrg_local to the chat model.
+The desktop injects the current session, project and request. Background work, reflection
+and child runs have no owner chat binding. The tool can list and read tracked source at
+the active commit. For a proposal it takes exact replacements against that base and
+creates a local Git candidate through the same cycle as a manual order. The selected
+chat model sees requested source. No second provider receives the chat for this path.
+Only the owner interface can apply changes. Desktop mutations carry a verified window
+generation. A stale generation cannot authorize another switch or review action.
+
+The delegation_rules table stores scoped natural-language preferences. The model
+interprets intent, asks about uncertainty and can update a preference in conversation.
+An excerpt from the current request ties the tool call to the conversation. It cannot
+establish semantic consent. The settings panel lists rules and can delete them.
+A rule never changes the provider pool, keys, deployment status or tool permissions.

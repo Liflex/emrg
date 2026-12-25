@@ -18,6 +18,8 @@ endpoint receives the request and its context. Switching a chat model affects th
 ## Working with the fork
 
 - Use the original sessions, editor, attachments and interactive terminal. Find the model picker above the input.
+- Ask a tool-capable chat model to change EMRG. It can find tracked source, read it and submit edits to Changes for review without a separate background model.
+- Describe delegation preferences in chat. The agent should clarify an ambiguous scope. Inspect saved rules in **Провайдеры** and explicitly enable any additional providers that may receive delegated work.
 - Open **⇄ Изменения** to request a fork edit or start an improvement cycle. For edits, list
   the files the selected background provider may see. The running version stays separate.
 - Check upstream on demand. Conflicts and unsupported changes require manual review.
