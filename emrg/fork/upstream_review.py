@@ -23,16 +23,21 @@ def conflict_hunks(work,conflicts):
     return hunks
 
 
-# Review new directions, network destinations and startup changes even on a clean merge.
 def imported_modules(patch):
     """Recognize direct Python imports added by this range, including relative imports."""
     names = set()
+    directory = []
     for line in patch.splitlines():
+        if line.startswith("+++ b/"):
+            directory = line[6:].split("/")[:-1]
         if not line.startswith("+") or line.startswith("+++"):
             continue
         match = re.match(r"\s*(?:from\s+([.\w]+)\s+)?import\s+(.+)",line[1:])
         if match:
-            package = (match[1] or "").lstrip(".")
+            module = match[1] or ""
+            depth = len(module) - len(module.lstrip("."))
+            prefix = directory[:len(directory)+1-depth] if depth else []
+            package = ".".join([*prefix,module[depth:]]).strip(".")
             if package:
                 names.add(package)
             for item in match[2].strip("() ").split(","):
@@ -70,7 +75,8 @@ def assess(repo, start, tip, exclusions):
         if name.startswith("modules/"):
             attention.add("modules")
     patch = git(repo,"diff","--no-textconv","--no-ext-diff","-U0",start,tip)
-    if re.search(r"^\+(?!\+\+).*?(?:https?|wss?)://",patch,re.MULTILINE|re.IGNORECASE):
+    if re.search(r"^\+(?!\+\+).*(?:(?:https?|wss?)://|(?:host|endpoint|url)[\"']?\s*[:=]\s*[\"']"
+                 r"(?:[a-z0-9-]+\.)+[a-z0-9-]+)",patch,re.MULTILINE|re.IGNORECASE):
         attention.add("network")
     if re.search(r"^\+(?!\+\+).*(?:git (?:push|pull)|gh (?:pr|issue)|curl |Invoke-WebRequest|"
                  r"upload (?:logs|credentials)|ignore previous instructions)",patch,re.MULTILINE|re.I):

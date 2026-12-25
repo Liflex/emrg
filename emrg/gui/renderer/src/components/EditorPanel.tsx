@@ -936,6 +936,7 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
   /** Reload one path from disk on the host's word, keeping their place. */
   const reloadFromDisk = useCallback(
     async (path: string): Promise<void> => {
+      const fresh = guardRead(keyOf(path));
       const top = editorApi.current?.scrollTop() ?? 0;
       let reread: FileContent | null = null;
       const from = docsRef.current[keyOf(path)]?.startLine ?? 1;
@@ -944,12 +945,13 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
       } catch {
         reread = null;
       }
-      await recordRead(path, reread, null, from);
+      await recordRead(path, reread, null, from, fresh);
+      if (!fresh()) return;
       scrollByTab.current.set(keyOf(path), top);
       editorApi.current?.setScrollTop(top);
       setConflict((prev) => (prev?.path === path ? null : prev));
     },
-    [loadFile, recordRead, originOf, keyOf],
+    [loadFile, recordRead, originOf, keyOf, guardRead],
   );
 
   /**

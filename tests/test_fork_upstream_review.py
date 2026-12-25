@@ -2,6 +2,8 @@
 import asyncio
 import json
 
+import pytest
+
 from emrg.fork.owner import Chat, OwnerTool, turn
 from emrg.fork.trees import git, Trees
 from tests.test_fork_native import desktop
@@ -160,3 +162,25 @@ def test_failed_daily_check_does_not_retry_on_restart(tmp_path,monkeypatch):
         assert not restarted.cards.all()
         restarted.db.close()
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("filename,source,reason",[
+    ("pkg/use.py","from .extra import option","dependency"),
+    ("server.py","HOST='example.invalid'","network"),
+    ("example.py","return_url='https://example.invalid'","network"),
+])
+def test_review_signals_are_independent(tmp_path,filename,source,reason):
+    from emrg.fork.imports import preview_import
+    rt=controller(tmp_path)
+    tip=advance(rt,{"pkg/extra.py":"def option(): return 1",filename:source})
+    context=rt.context()
+    context["active"]=context.pop("base")
+    earlier=preview_import(rt.db,"upstream",git(rt.repo,"rev-parse",tip+"^"),**context)
+    rt.cards.decide(earlier,1,2,"reject","reject")
+    cid=preview_import(rt.db,"upstream",tip,**context)
+    card=rt.cards.get(cid)
+    if reason=="network":
+        assert "network" in card["attention"] and not card["blocked_by"]
+    else:
+        assert card["dependencies"]=={earlier:["pkg/extra.py"]}
+    assert not card["checks"]["ok"]

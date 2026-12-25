@@ -1549,6 +1549,20 @@ describe("EditorPanel reads the file again (host, 2026-12-25)", () => {
     expect(surface()).toHaveTextContent("alphaXYZ");
   });
 
+  it("protects new edits while a manual reload is in flight", async () => {
+    let finish!: (file: FileContent) => void;
+    const disk = {content:"alpha",binary:false,truncated:false,totalLines:null,size:null};
+    const loadFile = vi.fn(async (): Promise<FileContent> => disk);
+    const {open}=renderPanel({loadFile});
+    open("/p/emrg/a.txt","/p/emrg",false);
+    await waitFor(()=>expect(surface()).toHaveTextContent("alpha"));
+    loadFile.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+    fireEvent.click(screen.getByTestId("editor-action-reload"));
+    typeInto("XYZ");
+    await act(async()=>finish({...disk,content:"external"}));
+    expect(surface()).toHaveTextContent("alphaXYZ");
+  });
+
   it("切回一个标签就重新读盘：改过的文件显示的是新文本", async () => {
     let a = "alpha";
     const loadFile = vi.fn(async (p: string) => ({

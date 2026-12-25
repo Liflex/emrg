@@ -10,7 +10,9 @@ from .trees import Trees, git, commit_id
 
 
 def refresh(repo):
-    git(repo,"fetch","--no-tags","--no-recurse-submodules",
+    git(repo,"-c","credential.helper=","-c","credential.interactive=false",
+        "-c","http.lowSpeedLimit=1","-c","http.lowSpeedTime=15",
+        "fetch","--quiet","--no-auto-maintenance","--no-tags","--no-recurse-submodules",
         "https://github.com/argszero/emrg.git","master")
     return git(repo,"rev-parse","FETCH_HEAD")
 
