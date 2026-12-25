@@ -40,8 +40,9 @@ def main():
     root = default_root()
     if not (root/"install.json").is_file():
         raise SystemExit("Prepare the fork with scripts/Prepare-Fork.ps1 first.")
-    python = json.loads((root/"install.json").read_text(encoding="utf8"))["python"]
-    raise SystemExit(subprocess.call([python,"-I","-B",str(root/"launch.py"),"gui" if args.gui else "cli"]))
+    config = json.loads((root/"install.json").read_text(encoding="utf8"))
+    python = config["python"]
+    raise SystemExit(subprocess.call([python,"-I","-B",config.get("launcher",str(root/"launch.py")),"gui" if args.gui else "cli",str(root)]))
 
 
 def cli(send):

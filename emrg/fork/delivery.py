@@ -14,6 +14,8 @@ from .trees import git,commit_id
 class Delivery:
     def __init__(self,db,activity,repo,initial,modules):
         self.db,self.repo,self.activity,self.modules = db,repo,activity,modules
+        self.source = False
+        self.initial = initial
         self.journal,self.cards = Journal(db),Cards(db)
         with write(db):
             db.execute("CREATE TABLE IF NOT EXISTS versions(sha TEXT PRIMARY KEY, body TEXT)")
@@ -30,6 +32,8 @@ class Delivery:
             return False
         if "digest" in bundle:
             return verify_bundle(bundle)
+        if self.source and bundle["commit"]==self.initial:
+            return git(self.repo,"rev-parse","HEAD") in (self.initial,self.journal.current()["bundle"])
         return git(self.repo,"rev-parse","HEAD") == bundle["commit"] and not git(
             self.repo,"diff","--name-only","HEAD")
 
@@ -44,6 +48,13 @@ class Delivery:
         if self.activity.drain():
             return "draining"
         bundle = card["bundle"]
+        if self.source and (git(self.repo,"status","--porcelain") or
+                            git(self.repo,"rev-parse","HEAD")!=current["bundle"]):
+            with write(self.db):
+                card.update(state="deferred",blockers=["Сохраните изменения в папке исходников"])
+                self.cards.save(card,"dirty_source")
+            self.activity.resume()
+            return "blocked"
         valid = (card["base"] == current["bundle"] and card["checks"].get("ok") is True
                  and bundle and bundle["policy"]["base"] == current["bundle"]
                  and bundle["modules"] == self.modules() and self.valid(bundle)
@@ -71,6 +82,10 @@ class Delivery:
             return "stale"
         if self.activity.drain():
             return "draining"
+        if self.source and (git(self.repo,"status","--porcelain") or
+                            git(self.repo,"rev-parse","HEAD")!=current["bundle"]):
+            self.activity.resume()
+            return "blocked"
         version = self.version(target)
         if not self.valid(version) or not compatible(self.db,target) or (
                 (Path(version["root"])/"pyproject.toml").exists() and

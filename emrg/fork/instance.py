@@ -34,6 +34,7 @@ class Runtime:
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules")
         self.repo = Path(cfg["repo"])
         self.delivery = Delivery(self.db,self.activity,self.repo,cfg["initial"],self.modules.active)
+        self.delivery.source = bool(cfg.get("source"))
         self.generation = generation
         self.journal = self.delivery.journal
         self.running = set()
@@ -198,6 +199,8 @@ class Runtime:
         waiting = next((c for c in self.cards.all() if c["state"]=="waiting"),None)
         if self.rollback:
             result = await self.delivery.rollback(self.rollback,self.generation)
+            if result == "blocked":
+                self.errors.append("Откат остановлен. Проверьте исходники и совместимость.")
             if result != "draining":
                 self.rollback = None
             return result

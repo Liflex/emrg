@@ -8,8 +8,8 @@ function envelope(op, payload, rid) {
 }
 
 function connect(root) {
-  const {python} = JSON.parse(fs.readFileSync(path.join(root, 'install.json'), 'utf8'))
-  const child = spawn(python, ['-I', '-B', path.join(root,'launch.py'), 'bridge'],
+  const {python,launcher} = JSON.parse(fs.readFileSync(path.join(root, 'install.json'), 'utf8'))
+  const child = spawn(python, ['-I', '-B', launcher||path.join(root,'launch.py'), 'bridge', root],
     {cwd: root, windowsHide:true, stdio:['pipe','pipe','ignore']})
   const pending = []
   readline.createInterface({input:child.stdout}).on('line', line => {

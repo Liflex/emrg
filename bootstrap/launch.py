@@ -74,6 +74,10 @@ def seal(root,cfg):
 
 
 def verify_installation(root,cfg):
+    if cfg.get("source"):
+        if Path(cfg["repo"]).resolve()!=Path(__file__).resolve().parents[1]:
+            raise ValueError("Unexpected source checkout")
+        return
     if cfg.get("seal") != seal(root,cfg):
         raise ValueError("Prepared installation changed. Restore the approved build.")
 
@@ -119,6 +123,39 @@ def restore(root):
         return bool(changed.rowcount)
 
 
+def source_checkout(repo, previous, target, generation):
+    """Only switch the explicit source folder, after an owner decision and drain."""
+    def git(*args):
+        try:
+            return subprocess.check_output(
+                ["git","-c","core.hooksPath=NUL",*args],cwd=repo,stderr=subprocess.PIPE,
+                timeout=60,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0)
+            ).decode("utf8").strip()
+        except subprocess.SubprocessError as e:
+            raise ValueError("Source checkout unavailable") from e
+    current = git("rev-parse","HEAD")
+    if current == target:
+        return
+    if current != previous or git("status","--porcelain"):
+        raise ValueError("Source folder has changed. Preserve local edits.")
+    branch = f"liflex/run-{generation}-{target[:8]}-{uuid4().hex[:6]}"
+    git("switch","--no-overwrite-ignore","-c",branch,target)
+    if git("rev-parse","HEAD") != target:
+        raise ValueError("Source switch failed")
+
+
+def select_source(root,cfg,generation):
+    repo = Path(cfg["repo"])
+    dbfile = root/"local"/"control.sqlite3"
+    if dbfile.exists():
+        with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='active'").fetchone():
+                row = db.execute("SELECT phase,previous,bundle FROM active").fetchone()
+                if row and row[0]=="restoring":
+                    source_checkout(repo,row[1],row[2],generation)
+    return str(repo)
+
+
 def supervise(root,cfg):
     try:
         with exclusive(root):
@@ -127,6 +164,8 @@ def supervise(root,cfg):
                 verify_installation(root,cfg)
                 try:
                     repo,gen = selected(root,cfg)
+                    if cfg.get('source'):
+                        repo = select_source(root,cfg,gen)
                 except (ValueError,OSError):
                     if restore(root):
                         continue
@@ -155,7 +194,8 @@ def ensure(root,cfg):
     try:
         return request(root,{"op":"ping"})
     except (OSError, EOFError):
-        subprocess.Popen([cfg["python"],"-I","-B",str(root/"launch.py"),"serve"],
+        launcher = cfg.get("launcher",str(root/"launch.py"))
+        subprocess.Popen([cfg["python"],"-I","-B",launcher,"serve",str(root)],
                          cwd=root,creationflags=subprocess.CREATE_NO_WINDOW,
                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     for _ in range(400):
@@ -206,4 +246,12 @@ def launch(root,client):
 
 
 if __name__ == "__main__":
-    sys.exit(launch(Path(__file__).resolve().parent,sys.argv[1] if len(sys.argv)>1 else "gui"))
+    root = Path(sys.argv[2]).resolve() if len(sys.argv)>2 else Path(__file__).resolve().parent
+    mode = sys.argv[1] if len(sys.argv)>1 else "gui"
+    try:
+        sys.exit(launch(root,mode))
+    except Exception as error:
+        if mode=="gui" and os.name=="nt":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,str(error),"EMRG Liflex",16)
+        raise
