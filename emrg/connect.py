@@ -46,7 +46,8 @@ CONNECT_ID = "emrgd"
 # instance admission — no PID file to forge/delete, no race window. The
 # token file only carries the auth token; the port itself is a constant.
 # Keep in sync with emrg._stop_all._EMRGD_PORT (that module is pure stdlib).
-EMRGD_PORT = 56031
+import os
+EMRGD_PORT = int(os.environ.get("EMRG_FORK_PORT", "56131")) if os.environ.get("EMRG_FORK_HOME") else 56031
 
 
 class AuthError(Exception):

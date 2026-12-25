@@ -234,7 +234,8 @@ def main() -> None:
     _harden_redirected_output()
     parser = _build_parser()
     parsed = parser.parse_args()
-    _migrate_home_root(parsed.command)
+    if not os.environ.get("EMRG_FORK_HOME"):
+        _migrate_home_root(parsed.command)
 
     init_auto_evolve = getattr(parsed, "init_auto_evolve", False)
 

@@ -146,6 +146,8 @@ def moved_path_mapper(done: list[tuple[Path, Path]]):
 
 def home_root() -> Path:
     """The home-level ``.emrg`` directory — ``global/`` plus an agent's own state."""
+    if location := os.environ.get("EMRG_FORK_HOME"):
+        return Path(location)
     return Path.home() / ".emrg"
 
 

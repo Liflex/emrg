@@ -46,12 +46,20 @@ class Agent:
     @property
     def emrg_dir(self) -> Path:
         """``<base_dir>/.emrg`` — everything this Agent keeps lives under here."""
+        import os
+        if home := os.environ.get("EMRG_FORK_HOME"):
+            from emrg.fork.state import project_dir
+            return project_dir(Path(home), Path(self.base_dir))
         return Path(self.base_dir) / ".emrg"
+
+    @staticmethod
+    def session_root(data: Path) -> Path:
+        return data / "sessions"
 
     @property
     def sessions_dir(self) -> Path:
         """``<base_dir>/.emrg/sessions`` — one directory per session, named by its id."""
-        return self.emrg_dir / "sessions"
+        return self.session_root(self.emrg_dir)
 
     @property
     def memory_dir(self) -> Path:

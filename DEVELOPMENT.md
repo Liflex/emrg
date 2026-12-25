@@ -189,6 +189,8 @@ Unlike `schedule`, this is a **poll**: the scheduler already sleeps for the task
 
 ## 🏗️ Architecture
 
+See the [local fork runtime](docs/fork-architecture.md) for installation boundaries and ownership.
+
 ```
 ┌─────────────┐    WebSocket (ws://)    ┌──────────────┐
 │   emrg TUI  │ ◄─────────────────────► │   emrgd      │
