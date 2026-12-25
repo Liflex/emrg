@@ -5,13 +5,15 @@ const fs = require('node:fs')
 const {spawn} = require('node:child_process')
 const {connect} = require('./fork-client')
 
-const root = path.resolve(process.argv[2] || path.join(process.env.LOCALAPPDATA,'EMRG Liflex'))
+const rootArg = process.argv.slice(1).find(p=>path.isAbsolute(p) && fs.existsSync(path.join(p,'install.json')))
+const root = path.resolve(rootArg || path.join(process.env.LOCALAPPDATA,'EMRG Liflex'))
 const page = path.join(__dirname,'renderer','dist','fork.html')
+fs.mkdirSync(path.join(root,'window'),{recursive:true})
 app.setPath('userData',path.join(root,'window'))
 app.commandLine.appendSwitch('disable-background-networking')
 app.commandLine.appendSwitch('disable-component-update')
 let win
-if (!process.argv[2]){
+if (!rootArg){
   const cfg = JSON.parse(fs.readFileSync(path.join(root,'install.json'),'utf8'))
   spawn(cfg.python,['-I','-B',path.join(root,'launch.py'),'gui'],{detached:true,windowsHide:true,stdio:'ignore'}).unref()
   app.quit()
