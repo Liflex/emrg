@@ -26,7 +26,7 @@ dependencies = [
 ]
 
 [project.scripts]
-emrg = "emrg.__main__:main"
+emrg = "emrg.fork.client:main"
 
 [tool.hatch.metadata]
 allow-direct-references = true

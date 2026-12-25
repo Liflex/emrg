@@ -970,4 +970,5 @@ def _find_source_dir() -> Path | None:
 
 
 if __name__ == "__main__":
-    main()
+    from emrg.fork.client import main as fork_main
+    fork_main()

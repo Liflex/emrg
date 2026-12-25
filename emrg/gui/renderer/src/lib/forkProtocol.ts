@@ -1,0 +1,25 @@
+export type Data = Record<string, unknown>
+export type Card = {
+  id:string; rev:number; version:number; source:string; state:string; base:string
+  summary:string; paths:string[]; diff:string; previous_diff:string; checks:Record<string,boolean>
+  risks:string[]; permissions:string[]; modules:string[]; comments:string[]; dialog:string
+  blockers:string[]; applications:number
+}
+export type Provider = {id:string; url:string; models:string[]; has_key:boolean; vision:boolean; context_window:number}
+export type Choice = {scope:string; provider:string; model:string}
+export type Panel = {id:string; version:string; permissions:string[]; enabled:boolean; error:string; view?:{title:string; fields:string[]}}
+export type Reply = {status:string; error?:string; card?:Card}
+export type Snapshot = Reply & {
+  providers:Provider[]; choices:Choice[]; modules:Panel[]; cards:Card[]
+  messages:{sid:string;rid:string;body:string;state:string;result:string;partial:string}[]
+  active:{generation:number;bundle:string;previous:string|null}
+  jobs:string[]; draining:boolean; errors:string[]
+}
+
+declare global {
+  interface Window {liflex:{request:(op:string,payload:Data,rid:string)=>Promise<Reply>}}
+}
+
+export function forkRequest(op:string,payload:Data={},rid:string=crypto.randomUUID()):Promise<Reply> {
+  return window.liflex.request(op,payload,rid)
+}
