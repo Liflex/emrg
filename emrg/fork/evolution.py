@@ -1,6 +1,7 @@
 """Local feedback and edit orders. Models return data and never operate Git."""
 from pathlib import Path
 import json
+import subprocess
 import asyncio
 from uuid import uuid4
 
@@ -21,6 +22,27 @@ def render_task(kind, context):
         dict(kind=kind, data=context), ensure_ascii=False)
 
 
+def renderer_syntax(name, value):
+    """Parse data with the running installation's parser, never execute a candidate."""
+    root = Path(__file__).resolve().parents[1] / "gui" / "renderer"
+    parser = """
+const data = require('node:fs').readFileSync(0,'utf8')
+const fileName = process.argv[1]
+if(fileName.endsWith('.css')) {
+  require('postcss').parse(data)
+} else {
+  const {parseSync} = require('vite')
+  if(parseSync(fileName,data).errors.length) process.exitCode=1
+}
+"""
+    try:
+        proc = subprocess.run(["node", "-e", parser, name], input=value.encode("utf8"), cwd=root,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def inspect_change(work, base, modules, authorized=()):
     paths = git(work,"diff","--name-only",base,"HEAD").splitlines()
     diff = git(work,"diff","--no-ext-diff",base,"HEAD")
@@ -28,11 +50,17 @@ def inspect_change(work, base, modules, authorized=()):
         raise ValueError("Manual inspection required")
     checks = {"syntax":True,"paths":bool(paths),"supported":True}
     changes = {}
+    renderer = False
     for name in paths:
         path = file_at(work,name)
         value = read(path)
         changes[name] = fingerprint(value)
-        if name.startswith(("bootstrap/","emrg/gui/","scripts/")) or name in (
+        if (name.startswith("emrg/gui/renderer/src/") and name in authorized
+                and value is not None and name.endswith((".ts",".tsx",".css"))):
+            renderer = True
+            if not renderer_syntax(name, value):
+                checks["syntax"] = False
+        elif name.startswith(("bootstrap/","emrg/gui/","scripts/")) or name in (
                 "pyproject.toml","uv.lock"):
             checks["supported"] = False
         if value is not None:
@@ -44,7 +72,7 @@ def inspect_change(work, base, modules, authorized=()):
             except (SyntaxError,ValueError):
                 checks["syntax"] = False
     protected = [p for p in paths if p.lower().startswith((
-        "emrg/fork/","emrg/server/","emrg/sandbox/","bootstrap/","scripts/","tests/",
+        "emrg/fork/","emrg/gui/","emrg/server/","emrg/sandbox/","bootstrap/","scripts/","tests/",
         "agent.md","agents.md","modules/"))]
     checks["policy"] = set(protected) <= set(authorized)
     candidate = {m["id"]:m for m in catalog(work/"modules",1)}
@@ -52,9 +80,12 @@ def inspect_change(work, base, modules, authorized=()):
     if (work/"emrg/fork/instance.py").exists() or (work/"pyproject.toml").exists():
         checks["startup"] = all(checks.values()) and probe(work)
     bundle = prepare_bundle(work,modules,dict(base=base,checks=list(checks)))
+    risks = ["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."]
+    if renderer:
+        risks.append("Проверен синтаксис окна. Проверьте импорты и поведение. После применения сохраните черновики и откройте EMRG заново.")
     return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,permissions=protected,
                 checks=dict(checks,ok=all(checks.values())), modules=list(modules),
-                risks=["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."])
+                risks=risks)
 
 
 def apply_edits(before, edits):
@@ -63,6 +94,9 @@ def apply_edits(before, edits):
         name, old, new = edit["path"], edit["old"], edit["new"]
         if not isinstance(old,str) or not isinstance(new,str):
             raise ValueError("Expected text")
+        if files[name] is not None and "\r\n" in files[name]:
+            old = old.replace("\r\n","\n").replace("\n","\r\n")
+            new = new.replace("\r\n","\n").replace("\n","\r\n")
         if files[name] is None and old == "":
             files[name] = new
         elif old and files[name] is not None and files[name].count(old) == 1:

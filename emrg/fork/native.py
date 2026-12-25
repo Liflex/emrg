@@ -98,7 +98,7 @@ class DesktopServer(EmrgServer):
             elif name not in {"subagent", "submit_rant"}:
                 self.tools.unregister(name)
         self.rules = getattr(runtime, "rules", None) or Rules(runtime.db)
-        self.tools.register(OwnerTool(runtime, self.rules))
+        self.tools.register(OwnerTool(runtime, self.rules, self.request_approval))
 
     @property
     def llm(self):

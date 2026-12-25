@@ -54,7 +54,9 @@ They cannot certify the behaviour of approved code. Back up the entire installat
 к модели по умолчанию. Подзадачи наследуют модель чата. В профиле другого провайдера можно разрешить ему
 принимать подзадачи. Тогда модель чата сможет выбрать его по вашему поручению.
 Правила на естественном языке видны в «Провайдерах». Они направляют выбор модели.
-Уточняйте результат в чате. Подключение к Herdr пока не настроено.
+Для сохранения, замены или удаления правила через чат подтвердите его текст
+и область действия. Разовое поручение не требует сохранения. Смена адреса API
+снимает разрешение принимать подзадачи. При необходимости включите его снова. Подключение к Herdr пока не настроено.
 Каждый запуск по шаблону получает новый сеанс без общей памяти чатов.
 Выбранная модель видит шаблон и результаты разрешённого чтения файлов проекта.
 
@@ -69,7 +71,8 @@ Select «Отключено» in the background model picker to stop future mode
 Existing work finishes on its original model. Disable the daily schedule separately
 in Changes. Chat overrides can return to the default. Subagents inherit the chat model unless another model is selected.
 Receiving providers must opt in to cross-provider delegation. Natural-language
-preferences are visible in Providers. They guide the model's choice. Herdr is not connected. Each scheduled task starts a fresh session without shared chat
+preferences are visible in Providers. The agent asks you to confirm saved rule changes in chat. One-off requests need no
+saved rule. Changing the endpoint clears delegation permission in the form. Herdr is not connected. Each scheduled task starts a fresh session without shared chat
 memory. Its provider receives the template and allowed project file results.
 
 Finish commands and close terminal tabs before switching. After a connection loss,

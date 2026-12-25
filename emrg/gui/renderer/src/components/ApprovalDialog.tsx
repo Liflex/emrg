@@ -54,6 +54,7 @@ export function ApprovalDialog({ request, onAnswer }: ApprovalDialogProps) {
   // 两种到达方式，而不是一个额外的「不理它」。组件不持有自己的可见状态 ——
   // 提问是否还在屏幕上由 store 决定，作答即清空（调用方的 respondApproval）。
   const parts = request.parts;
+  const rule = !parts && request.question.startsWith("Правила подзадач · ");
 
   /**
    * 一档的含义：界面认识这一档时用自己的译文，不认识的档照搬 daemon 那句。
@@ -70,7 +71,7 @@ export function ApprovalDialog({ request, onAnswer }: ApprovalDialogProps) {
   return (
     <Dialog
       open
-      title={t("approval.title")}
+      title={rule ? "Сохранённые предпочтения" : t("approval.title")}
       onClose={() => onAnswer(false)}
       testId="approval-dialog"
       actions={
@@ -81,7 +82,7 @@ export function ApprovalDialog({ request, onAnswer }: ApprovalDialogProps) {
             data-testid="approval-deny"
             onClick={() => onAnswer(false)}
           >
-            {t("approval.deny")}
+            {rule ? "Оставить как есть" : t("approval.deny")}
           </button>
           <button
             type="button"
@@ -89,7 +90,7 @@ export function ApprovalDialog({ request, onAnswer }: ApprovalDialogProps) {
             data-testid="approval-allow"
             onClick={() => onAnswer(true)}
           >
-            {t("approval.allow")}
+            {rule ? "Подтвердить" : t("approval.allow")}
           </button>
         </>
       }
@@ -117,7 +118,7 @@ export function ApprovalDialog({ request, onAnswer }: ApprovalDialogProps) {
         <p
           className="approval-question"
           data-testid="approval-question"
-          style={BODY}
+          style={rule ? {...BODY, whiteSpace:"pre-wrap", overflowWrap:"anywhere"} : BODY}
         >
           {request.question}
         </p>
@@ -127,7 +128,7 @@ export function ApprovalDialog({ request, onAnswer }: ApprovalDialogProps) {
         data-testid="approval-hint"
         style={{ color: "var(--text-3)", fontSize: "var(--fs-secondary)" }}
       >
-        {t("approval.silenceIsDenial")}
+        {rule ? "Без подтверждения правило не изменится." : t("approval.silenceIsDenial")}
       </p>
     </Dialog>
   );

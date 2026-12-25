@@ -90,6 +90,10 @@ generation. A stale generation cannot authorize another switch or review action.
 
 The delegation_rules table stores scoped natural-language preferences. The model
 interprets intent, asks about uncertainty and can update a preference in conversation.
-An excerpt from the current request ties the tool call to the conversation. It cannot
-establish semantic consent. The settings panel lists rules and can delete them.
+An excerpt ties a proposal to the request. Before persisting any rule from chat, the
+native approval dialog shows its scope and text. Cancellation or timeout leaves the
+rules unchanged. The settings panel lists saved rules and can remove them.
+Direct owner proposals for renderer/src TS, TSX and CSS use installed parsers on
+candidate text. They do not execute candidate code. This check covers syntax only.
+Bootstrap, dependency, Electron main process and unsolicited UI updates stay manual.
 A rule never changes the provider pool, keys, deployment status or tool permissions.

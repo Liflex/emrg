@@ -96,3 +96,59 @@ def test_cross_provider_opt_in_and_revocation(desktop, monkeypatch):
             turn.reset(token)
             await desktop.llm.close()
     asyncio.run(exercise())
+
+
+def test_persistent_rule_requires_owner_response(tmp_path):
+    async def exercise():
+        runtime = controller(tmp_path)
+        chat = Chat("one",runtime.repo,"Давай иногда делегировать?",{})
+        args = dict(action="rule",scope="global",text="Use another provider",quote="иногда")
+        answers = iter([None, False, True])
+
+        async def confirm(sid, question):
+            assert sid == chat.sid and "все проекты" in question and args["text"] in question
+            return next(answers)
+
+        tool = OwnerTool(runtime,runtime.rules,confirm)
+        for expected in [False,False,True]:
+            assert (await tool.run(chat,args))["saved"] is expected
+            assert bool(runtime.rules.list()) is expected
+        runtime.db.close()
+    asyncio.run(exercise())
+
+
+def test_delegation_does_not_follow_changed_endpoint(tmp_path):
+    runtime = controller(tmp_path)
+    row = dict(id="reviewer", url="https://before.invalid", models=["b"], delegation=True)
+    runtime.profiles.save(row, "")
+    row.update(url="https://after.invalid")
+    with pytest.raises(ValueError,match="Confirm delegation"):
+        runtime.profiles.save(row,None)
+    assert runtime.profiles.list_public()[0]["url"] == "https://before.invalid"
+    runtime.profiles.save(dict(row,delegation_url=row["url"]),None)
+    assert runtime.profiles.list_public()[0]["url"] == row["url"]
+    runtime.db.close()
+
+
+def test_windows_chat_edits_keep_crlf():
+    from emrg.fork.evolution import apply_edits
+    result = apply_edits({"a.py":"one\r\ntwo\r\n"},[dict(path="a.py",old="one\ntwo",new="a\nb")])
+    assert result["a.py"] == "a\r\nb\r\n"
+
+
+def test_owner_renderer_syntax_and_scope(tmp_path):
+    from emrg.fork.evolution import inspect_change
+    from emrg.fork.trees import Trees
+    from tests.test_fork_trees import repository
+
+    repo, base = repository(tmp_path)
+    trees = Trees(repo,tmp_path / "trees")
+    name = "emrg/gui/renderer/src/view.tsx"
+    for idx, source in enumerate(["export const view = <b>OK</b>", "export const view = <b>"]):
+        work = trees.prepare(base,str(idx))
+        file = work / name
+        file.parent.mkdir(parents=True)
+        file.write_text(source)
+        trees.capture(work,[name],{name:None})
+        assert not inspect_change(work,base,{})["checks"]["ok"]
+        assert inspect_change(work,base,{},[name])["checks"]["ok"] == (idx==0)

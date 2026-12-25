@@ -81,8 +81,9 @@ def instructions(rules, chat):
 
 
 class OwnerTool:
-    def __init__(self, runtime, rules):
+    def __init__(self, runtime, rules, confirm=None):
         self.runtime, self.rules = runtime, rules
+        self.confirm = confirm
 
     def definition(self):
         string = {"type":"string"}
@@ -119,7 +120,20 @@ class OwnerTool:
             if not quote or quote not in chat.prompt:
                 raise ValueError("Ask the owner to clarify this request")
         if action == "rule":
-            rid = self.rules.change(chat,args["scope"],args["text"],args.get("id"))
+            scope = args["scope"]
+            label = {"chat":"этот чат", "project":f"проект {chat.cwd}", "global":"все проекты"}[scope]
+            existing = next((r for r in self.rules.list(chat) if r["id"] == args.get("id")
+                             and r["scope"] == scope), None)
+            text = args["text"].strip()
+            if (args.get("id") and not existing) or (not text and not existing) or len(text)>2000:
+                raise ValueError("Check the rule and its scope")
+            question = f"Правила подзадач · {label}\n"
+            if existing:
+                question += f"Сейчас — {existing['body']}\n"
+            question += f"Сохранить правило «{text}»?" if text else "Удалить это правило?"
+            if not self.confirm or await self.confirm(chat.sid, question) is not True:
+                return dict(saved=False, status="not_confirmed", instruction="Do not retry without asking.")
+            rid = self.rules.change(chat,scope,text,args.get("id"))
             return dict(id=rid,scope=args["scope"],saved=bool(args["text"].strip()))
         runtime = self.runtime
         context = runtime.context()

@@ -40,6 +40,9 @@ class Profiles:
         with write(self.db):
             row = self.db.execute("SELECT * FROM providers WHERE id=?", (pid,)).fetchone()
             ref = row["key_ref"] if row else ""
+            if row and json.loads(row["body"])["url"] != url and body["delegation"]:
+                if (provider.get("delegation_url") or "").strip().rstrip("/") != url:
+                    raise ValueError("Confirm delegation for the new endpoint")
             if secret is None and ref and json.loads(row["body"])["url"] != url:
                 raise ValueError("Confirm a new key or explicitly choose no key")
             if secret is not None:

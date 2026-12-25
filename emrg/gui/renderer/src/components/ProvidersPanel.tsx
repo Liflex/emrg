@@ -50,7 +50,8 @@ export function ProvidersPanel(){
       const f=new FormData(form)
       const secret=String(f.get('secret')||'')
       const provider={id:f.get('id'),url:f.get('url'),models:String(f.get('models')).split(',').map(s=>s.trim()),
-        delegation:f.has('delegation'),context_window:Number(f.get('limit')),vision:f.has('vision')}
+        delegation:f.has('delegation'),delegation_url:f.has('delegation')?f.get('url'):null,
+        context_window:Number(f.get('limit')),vision:f.has('vision')}
       const reply=await call('provider',{provider,secret:secret||(f.has('clear')?'':null)})
       if(reply.status==='ok'){
         form.reset()
@@ -59,7 +60,10 @@ export function ProvidersPanel(){
       }else setNotice('Проверьте адрес, модели и ключ. Для смены адреса повторно укажите ключ.')
     }}>
       <label>Имя<input required name="id" readOnly={!!item} pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]*" placeholder="local" defaultValue={item?.id}/></label>
-      <label>Адрес API<input required type="url" name="url" placeholder="http://127.0.0.1:11434/v1" defaultValue={item?.url}/></label>
+      <label>Адрес API<input onChange={e=>{
+        const checkbox=e.currentTarget.form?.querySelector<HTMLInputElement>('[name=delegation]')
+        if(checkbox)checkbox.checked=false
+      }} required type="url" name="url" placeholder="http://127.0.0.1:11434/v1" defaultValue={item?.url}/></label>
       <label>Модели через запятую<input required name="models" defaultValue={item?.models.join(', ')}/></label>
       <label>Ключ API<input autoComplete="new-password" name="secret" type="password" placeholder={item?.has_key?'Сохранён':'Необязателен'}/></label>
       {item?.has_key&&<label><input type="checkbox" name="clear"/>Удалить ключ</label>}
