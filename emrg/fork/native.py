@@ -92,6 +92,7 @@ class DesktopServer(EmrgServer):
         self._config_service_auth = lambda: None
         self._running = True
         self._hold = None
+        self._approval_queue = asyncio.Lock()
         for name in list(self.tools.names):
             if name in {"read", "write", "edit", "grep", "glob"}:
                 self.tools.register(ProjectTool(self.tools.get(name), runtime))
@@ -108,6 +109,11 @@ class DesktopServer(EmrgServer):
     @llm.setter
     def llm(self, client):
         self._empty = client
+
+    async def request_approval(self, session_id, question, parts=None):
+        # The native renderer has one dialog. Start each timeout only once displayed.
+        async with self._approval_queue:
+            return await super().request_approval(session_id, question, parts=parts)
 
     def _build_context_message(self, session):
         if _scheduled.get():

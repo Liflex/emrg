@@ -142,13 +142,49 @@ def test_owner_renderer_syntax_and_scope(tmp_path):
     from tests.test_fork_trees import repository
 
     repo, base = repository(tmp_path)
+    index = repo / "emrg/gui/renderer/src/index.html"
+    index.parent.mkdir(parents=True)
+    index.write_text('<script type="module" src="./view.tsx"></script>')
+    git(repo,"add",".")
+    git(repo,"commit","-m","window")
+    base = git(repo,"rev-parse","HEAD")
     trees = Trees(repo,tmp_path / "trees")
     name = "emrg/gui/renderer/src/view.tsx"
-    for idx, source in enumerate(["export const view = <b>OK</b>", "export const view = <b>"]):
+    for idx, source in enumerate(["export const view = <b>OK</b>", "export const view = <b>",
+                                  'import "./does-not-exist"']):
         work = trees.prepare(base,str(idx))
         file = work / name
-        file.parent.mkdir(parents=True)
+        file.parent.mkdir(parents=True,exist_ok=True)
         file.write_text(source)
         trees.capture(work,[name],{name:None})
         assert not inspect_change(work,base,{})["checks"]["ok"]
-        assert inspect_change(work,base,{},[name])["checks"]["ok"] == (idx==0)
+        checks = inspect_change(work,base,{},[name])["checks"]
+        assert checks["ok"] == (idx==0)
+        if idx == 2:
+            assert checks["syntax"] and not checks["renderer"]
+
+
+def test_desktop_queues_owner_confirmations(desktop, monkeypatch):
+    from emrg.server.daemon import EmrgServer
+
+    async def exercise():
+        seen = []
+        first, release = asyncio.Event(), asyncio.Event()
+
+        async def hold(server, sid, question, parts):
+            seen.append((sid, question))
+            first.set()
+            await release.wait()
+            return sid == "one"
+
+        monkeypatch.setattr(EmrgServer, "request_approval", hold)
+        a = asyncio.create_task(desktop.request_approval("one", "first"))
+        await first.wait()
+        b = asyncio.create_task(desktop.request_approval("two", "second"))
+        await asyncio.sleep(0)
+        assert seen == [("one", "first")]
+        release.set()
+        assert await asyncio.gather(a,b) == [True,False]
+        assert seen == [("one","first"),("two","second")]
+        await desktop.llm.close()
+    asyncio.run(exercise())

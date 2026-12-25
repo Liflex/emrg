@@ -43,6 +43,19 @@ if(fileName.endsWith('.css')) {
         return False
 
 
+def renderer_build(work):
+    root = Path(__file__).resolve().parents[1] / "gui" / "renderer"
+    source = work / "emrg" / "gui" / "renderer" / "src"
+    if not (source / "index.html").is_file():
+        return False
+    try:
+        proc = subprocess.run(["node", "check-source.mjs", str(source.resolve())], cwd=root,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def inspect_change(work, base, modules, authorized=()):
     paths = git(work,"diff","--name-only",base,"HEAD").splitlines()
     diff = git(work,"diff","--no-ext-diff",base,"HEAD")
@@ -77,12 +90,14 @@ def inspect_change(work, base, modules, authorized=()):
     checks["policy"] = set(protected) <= set(authorized)
     candidate = {m["id"]:m for m in catalog(work/"modules",1)}
     checks["modules"] = all(candidate.get(mid) == item for mid,item in modules.items())
+    if renderer:
+        checks["renderer"] = all(checks.values()) and renderer_build(work)
     if (work/"emrg/fork/instance.py").exists() or (work/"pyproject.toml").exists():
         checks["startup"] = all(checks.values()) and probe(work)
     bundle = prepare_bundle(work,modules,dict(base=base,checks=list(checks)))
     risks = ["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."]
     if renderer:
-        risks.append("Проверен синтаксис окна. Проверьте импорты и поведение. После применения сохраните черновики и откройте EMRG заново.")
+        risks.append("Сборка окна не проверяет его поведение. После применения сохраните черновики и откройте EMRG заново.")
     return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,permissions=protected,
                 checks=dict(checks,ok=all(checks.values())), modules=list(modules),
                 risks=risks)

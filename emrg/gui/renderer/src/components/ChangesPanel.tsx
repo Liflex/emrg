@@ -4,7 +4,7 @@ import {states,actions} from '../lib/changes'
 
 const sources:Record<string,string>={upstream:'Оригинал',order:'Поручение',feedback:'Самоулучшение',local:'Локальная правка'}
 const checks:Record<string,string>={syntax:'Синтаксис',paths:'Файлы',supported:'Совместимость',
-  policy:'Правила',modules:'Модули',startup:'Пробный запуск'}
+  policy:'Правила',renderer:'Сборка окна',modules:'Модули',startup:'Пробный запуск'}
 const reasons:Record<string,string>={startup_failed:'Новая версия не запустилась. Восстановлена предыдущая.',
   base_changed:'Исходная версия изменилась. Подготовьте правку заново.',
   condition_requires_review:'Проверьте новую редакцию перед принятием.',
