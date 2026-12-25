@@ -67,6 +67,7 @@ const configFields = require("./config_fields");
 // 窗口标题的唯一组合规则（issue #3040）：main 进程只调它，绝不自己拼标题字符串。
 const { APP_NAME } = require("./window-title");
 const personal = process.env.EMRG_FORK_HOME ? require("./fork-main") : null;
+const desktopMessage = (text) => personal ? personal.message(text) : text;
 const stateRoot = process.env.EMRG_FORK_HOME || path.join(os.homedir(), ".emrg");
 const APP_VERSION = require("./package.json").version;
 // 服务给账号里第一份配置起的名字（`remote_config.DEFAULT_PROFILE`）。界面上「新建 profile」
@@ -604,11 +605,11 @@ function main() {
     });
 
     ipcMain.handle("emrg:sendMessage", async (_e, { sessionId, text, requestId, sandbox, images }) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (!validateText(text)) throw new Error("invalid text");
-      if (!validateImages(images)) throw new Error("invalid images"); // rant 2026-09-02T15:23:53
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
+      if (!validateText(text)) throw new Error(desktopMessage("invalid text"));
+      if (!validateImages(images)) throw new Error(desktopMessage("invalid images")); // rant 2026-09-02T15:23:53
       if (requestId !== undefined && (typeof requestId !== "string" || requestId.length < 8 || requestId.length > 64)) {
-        throw new Error("invalid request_id"); // G143：renderer 预生成 id 的格式护栏
+        throw new Error(desktopMessage("invalid request_id")); // G143：renderer 预生成 id 的格式护栏
       }
       // P2：每会话独立连接——首条消息前自动打开（新会话不 resume，daemon 隐式订阅）
       // P5 slice 2：cwd 取该会话所属项目（跨项目会话用其项目路径，非全局 projectDir）
@@ -690,7 +691,7 @@ function main() {
       // 一行都不写，于是「IPC 从未被走到」与「走到了但被拒」在日志里完全无法区分
       const refuse = (why) => {
         logger.warn(`[gui:saveImage] refused: ${why}`);
-        throw new Error(why);
+        throw new Error(desktopMessage(why));
       };
       if (!validateSessionId(sessionId)) refuse("invalid session_id");
       // 没有大小上限（宿主 2026-12-04T10:05:35「也不要有上限」）：这条路只在拿不到真实路径时
@@ -753,7 +754,7 @@ function main() {
     ipcMain.handle("emrg:saveFile", async (_e, { sessionId, data, name, mime } = {}) => {
       const refuse = (why) => {
         logger.warn(`[gui:saveFile] refused: ${why}`);
-        throw new Error(why);
+        throw new Error(desktopMessage(why));
       };
       if (!validateSessionId(sessionId)) refuse("invalid session_id");
       if (typeof data !== "string" || !data) refuse("no file data reached the main process");
@@ -785,7 +786,7 @@ function main() {
     ipcMain.handle("emrg:saveFilePath", async (_e, { sessionId, path: src, name, mime } = {}) => {
       const refuse = (why) => {
         logger.warn(`[gui:saveFilePath] refused: ${why}`);
-        throw new Error(why);
+        throw new Error(desktopMessage(why));
       };
       if (!validateSessionId(sessionId)) refuse("invalid session_id");
       if (typeof src !== "string" || !src || !path.isAbsolute(src)) refuse("no file path for this attachment");
@@ -830,8 +831,8 @@ function main() {
     // 已经在会话的 images/ 下，这里不猜目录、不重命名、不复制到别处（去重命名是落盘那一侧
     // 的职责，两个入口各造一套名字迟早会分叉）。
     ipcMain.handle("emrg:saveImageCopy", async (_e, { path: src } = {}) => {
-      if (typeof src !== "string" || !path.isAbsolute(src)) throw new Error("invalid image path");
-      if (!fs.existsSync(src)) throw new Error("the image is gone from disk");
+      if (typeof src !== "string" || !path.isAbsolute(src)) throw new Error(desktopMessage("invalid image path"));
+      if (!fs.existsSync(src)) throw new Error(desktopMessage("the image is gone from disk"));
       const res = await dialog.showSaveDialog(win, { defaultPath: path.basename(src) });
       if (res.canceled || !res.filePath) return { saved: false };
       fs.copyFileSync(src, res.filePath);
@@ -840,8 +841,8 @@ function main() {
     });
 
     ipcMain.handle("emrg:revealPath", async (_e, { path: src } = {}) => {
-      if (typeof src !== "string" || !path.isAbsolute(src)) throw new Error("invalid path");
-      if (!fs.existsSync(src)) throw new Error("the file is gone from disk");
+      if (typeof src !== "string" || !path.isAbsolute(src)) throw new Error(desktopMessage("invalid path"));
+      if (!fs.existsSync(src)) throw new Error(desktopMessage("the file is gone from disk"));
       shell.showItemInFolder(src);
       return { ok: true };
     });
@@ -902,7 +903,7 @@ function main() {
     // 只有一处推导（daemon_client.installedPrefix：`~/.emrg/global/install` 优先，
     // 分家前的 `~/.emrg/install` 次之）。
     ipcMain.handle("emrg:restartDaemon", async () => {
-      if (personal) return {ok:false,error:"Use Изменения"};
+      if (personal) return {ok:false,error:"Откройте раздел «Изменения»."};
       const dc = connManager?.daemonConn();
       const packaged = app.isPackaged;
       const python = packaged ? installedPython() : (dc?._findPython() || "python3");
@@ -944,12 +945,12 @@ function main() {
       logger.info(`[gui:switch] REQUEST sid=${sessionId} projectPath=${projectPath}`);
       if (!validateSessionId(sessionId)) {
         logger.warn(`[gui:switch] REJECT invalid session_id=${sessionId}`);
-        throw new Error("invalid session_id");
+        throw new Error(desktopMessage("invalid session_id"));
       }
       // P6（rant 15:07:19 边界）：projectPath 校验（跨项目打开时传项目路径）
       if (projectPath !== undefined && (typeof projectPath !== "string" || !projectPath.trim())) {
         logger.warn(`[gui:switch] REJECT invalid agent path=${projectPath}`);
-        throw new Error("invalid agent path");
+        throw new Error(desktopMessage("invalid agent path"));
       }
       // 上限 20（issue #3022）：打开第 21 条时挤掉「最久没有活动」的那一条，不再拒绝。
       // 旧规则（rant 15:07:19）是「提示不自动关」；新要求是「只挤掉最久无活动的一条，
@@ -1023,7 +1024,7 @@ function main() {
     });
 
     ipcMain.handle("emrg:deleteSession", async (_e, { sessionId }) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       await requireConn().sendCommandAndWait("delete_session", { session_id: sessionId, cwd: sessionCommandCwd(sessionId) }, 5000);
       logger.info(`[gui:delete] sid=${sessionId}`); // item 10
       remoteRoots.delete(sessionId); // 会话没了，它答回的根跟着作废（宿主 2026-12-19）
@@ -1035,9 +1036,9 @@ function main() {
     });
 
     ipcMain.handle("emrg:renameSession", async (_e, { sessionId, title }) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       const clean = String(title || "").trim().slice(0, 80); // 截断超长标题
-      if (!clean) throw new Error("empty title");
+      if (!clean) throw new Error(desktopMessage("empty title"));
       const frame = await requireConn().sendCommandAndWait("rename_session", { session_id: sessionId, cwd: sessionCommandCwd(sessionId), title: clean }, 5000);
       logger.info(`[gui:rename] sid=${sessionId} title=${frame.title || clean}`); // item 10
       // 跨项目会话重命名成功后立即同步侧边栏标题（rant 12:01:44）
@@ -1052,7 +1053,7 @@ function main() {
     // P4（rant 15:07:19）：关闭会话 = 断开连接 + 移除 + 持久化，**保留磁盘数据**
     // （与 delete_session 区分：关闭留数据 / 删除删数据）。
     ipcMain.handle("emrg:closeSession", async (_e, { sessionId }) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       return closeSession(sessionId);
     });
 
@@ -1066,7 +1067,7 @@ function main() {
     // 渲染层收到广播就照新顺序画，自己不排第二次。
     ipcMain.handle("emrg:reorderOpenSessions", async (_e, { sids } = {}) => {
       if (!Array.isArray(sids) || sids.some((sid) => !validateSessionId(sid))) {
-        throw new Error("invalid sids");
+        throw new Error(desktopMessage("invalid sids"));
       }
       applyOpenOrder(reorderOpenSessions(openSessionsList(), sids));
       schedulePersistGuiState();
@@ -1077,7 +1078,7 @@ function main() {
     ipcMain.handle("emrg:newSession", async (_e, { projectPath } = {}) => {
       // P6（rant 15:07:19 边界）：projectPath 校验（新建会话指定项目时）
       if (projectPath !== undefined && (typeof projectPath !== "string" || !projectPath.trim())) {
-        throw new Error("invalid agent path");
+        throw new Error(desktopMessage("invalid agent path"));
       }
       // G14/G81：本地生成 session_id（无 new_session 消息）
       const sid = generateSessionId();
@@ -1094,14 +1095,14 @@ function main() {
 
     ipcMain.handle("emrg:clearSession", async (_e, { sessionId }) => {
       // GUI / 指令 P1：/clear — 清空当前会话（daemon 协议 clear_session 已存在）
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       await requireConn().sendCommandAndWait("clear_session", { session_id: sessionId, cwd: sessionCommandCwd(sessionId) }, 5000);
       return { ok: true };
     });
 
     ipcMain.handle("emrg:compactSession", async (_e, { sessionId }) => {
       // GUI / 指令 P1：/compact — 压缩当前会话历史（daemon 协议 compact 已存在）
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       const frame = await requireConn().sendCommandAndWait("compact", { session_id: sessionId, cwd: sessionCommandCwd(sessionId) }, 5000);
       // 回执里的 `messages_compacted` 决定渲染层说什么（`DialogHost` 的 `/compact`）：
       // 真压了，还是没有可压缩的消息 —— 只回 `{ok:true}` 的话这两件事分不开。
@@ -1118,8 +1119,8 @@ function main() {
       // session's own connection so the answer reaches the daemon on the
       // session whose call is waiting; a bare boolean is sent, because the
       // daemon's reader treats anything it cannot map as a refusal.
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (!requestId) throw new Error("invalid request_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
+      if (!requestId) throw new Error(desktopMessage("invalid request_id"));
       await requireConn().sendCommand("approval_response", {
         session_id: sessionId,
         request_id: String(requestId),
@@ -1130,7 +1131,7 @@ function main() {
 
     ipcMain.handle("emrg:listHistory", async (_e, { sessionId, limit, offset, includeAssistant, includeRecords, beforeIndex } = {}) => {
       // GUI / 指令 P2：/rewind + rant 14:15:12 历史按需加载（limit/offset 可选）
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       // Rant 2026-08-25T17:38:56 根因 1（P0）：历史/记忆命令的 cwd 必须取会话真实
       // 项目路径——硬编码 DEFAULT_CWD 使所有 GUI 会话从 ~/.emrg/sessions/ 读取 → 空历史。
       const payload = { session_id: sessionId, cwd: sessionCommandCwd(sessionId) };
@@ -1168,7 +1169,7 @@ function main() {
       // `cwd` resolves from the session exactly as `emrg:listHistory` does (rant
       // 2026-08-25T17:38:56): a hardcoded DEFAULT_CWD reads every session from the
       // wrong agent and answers an empty list that looks like "nothing typed yet".
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       const payload = { session_id: sessionId, cwd: sessionCommandCwd(sessionId) };
       const frame = await requireConn().sendCommandAndWait("list_input_history", payload, 5000);
       // `entries` arrives oldest-first within the returned window (newest last), which
@@ -1182,9 +1183,9 @@ function main() {
 
     ipcMain.handle("emrg:rewindSession", async (_e, { sessionId, recordIndex }) => {
       // GUI / 指令 P2：/rewind — 回退到指定历史消息点（daemon 协议 rewind_session 已存在）
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       if (typeof recordIndex !== "number" || !Number.isInteger(recordIndex) || recordIndex < 0) {
-        throw new Error("invalid record_index");
+        throw new Error(desktopMessage("invalid record_index"));
       }
       const frame = await requireConn().sendCommandAndWait(
         "rewind_session",
@@ -1208,7 +1209,7 @@ function main() {
       const memCwd = resolveSessionCwd(sessionId || currentSessionId) || DEFAULT_CWD;
       const params = { scope, cwd: memCwd };
       if (scope === "session") {
-        if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+        if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
         params.session_id = sessionId;
       }
       const frame = await requireConn().sendCommandAndWait("list_memories", params, 5000);
@@ -1217,10 +1218,10 @@ function main() {
 
     ipcMain.handle("emrg:readMemory", async (_e, { memoryId, scope = "agent", sessionId } = {}) => {
       // GUI / 指令 P3：/memory <id> — 读取单条记忆（daemon read_memory → memory_content）
-      if (typeof memoryId !== "string" || !memoryId.trim()) throw new Error("invalid memory_id");
+      if (typeof memoryId !== "string" || !memoryId.trim()) throw new Error(desktopMessage("invalid memory_id"));
       const params = { scope, memory_id: memoryId.trim(), cwd: resolveSessionCwd(sessionId || currentSessionId) || DEFAULT_CWD };
       if (scope === "session") {
-        if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+        if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
         params.session_id = sessionId;
       }
       const frame = await requireConn().sendCommandAndWait("read_memory", params, 5000);
@@ -1268,7 +1269,7 @@ function main() {
     });
 
     ipcMain.handle("emrg:checkUpdate", async (_e, { force } = {}) => {
-      if (personal) return {ok:false,error:"Use Изменения"};
+      if (personal) return {ok:false,error:"Откройте раздел «Изменения»."};
       // 查一次失败是**页面要渲染的一种状态**，不是异常：宿主问了一个问题，"连不上
       // GitHub" 就是它该看到的答案，并且要和仍然可见的版本号并排显示。所以 ok:false
       // 作为数据返回，只有通道本身坏了才抛。
@@ -1439,7 +1440,7 @@ function main() {
     // 脚本按序做三件事：结束 EMRG 的整个进程树（更新脚本自己的祖先链除外）、把新文件
     // 放到该在的位置、重新启动 GUI。它 detached 出去，不随这个进程退出。
     ipcMain.handle("emrg:applyUpdate", async () => {
-      if (personal) return {ok:false,error:"Use Изменения"};
+      if (personal) return {ok:false,error:"Откройте раздел «Изменения»."};
       const p = installProgress;
       if (!p || p.phase !== "ready" || !p.file) {
         return { ok: false, error: "No downloaded update is ready to install." };
@@ -1488,7 +1489,7 @@ function main() {
 
     // 宿主 2026-12-23：点「下载」的那一下 —— 只下载、核对，不替换任何文件。
     ipcMain.handle("emrg:installUpdate", async (_e, payload) => {
-      if (personal) return {ok:false,error:"Use Изменения"};
+      if (personal) return {ok:false,error:"Откройте раздел «Изменения»."};
       const tag = typeof payload?.tag === "string" ? payload.tag.trim() : "";
       if (!/^v\d+[\w.+-]*$/.test(tag)) return { ok: false, error: "No release tag was given." };
       const version = typeof payload?.version === "string" ? payload.version : "";
@@ -1514,7 +1515,7 @@ function main() {
     }
 
     ipcMain.handle("emrg:listFiles", async (_e, { path: p, origin } = {}) => {
-      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      if (typeof p !== "string" || !p.trim()) throw new Error(desktopMessage("invalid path"));
       const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       const frame = await conn.sendCommandAndWait("list_files", payload, 10000);
@@ -1538,7 +1539,7 @@ function main() {
     // （~/.emrg/sessions/<sid>）——先看哪个真实存在，都不存在时给项目里的那个，
     // 让树去说「路径不存在」而不是由这里假装知道。
     ipcMain.handle("emrg:sessionRoots", async (_e, { sessionId } = {}) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       // 宿主 2026-12-17：右栏三个目录组在远程会话下全是空的 —— 这里曾经对 `remote|…` 直接
       // 回答「没有根」，因为目录在另一台机器上、本机编不出路径（宿主 2026-12-16 那次修掉了
       // 「path must be absolute」）。根目录由拥有该会话的那台机器回答（`session_roots`，经
@@ -1597,10 +1598,10 @@ function main() {
     ]);
 
     ipcMain.handle("emrg:terminal", async (_e, { sessionId, command, params } = {}) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (!TERMINAL_COMMANDS.has(command)) throw new Error("invalid terminal command");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
+      if (!TERMINAL_COMMANDS.has(command)) throw new Error(desktopMessage("invalid terminal command"));
       const conn = connManager?.get(sessionId) || connManager?.daemonConn();
-      if (!conn || !conn.connected) return { error: "daemon not connected" };
+      if (!conn || !conn.connected) return { error: desktopMessage("daemon not connected") };
       return await conn.sendCommandAndWait(
         command,
         { ...(params || {}), session_id: sessionId },
@@ -1612,9 +1613,9 @@ function main() {
     // would leave one 20-second waiter behind per key press; `sendCommand` sends and
     // forgets, the same way `emrg:cancel` does.
     ipcMain.handle("emrg:terminalSend", async (_e, { sessionId, command, params } = {}) => {
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       if (command !== "terminal_input" && command !== "terminal_resize") {
-        throw new Error("invalid terminal command");
+        throw new Error(desktopMessage("invalid terminal command"));
       }
       const conn = connManager?.get(sessionId) || connManager?.daemonConn();
       if (!conn || !conn.connected) return { ok: false };
@@ -1627,7 +1628,7 @@ function main() {
     });
 
     ipcMain.handle("emrg:readFile", async (_e, { path: p, startLine, lineLimit, origin } = {}) => {
-      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      if (typeof p !== "string" || !p.trim()) throw new Error(desktopMessage("invalid path"));
       const params = { path: p.trim() };
       if (startLine !== undefined) params.start_line = startLine;
       if (lineLimit !== undefined) params.line_limit = lineLimit;
@@ -1685,7 +1686,7 @@ function main() {
     };
 
     ipcMain.handle("emrg:readFileBytes", async (_e, { path: p, origin } = {}) => {
-      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      if (typeof p !== "string" || !p.trim()) throw new Error(desktopMessage("invalid path"));
       const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       return await readAllChunks(conn, "read_file_bytes", payload, 30000);
@@ -1695,7 +1696,7 @@ function main() {
     // LibreOffice 把它转成 PDF（daemon 的 `convert_office` → `office_pdf`），再由同一个 PDF
     // 预览显示。失败照 readFileBytes 的样子把 errorCode 交给渲染层。
     ipcMain.handle("emrg:convertOffice", async (_e, { path: p, origin } = {}) => {
-      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      if (typeof p !== "string" || !p.trim()) throw new Error(desktopMessage("invalid path"));
       const { sid, conn } = fileConnFor(origin);
       const payload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       return await readAllChunks(conn, "convert_office", payload, 150000);
@@ -1707,7 +1708,7 @@ function main() {
     // know is whether the bytes under it moved. mtime and size answer that and cost no
     // content, which is what lets the probe run on every focus.
     ipcMain.handle("emrg:statFile", async (_e, { path: p, origin } = {}) => {
-      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
+      if (typeof p !== "string" || !p.trim()) throw new Error(desktopMessage("invalid path"));
       const { sid, conn } = fileConnFor(origin);
       const statPayload = { path: p.trim(), ...(sid ? { session_id: sid } : {}) };
       const frame = await conn.sendCommandAndWait("stat_file", statPayload, 10000);
@@ -1723,9 +1724,9 @@ function main() {
     // boundary the agent's `write` tool honours — so this handler resolves the session's
     // cwd rather than accepting a caller-supplied root to write under.
     ipcMain.handle("emrg:writeFile", async (_e, { path: p, content, sessionId, cwd, origin } = {}) => {
-      if (typeof p !== "string" || !p.trim()) throw new Error("invalid path");
-      if (typeof content !== "string") throw new Error("content must be a string");
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+      if (typeof p !== "string" || !p.trim()) throw new Error(desktopMessage("invalid path"));
+      if (typeof content !== "string") throw new Error(desktopMessage("content must be a string"));
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
       // 文件在哪台机器上由 origin 说 —— 本机文件走本机连接、远程文件走那条连接、断了就抛错；
       // `sessionId` 仍是写入策略的边界（daemon 按会话的 cwd 判这份路径能不能写），与归属无关。
       const { sid, conn } = fileConnFor(origin);
@@ -1837,7 +1838,7 @@ function main() {
 
     // P5（rant 15:07:19）：某项目的会话列表（list_sessions(cwd=projectPath)）
     ipcMain.handle("emrg:listAgentSessions", async (_e, { projectPath }) => {
-      if (typeof projectPath !== "string" || !projectPath) throw new Error("invalid agent path");
+      if (typeof projectPath !== "string" || !projectPath) throw new Error(desktopMessage("invalid agent path"));
       const frame = await requireConn().sendCommandAndWait("list_sessions", { cwd: projectPath }, 5000);
       return { sessions: frame.sessions || [] };
     });
@@ -1856,11 +1857,11 @@ function main() {
 
     // P5：新建项目 = 轻量命令带 cwd → daemon 隐式 _touch_agent 注册（零改动）
     ipcMain.handle("emrg:registerAgent", async (_e, { path: p }) => {
-      if (typeof p !== "string" || !p) throw new Error("invalid agent path");
+      if (typeof p !== "string" || !p) throw new Error(desktopMessage("invalid agent path"));
       try {
         fs.accessSync(p, fs.constants.W_OK); // 目录可写校验（G121）
       } catch {
-        throw new Error("agent directory not writable");
+        throw new Error(desktopMessage("agent directory not writable"));
       }
       await requireConn().sendCommandAndWait("list_sessions", { cwd: p }, 5000); // 隐式注册
       return { ok: true, path: p };
@@ -1871,10 +1872,10 @@ function main() {
     // `.emrg` 是 _touch_agent 历史记录**非内置 → 可删**（再次访问重新注册）。
     // 返回 { ok, removed, closed: [sids] }；renderer 收到后负责切换激活会话。
     ipcMain.handle("emrg:removeAgent", async (_e, { name, path: p } = {}) => {
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid agent name");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid agent name"));
       // 受保护项目：内置 agent `emrg` + 内置 task `emrg-task`
       if (name === "emrg" || name === "emrg-task") {
-        return { ok: false, protected: true, error: "protected system agent" };
+        return { ok: false, protected: true, error: desktopMessage("protected system agent") };
       }
       // 该项目已打开的会话 → 关闭连接 + 移除 + 写盘（激活中先切相邻由 renderer 处理）
       const closed = [];
@@ -1919,7 +1920,7 @@ function main() {
 
     ipcMain.handle("emrg:triggerTask", async (_e, { name }) => {
       // GUI / 指令 P4：/trigger <name> — daemon trigger_task → trigger_result
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid task name");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid task name"));
       const frame = await requireConn().sendCommandAndWait("trigger_task", { name: name.trim() }, 5000);
       return frame;
     });
@@ -1927,9 +1928,9 @@ function main() {
     // ── Task/template CRUD IPC (rant 2026-08-12T18:23:15 P3) ──────────
     ipcMain.handle("emrg:taskCreate", async (_e, payload) => {
       const { name, type, agent, interval, enabled, repo, description, sandbox, schedule } = payload || {};
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid task name");
-      if (typeof type !== "string" || !type.trim()) throw new Error("invalid task type");
-      if (typeof agent !== "string" || !agent.trim()) throw new Error("invalid agent");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid task name"));
+      if (typeof type !== "string" || !type.trim()) throw new Error(desktopMessage("invalid task type"));
+      if (typeof agent !== "string" || !agent.trim()) throw new Error(desktopMessage("invalid agent"));
       // `schedule` 必须原样转发：这张固定字段表此前把它丢掉，于是 GUI 永远只能建
       // 单一频次的任务，daemon 收了也白收（issue #2490）。只有 payload 真的带了这个
       // 键才发，缺席＝不声明，与 task_update 的「缺省不动该字段」一致。
@@ -1945,8 +1946,8 @@ function main() {
 
     ipcMain.handle("emrg:taskUpdate", async (_e, payload) => {
       const { name, type, ...fields } = payload || {};
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid task name");
-      if (type !== undefined && typeof type !== "string") throw new Error("invalid task type");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid task name"));
+      if (type !== undefined && typeof type !== "string") throw new Error(desktopMessage("invalid task type"));
       if (type !== undefined && type.trim()) fields.task_type = type.trim();
       const frame = await requireConn().sendCommandAndWait("task_update", { name: name.trim(), ...fields }, 8000);
       if (!frame.ok && frame.error) throw new Error(frame.error);
@@ -1954,7 +1955,7 @@ function main() {
     });
 
     ipcMain.handle("emrg:taskDelete", async (_e, { name }) => {
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid task name");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid task name"));
       const frame = await requireConn().sendCommandAndWait("task_delete", { name: name.trim() }, 8000);
       if (!frame.ok && frame.error) throw new Error(frame.error);
       return frame;
@@ -1966,23 +1967,23 @@ function main() {
     });
 
     ipcMain.handle("emrg:taskTemplateCreate", async (_e, { name, prompt }) => {
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid template name");
-      if (typeof prompt !== "string" || !prompt.trim()) throw new Error("invalid template prompt");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid template name"));
+      if (typeof prompt !== "string" || !prompt.trim()) throw new Error(desktopMessage("invalid template prompt"));
       const frame = await requireConn().sendCommandAndWait("task_template_create", { name: name.trim(), prompt }, 8000);
       if (!frame.ok && frame.error) throw new Error(frame.error);
       return frame;
     });
 
     ipcMain.handle("emrg:taskTemplateUpdate", async (_e, { name, prompt }) => {
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid template name");
-      if (typeof prompt !== "string" || !prompt.trim()) throw new Error("invalid template prompt");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid template name"));
+      if (typeof prompt !== "string" || !prompt.trim()) throw new Error(desktopMessage("invalid template prompt"));
       const frame = await requireConn().sendCommandAndWait("task_template_update", { name: name.trim(), prompt }, 8000);
       if (!frame.ok && frame.error) throw new Error(frame.error);
       return frame;
     });
 
     ipcMain.handle("emrg:taskTemplateDelete", async (_e, { name }) => {
-      if (typeof name !== "string" || !name.trim()) throw new Error("invalid template name");
+      if (typeof name !== "string" || !name.trim()) throw new Error(desktopMessage("invalid template name"));
       const frame = await requireConn().sendCommandAndWait("task_template_delete", { name: name.trim() }, 8000);
       if (!frame.ok && frame.error) throw new Error(frame.error);
       return frame;
@@ -1990,7 +1991,7 @@ function main() {
 
     // rant 14:10:14 P4：rant 面板 — 读取 rants.jsonl（可选 status 筛选）
     ipcMain.handle("emrg:listRants", async (_e, { status = "" } = {}) => {
-      if (typeof status !== "string") throw new Error("invalid status");
+      if (typeof status !== "string") throw new Error(desktopMessage("invalid status"));
       const frame = await requireConn().sendCommandAndWait("list_rants", { status: status.trim() }, 5000);
       return frame.rants || [];
     });
@@ -2000,7 +2001,7 @@ function main() {
       // 并回报它的判定——`ok: false`（没有这一行）必须传回渲染层，否则界面会把一次
       // 什么都没删的点击显示成已删除。
       if (typeof timestamp !== "string" || !timestamp.trim()) {
-        throw new Error("invalid rant timestamp");
+        throw new Error(desktopMessage("invalid rant timestamp"));
       }
       const frame = await requireConn().sendCommandAndWait(
         "delete_rant",
@@ -2012,7 +2013,7 @@ function main() {
 
     ipcMain.handle("emrg:sendRant", async (_e, { message, agent = "" } = {}) => {
       // GUI / 指令 P4：/rant — 提交反馈到演化系统（daemon rant 协议，字段序与 rants.jsonl 一致）
-      if (typeof message !== "string" || !message.trim()) throw new Error("invalid rant message");
+      if (typeof message !== "string" || !message.trim()) throw new Error(desktopMessage("invalid rant message"));
       const frame = await requireConn().sendCommandAndWait("rant", {
         message: message.trim().slice(0, 10000),
         agent: String(agent || "").trim(),
@@ -2044,7 +2045,7 @@ function main() {
       // carry is resolved here, with the same helper `emrg:setSandbox` uses, so no
       // client holds a copy of it.
       if (sessionId) {
-        if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+        if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
         const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
         let conn = connManager?.get(sessionId);
         if (!conn || !conn.connected) {
@@ -2080,8 +2081,8 @@ function main() {
     });
 
     ipcMain.handle("emrg:renameMachine", async (_e, { machineId, name } = {}) => {
-      if (typeof machineId !== "string" || !machineId) throw new Error("invalid machine_id");
-      if (typeof name !== "string") throw new Error("invalid name");
+      if (typeof machineId !== "string" || !machineId) throw new Error(desktopMessage("invalid machine_id"));
+      if (typeof name !== "string") throw new Error(desktopMessage("invalid name"));
       const frame = await requireConn().sendCommandAndWait(
         "rename_machine",
         { machine_id: machineId, name: name.trim() },
@@ -2091,7 +2092,7 @@ function main() {
     });
 
     ipcMain.handle("emrg:deleteMachine", async (_e, { machineId } = {}) => {
-      if (typeof machineId !== "string" || !machineId) throw new Error("invalid machine_id");
+      if (typeof machineId !== "string" || !machineId) throw new Error(desktopMessage("invalid machine_id"));
       const frame = await requireConn().sendCommandAndWait(
         "delete_machine",
         { machine_id: machineId },
@@ -2116,8 +2117,8 @@ function main() {
     ipcMain.handle("emrg:setSessionMcp", async (_e, { sessionId, servers }) => {
       // Same shape as `emrg:setModel`: the renderer states the intent, this resolves
       // the cwd the command must carry, and the `session_mcp_set` frame is the answer.
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (servers !== null && !Array.isArray(servers)) throw new Error("invalid servers");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
+      if (servers !== null && !Array.isArray(servers)) throw new Error(desktopMessage("invalid servers"));
       const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
       let conn = connManager?.get(sessionId);
       if (!conn || !conn.connected) {
@@ -2137,8 +2138,8 @@ function main() {
       // else. The tier is the *session's*, so it is the daemon that stores and broadcasts
       // it; the cwd the command must carry is resolved here, with the same helper
       // `emrg:sendMessage` uses, so no client has to hold a copy of either.
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (!SANDBOX_MODES.includes(mode)) throw new Error("invalid sandbox mode");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
+      if (!SANDBOX_MODES.includes(mode)) throw new Error(desktopMessage("invalid sandbox mode"));
       const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
       let conn = connManager?.get(sessionId);
       if (!conn || !conn.connected) {
@@ -2160,12 +2161,12 @@ function main() {
       // judges it. Same shape as `emrg:setSandbox` — the renderer states the
       // intent, this resolves the cwd the command must carry, and no client keeps
       // a copy of the root list.
-      if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (!SANDBOX_ROOT_OPS.includes(op)) throw new Error("invalid sandbox roots op");
+      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
+      if (!SANDBOX_ROOT_OPS.includes(op)) throw new Error(desktopMessage("invalid sandbox roots op"));
       // An empty path is the daemon's to refuse (`judge_extra_root` answers with
       // the rule it could not read); the boundary only refuses a non-string so a
       // malformed IPC payload cannot reach the wire.
-      if (path !== undefined && typeof path !== "string") throw new Error("invalid path");
+      if (path !== undefined && typeof path !== "string") throw new Error(desktopMessage("invalid path"));
       const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
       let conn = connManager?.get(sessionId);
       if (!conn || !conn.connected) {
@@ -2179,7 +2180,7 @@ function main() {
 
     ipcMain.handle("emrg:openFile", async (_e, { filePath, origin } = {}) => {
       // GUI / 指令 WorkBuddy P1：产物面板打开文件（系统默认程序）
-      if (typeof filePath !== "string" || !filePath.trim()) throw new Error("invalid file path");
+      if (typeof filePath !== "string" || !filePath.trim()) throw new Error(desktopMessage("invalid file path"));
       // 远程文件只能用那台机器自己的程序打开，这里没有那条通路 —— 明说打不开，不去本机
       // 解析一个同名路径（宿主 2026-12-19）。
       if (sidOfOrigin(origin) !== null) return { ok: false, error: "remote_unsupported" };
@@ -2202,7 +2203,7 @@ function main() {
       // has to guess at.
       const sessionId = payload?.sessionId;
       if (sessionId) {
-        if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
+        if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
         const sessionCwd = resolveSessionCwd(sessionId) || DEFAULT_CWD;
         let conn = connManager?.get(sessionId);
         if (!conn || !conn.connected) {
@@ -2565,9 +2566,9 @@ function main() {
       // it now stands. A failure is reported rather than thrown across IPC: a rejected
       // invoke becomes an unhandled rejection in the renderer (the same guard
       // `emrg:cancel` keeps).
-      if (!validateSessionId(sessionId)) return { ok: false, error: "invalid session_id" };
+      if (!validateSessionId(sessionId)) return { ok: false, error: desktopMessage("invalid session_id") };
       if (typeof requestId !== "string" || requestId.length < 1 || requestId.length > 64) {
-        return { ok: false, error: "invalid request_id" };
+        return { ok: false, error: desktopMessage("invalid request_id") };
       }
       try {
         const res = await requireConn().sendCommandAndWait(
@@ -2670,7 +2671,7 @@ function main() {
   // 同步取可用连接（未连 → 抛错，与旧 `if (!client?.connected) throw` 语义一致）。
   function requireConn() {
     const c = activeConn();
-    if (!c || !c.connected) throw new Error("daemon not connected");
+    if (!c || !c.connected) throw new Error(desktopMessage("daemon not connected"));
     return c;
   }
 
@@ -3171,7 +3172,7 @@ function main() {
     });
     contents.on("context-menu", (_event, params) => {
       Menu.buildFromTemplate([
-        { label: "Inspect", click: () => contents.inspectElement(params.x, params.y) },
+        { label: personal?.appearance().lang==="ru" ? "Исследовать элемент" : "Inspect", click: () => contents.inspectElement(params.x, params.y) },
       ]).popup();
     });
   }
@@ -3191,6 +3192,7 @@ function main() {
         // 一个监听器也不装；主进程也不采信页面的话，只认自己记着的那个地址。远程页面因此
         // 既拿不到界面，也发不出消息，browser-policy.js 那条边界没有松。
         preload: path.join(__dirname, "annotation-preload.js"),
+        additionalArguments: personal?.appearance().lang==="ru" ? ["--emrg-anno-ru"] : [],
       },
     });
     applyBrowserPolicy(browserSession, view.webContents);

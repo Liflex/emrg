@@ -8,10 +8,16 @@ checks and brings it to **Изменения** (Changes). Your chats stay availa
 You can comment, request another pass, defer, reject or accept a specific revision.
 GitHub issues, votes and pull requests are optional.
 
+## What makes this fork different
+
+- **The owner decides.** The agent can prepare a requested edit, a self-improvement or an upstream adaptation. Approval applies to the revision you reviewed. Send conditions and feedback back to the agent for another pass.
+- **Public code, local profile.** The fork publishes source and optional panels. Chat history, keys and model choices stay on your machine. The provider you configure receives the request and the context you share.
+- **A working Git checkout.** Local changes, publishing to this fork and contributing upstream are independent decisions. Personal modules stay in Liflex.
+
 ## Start
 
 Use the [Windows guide](docs/windows-fork.md) to create the **EMRG Liflex** shortcut. The shortcut opens EMRG's original dark React workspace from this Git checkout. Vite transforms the TSX in memory when Electron starts. No installer or manual build is needed. Accepting an update switches the same clean folder to a local branch.
-Open **Settings → Провайдеры и модели** or the ⇄ button on the left. In **Провайдеры**, enter an OpenAI-compatible base URL, model names and an optional API key.
+Russian is the default language. Choose **Настройки → Оформление → Язык** to change it. Open the ⇄ button on the left. In **Провайдеры**, enter an OpenAI-compatible base URL, model names and an optional API key.
 Pick separate defaults for chats and improvement. Model choices are local. Each selected
 endpoint receives the request and its context. Switching a chat model affects the next turn.
 
@@ -33,8 +39,11 @@ endpoint receives the request and its context. Switching a chat model affects th
   cross-session delivery tools and timer are inactive in this profile.
 - Install [optional panels](docs/modules.md) from the public fork. Preview drafts locally. Commit the panel locally before enabling it.
   Personal additions stay separate from proposals for the original project.
-- A supported update waits for active work, then reconnects the window. Rollback keeps
-  current chat records. Inspect the diff before approving code that will run as your user.
+## Applying updates
+
+The controller waits for active work to finish. React updates load in the open window. Electron host changes relaunch the window automatically and restore the session, composer drafts, editor tabs and pending review comments. Finish pending attachments and forms, and close idle terminal tabs before switching. Rollback keeps chat history.
+
+Commit manual UI edits locally and choose **Изменения → Перечитать исходники**. Inspect the diff before approving code that runs as your user.
 
 This is a development build. See [commands and limits](docs/fork-reference.md),
 [verification](docs/fork-acceptance.md) and [architecture](docs/fork-architecture.md).

@@ -1493,4 +1493,6 @@ export const EN_DICT: Record<string, string> = {
 };
 
 /** Merged dicts keyed by locale (mirrors vanilla DICTS shape) */
-export const DICTS: Record<string, Record<string, string>> = { zh: ZH_DICT, en: EN_DICT };
+import { RU_DICT } from "./i18n-ru";
+export { RU_DICT };
+export const DICTS: Record<string, Record<string, string>> = { zh: ZH_DICT, en: EN_DICT, ru: RU_DICT };

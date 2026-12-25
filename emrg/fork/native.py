@@ -304,7 +304,7 @@ class DesktopServer(EmrgServer):
             try:
                 self.runtime.profiles.select(scope, provider, model)
             except ValueError:
-                await self._send(ws, dict(error="Unknown local model", session_id=session_id))
+                await self._send(ws, dict(error="Локальная модель не найдена", session_id=session_id))
                 return
         if session_id:
             frame = self._set_session_model(session_id, cwd, model_name)
@@ -340,10 +340,10 @@ class DesktopServer(EmrgServer):
                 "get_config", "set_config", "put_profile", "delete_profile", "switch_profile",
                 "init_auto_evolve", "shutdown", "check_update", "skills_update", "skills_install",
                 "skills_available", "set_mcp", "task_vibe_check", "deliver"}):
-            return await self._send(ws, dict(error="Unavailable in local mode", session_id=msg.get("session_id")))
+            return await self._send(ws, dict(error="Недоступно в локальном режиме", session_id=msg.get("session_id")))
         if kind in {"terminal_open", "compact", "save_attachment", "save_image", "write_file"}:
             if self.runtime.activity.draining:
-                return await self._send(ws, dict(error="Updating EMRG"))
+                return await self._send(ws, dict(error="Идёт обновление EMRG"))
             ticket = self.runtime.activity.enter(kind)
             try:
                 return await super()._process_message(msg, ws)

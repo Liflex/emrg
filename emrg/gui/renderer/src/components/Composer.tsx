@@ -322,7 +322,7 @@ export function Composer({
   insertRequest = null,
   sendRequest = null,
 }: ComposerProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   // 队列摘要（issue #3204 要求 4）画的是 daemon `inbox` 帧的那一条队列：整条队列连同
   // 每条的 `position` 与 `preview` 都在帧里，客户端不再自己记一份。签名只在这些东西
   // 变化时才变：打字、流式输出、工具行都不会让它变，所以这个订阅不会把每个 delta 变成
@@ -752,7 +752,7 @@ export function Composer({
       }
       const n = pendingRef.current.length + 1;
       const stem = file.name ? file.name.replace(/\.[^.]+$/, "") : "";
-      const display = stem ? toSafeImageLabel(stem) : `Image ${n}`;
+      const display = stem ? toSafeImageLabel(stem) : lang === 'ru' ? `Изображение ${n}` : `Image ${n}`;
       let res: SaveImageResult;
       try {
         res = await saveRef.current({ sessionId: currentSid, data: b64, label: display, mime });

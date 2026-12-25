@@ -29,6 +29,14 @@ selection survive restart. The controller advances the deadline before dispatch 
 skips missed slots and topics already waiting for review. Disabling the schedule
 does not interrupt a running turn.
 
+## Languages
+
+The Liflex desktop defaults to Russian. The settings page writes the appearance preference
+to the local window profile. The React provider also stores the choice on the application
+origin for immediate changes. The system option uses the Windows locale. The Russian
+dictionary matches the upstream keys and substitution fields. Provider names, commands,
+file contents and model output are not translated.
+
 ## Live source
 
 The shortcut points to the checkout's Python interpreter and bootstrap. It passes

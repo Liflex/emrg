@@ -465,9 +465,11 @@ export function momentSelector(seconds: number): string {
 }
 
 /** The names of the objects inside the box, as one line — or `""` when the page named none. */
+import {getLocale} from './i18n';
 export function insideLine(names: readonly string[]): string {
   const clean = names.map((n) => n.trim()).filter((n) => n.length > 0).slice(0, 8);
   if (clean.length === 0) return "";
+  if(getLocale()==="ru") return `В области — ${clean.map(n=>`\`${n}\``).join(", ")}`;
   return `框内：${clean.map((n) => `\`${n}\``).join("、")}`;
 }
 

@@ -19,9 +19,15 @@ interface ErrorBoundaryState {
   info: ErrorInfo | null;
 }
 
+import {getLocale} from '../lib/i18n';
 const MAX_SUMMARY = 500;
 
 const FALLBACK_DICTS: Record<string, Record<string, string>> = {
+  ru: {
+    "errorBoundary.title": "Ошибка интерфейса",
+    "errorBoundary.copy": "Скопировать ошибку",
+    "errorBoundary.reload": "Перезагрузить",
+  },
   zh: {
     "errorBoundary.title": "渲染器出错",
     "errorBoundary.copy": "复制错误",
@@ -35,10 +41,7 @@ const FALLBACK_DICTS: Record<string, Record<string, string>> = {
 };
 
 function fallbackT(key: string): string {
-  const lang =
-    typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("zh")
-      ? "zh"
-      : "en";
+  const lang = getLocale();
   return FALLBACK_DICTS[lang]?.[key] ?? key;
 }
 

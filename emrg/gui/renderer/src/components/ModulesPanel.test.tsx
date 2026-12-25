@@ -21,7 +21,7 @@ it('explains dependencies and allows revocation while suspended',()=>{
   }}}><ModulesPanel/></ForkContext.Provider>)
   expect(screen.getByText('Разрешить и включить')).toBeDisabled()
   fireEvent.click(screen.getByText('Предпросмотр без включения'))
-  expect(screen.getByText('generation · 7')).toBeInTheDocument()
+  expect(screen.getByText('Поколение · 7')).toBeInTheDocument()
   expect(screen.getByText('Сначала отключите child')).toBeInTheDocument()
   expect(screen.getByText('Отключить')).toBeDisabled()
   fireEvent.click(screen.getByText('Отозвать разрешение'))

@@ -4,6 +4,7 @@ import { act, render, screen } from "@testing-library/react";
 import {
   DICTS,
   EN_DICT,
+  RU_DICT,
   ZH_DICT,
   I18nProvider,
   detectLocale,
@@ -28,7 +29,7 @@ describe("detectLocale", () => {
     expect(detectLocale("ja-JP")).toBe("en");
   });
   it("无参（缺省 navigator.language）→ en 或 zh 之一，不抛错", () => {
-    expect(["zh", "en"]).toContain(detectLocale());
+    expect(["zh", "en", "ru"]).toContain(detectLocale());
   });
 });
 
@@ -63,7 +64,7 @@ describe("getLocale / setLocale（localStorage 覆盖）", () => {
 
   it("无覆盖 → 跟随系统检测", () => {
     // jsdom 默认 en-US；显式断言 getLocale 返回合法值即可
-    expect(["zh", "en"]).toContain(getLocale());
+    expect(["zh", "en", "ru"]).toContain(getLocale());
   });
 
   it("setLocale 持久化到 localStorage 并立即生效", () => {
@@ -81,7 +82,7 @@ describe("getLocale / setLocale（localStorage 覆盖）", () => {
     setLocale("en");
     setLocale("");
     const l = getLocale();
-    expect(["zh", "en"]).toContain(l);
+    expect(["zh", "en", "ru"]).toContain(l);
   });
 });
 
@@ -129,6 +130,11 @@ describe("I18nProvider 跟着存储换语言（issue #3255）", () => {
     });
     // 存储写了 zh，屏幕必须跟着换。只问 navigator 的那版实现到这里仍读英文。
     expect(screen.getByTestId("locale-probe").textContent).toBe("＋ 新对话");
+    act(()=>{setLocale("ru")});
+    expect(screen.getByTestId("locale-probe").textContent).toBe("＋ Новый чат");
+    expect(document.documentElement.lang).toBe("ru");
+    expect(localStorage.getItem(LOCALE_KEY)).toBe("ru");
+    expect(getLocale()).toBe("ru");
     act(() => {
       setLocale("");
     });
@@ -260,7 +266,7 @@ describe("词典完整性守卫（防漂移）", () => {
     expect(zhKeys.length).toBeGreaterThan(700);
     expect(zhKeys.sort()).toEqual(enKeys.sort());
     // DICTS 聚合结构
-    expect(Object.keys(DICTS)).toEqual(["zh", "en"]);
+    expect(Object.keys(DICTS)).toEqual(["zh", "en", "ru"]);
   });
   /**
    * issue #3078 第 8 条：打错的指令要说「没有这条指令」并指出 `/` 能看全部——旧措辞
@@ -303,4 +309,22 @@ describe("词典完整性守卫（防漂移）", () => {
       expect(placeholder).toContain("Option+Enter");
     }
   });
+});
+describe("Русский интерфейс", () => {
+  it("поддерживает оба варианта регионального кода", () => {
+    expect(detectLocale("ru-RU")).toBe("ru");
+    expect(detectLocale("RU_ru")).toBe("ru");
+    expect(detectLocale("rue")).toBe("en");
+  });
+
+  it("содержит все подписи и сохраняет переменные исходного словаря", () => {
+    const placeholders=(s:string)=>s.match(/\{[a-zA-Z0-9_]+\}/g)?.sort()??[];
+    expect(Object.keys(RU_DICT).sort()).toEqual(Object.keys(EN_DICT).sort());
+    for(const [key,english] of Object.entries(EN_DICT)){
+      expect(RU_DICT[key]?.trim(),key).toBeTruthy();
+      expect(RU_DICT[key],key).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(placeholders(RU_DICT[key]),key).toEqual(placeholders(english));
+    }
+  });
+
 });

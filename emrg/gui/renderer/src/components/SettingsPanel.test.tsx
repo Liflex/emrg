@@ -284,6 +284,12 @@ describe("SettingsPanel", () => {
     const spy = vi.spyOn(i18n, "setLocale").mockImplementation((l): i18n.Locale => (l === "" ? "zh" : l));
     await screen.findByTestId("settings-tab-appearance");
     fireEvent.click(screen.getByTestId("settings-tab-appearance"));
+    fireEvent.click(screen.getByTestId("lang-ru"));
+    expect(spy).toHaveBeenCalledWith("ru");
+    await waitFor(() => {
+      const last = calls.saveSettings[calls.saveSettings.length - 1]?.[0] as { lang?: string };
+      expect(last.lang).toBe("ru");
+    });
     fireEvent.click(screen.getByTestId("lang-zh"));
     expect(spy).toHaveBeenCalledWith("zh");
     await waitFor(() => {

@@ -258,6 +258,16 @@ export const SEARCH_PHRASES_ZH: Record<string, string> = {
 
 /** The phrase table for one interface language. */
 function phrasesFor(uiLang: string | undefined): Record<string, string> {
+  if(uiLang==="ru") return {
+    Find:"Найти", Replace:"Заменить", next:"Далее", previous:"Назад", all:"Все",
+    "match case":"Учитывать регистр", "by word":"Слово целиком", regexp:"Регулярное выражение",
+    replace:"Заменить", "replace all":"Заменить всё", close:"Закрыть",
+    "current match":"Текущее совпадение", "on line":"в строке", "Go to line":"Перейти к строке",
+    go:"Перейти", "replaced $ matches":"Заменено совпадений — $",
+    "replaced match on line $":"Выполнена замена в строке $", "No results":"Ничего не найдено",
+    "Fold line":"Свернуть строку", "Unfold line":"Развернуть строку", "to":"до",
+    "Toggle fold":"Свернуть или развернуть", "Folded lines":"Свёрнутые строки",
+  };
   return uiLang === "en" ? {} : SEARCH_PHRASES_ZH;
 }
 

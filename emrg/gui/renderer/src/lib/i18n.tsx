@@ -19,21 +19,23 @@ interface I18nContextValue {
 export const LOCALE_KEY = "emrg.locale";
 /** setLocale 后广播给 I18nProvider 的事件（localStorage 写入本身不触发 React 重渲染） */
 export const LOCALE_CHANGED_EVENT = "emrg:locale-changed";
-export type Locale = "zh" | "en";
+export type Locale = "zh" | "en" | "ru";
 
 /** 完整词典（373 keys，zh/en 严格对齐）——由 vanilla i18n.js 机械生成，见 ./i18n-dicts.ts */
-export { DICTS, ZH_DICT, EN_DICT } from "./i18n-dicts";
+export { DICTS, ZH_DICT, EN_DICT, RU_DICT } from "./i18n-dicts";
 
 /** React 骨架专属 key（vanilla 词典无此分区；Batch 2+ 聊天区落地后并入组件词典） */
 const SHELL_DICT: Record<string, Record<string, string>> = {
-  zh: {},
-  en: {},
+  zh: { "nav.label": "导航", "resize.hint": "拖动调整大小，双击重置" },
+  en: { "nav.label": "Navigation", "resize.hint": "Drag to resize · double-click to reset" },
+  ru: { "nav.label": "Навигация", "resize.hint": "Потяните для изменения размера. Двойной щелчок вернёт исходный размер" },
 };
 
 /** 默认全词典 = vanilla 373 keys + React 骨架扩展 */
 export const DEFAULT_DICTS: Record<string, Record<string, string>> = {
   zh: { ...DICTS.zh, ...SHELL_DICT.zh },
   en: { ...DICTS.en, ...SHELL_DICT.en },
+  ru: { ...DICTS.ru, ...SHELL_DICT.ru },
 };
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -42,6 +44,7 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 export function detectLocale(lang?: string): Locale {
   try {
     const l = (lang ?? (typeof navigator !== "undefined" ? navigator.language : "")) || "";
+    if (/^ru(?:[-_]|$)/i.test(l)) return "ru";
     return /^zh/i.test(l) ? "zh" : "en";
   } catch {
     return "zh";
@@ -60,7 +63,8 @@ function resolveLocale(lang?: string): Locale {
   } catch {
     /* ignore */
   }
-  if (saved === "zh" || saved === "en") return saved;
+  if (saved === "zh" || saved === "en" || saved === "ru") return saved;
+  if (saved === null && !lang && typeof window !== "undefined" && window.liflex) return "ru";
   return detectLocale(lang);
 }
 
@@ -127,6 +131,7 @@ export function I18nProvider({
     window.addEventListener(LOCALE_CHANGED_EVENT, onChange);
     return () => window.removeEventListener(LOCALE_CHANGED_EVENT, onChange);
   }, [lang]);
+  useEffect(() => { document.documentElement.lang = locale; }, [locale]);
   const value = useMemo<I18nContextValue>(() => {
     const dict = { ...(DEFAULT_DICTS[locale] ?? DEFAULT_DICTS.en), ...(dicts?.[locale] ?? {}) };
     return {

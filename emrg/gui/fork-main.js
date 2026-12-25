@@ -63,15 +63,64 @@ if (!rootArg) {
     pathToFileURL(path.join(__dirname,'renderer','dist','index.html')).href
   const prefs = path.join(windowDir,'appearance.json')
   function appearance() {
-    try {return JSON.parse(fs.readFileSync(prefs,'utf8'))}
-    catch {return {theme:'dark',lang:'en'}}
+    try {return {lang:'ru',...JSON.parse(fs.readFileSync(prefs,'utf8'))}}
+    catch {return {theme:'dark',lang:'ru'}}
+  }
+  if(appearance().lang==='ru') app.commandLine.appendSwitch('lang','ru')
+  const messages = {
+    "agent directory not writable": "Нет доступа на запись в папку агента",
+    "content must be a string": "Ожидалось текстовое содержимое",
+    "daemon not connected": "Нет связи с локальной службой",
+    "empty title": "Введите название",
+    "invalid agent": "Недопустимый агент",
+    "invalid agent name": "Недопустимое имя агента",
+    "invalid agent path": "Неверный путь к папке агента",
+    "invalid file path": "Неверный путь к файлу",
+    "invalid image path": "Неверный путь к изображению",
+    "invalid images": "Проверьте прикреплённые изображения",
+    "invalid machine_id": "Неверный идентификатор устройства",
+    "invalid memory_id": "Неверный идентификатор записи памяти",
+    "invalid name": "Недопустимое имя",
+    "invalid path": "Неверный путь",
+    "invalid rant message": "Проверьте текст отзыва",
+    "invalid rant timestamp": "Неверное время отзыва",
+    "invalid record_index": "Неверный номер записи",
+    "invalid request_id": "Неверный идентификатор запроса",
+    "invalid sandbox mode": "Недопустимый режим изоляции",
+    "invalid sandbox roots op": "Недопустимое действие с папками",
+    "invalid servers": "Проверьте список серверов",
+    "invalid session_id": "Неверный идентификатор сеанса",
+    "invalid sids": "Проверьте список сеансов",
+    "invalid status": "Недопустимое состояние",
+    "invalid task name": "Недопустимое название задачи",
+    "invalid task type": "Недопустимый тип задачи",
+    "invalid template name": "Недопустимое название шаблона",
+    "invalid template prompt": "Проверьте текст шаблона",
+    "invalid terminal command": "Проверьте команду терминала",
+    "invalid text": "Недопустимый текст",
+    "the file is gone from disk": "Файл больше не существует",
+    "the image is gone from disk": "Изображение больше не существует",
+    "protected system agent": "Системный агент защищён от изменений",
+    "invalid image data": "Повреждены данные изображения",
+    "invalid label": "Недопустимая подпись",
+    "invalid mime": "Неверный тип данных",
+    "unsupported image type": "Этот формат изображения не поддерживается",
+    "invalid file name": "Недопустимое имя файла",
+    "no file data reached the main process": "Не удалось получить содержимое файла",
+    "no file path for this attachment": "Не указан путь к вложению",
+    "not a regular file": "Выберите обычный файл"
   }
   module.exports = {
     page, repo:cfg.repo, appearance,
+    message(text) {
+      if(appearance().lang!=='ru' || typeof text!=='string') return text
+      const key=Object.keys(messages).find(k=>text===k || text.startsWith(k+' ') || text.startsWith(k+':'))
+      return key ? messages[key]+text.slice(key.length) : text
+    },
     save(patch) {
       const current = appearance()
       if(['light','dark','system'].includes(patch.theme)) current.theme=patch.theme
-      if(['','en','zh'].includes(patch.lang)) current.lang=patch.lang
+      if(['','en','zh','ru'].includes(patch.lang)) current.lang=patch.lang
       fs.writeFileSync(prefs,JSON.stringify(current))
       return {ok:true}
     },
@@ -86,7 +135,7 @@ if (!rootArg) {
         panel=cfg.source ? await require('./fork-source-window').sourceWindow({
           app,safeStorage,persist,repo:cfg.repo,dir:windowDir,getWindow,request,build:sourceRenderer,serve
         }) : guardWindow(request,null)
-      } catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
+      } catch(e) {dialog.showErrorBox('EMRG','Не удалось открыть интерфейс. Проверьте исходники и зависимости.\n'+e.message);app.quit();throw e}
       module.exports.canSend = async sid=>{
         const reply = await request('can_send',{sid})
         if(reply.status==='offline') throw new Error('Восстанавливаем связь с EMRG. Повторите отправку.')
@@ -95,7 +144,7 @@ if (!rootArg) {
       }
       module.exports.sessionPath = async (cwd,sid)=>{
         const result = await request('session_path',{cwd,sid})
-        if(result.status!=='ok') throw new Error('Session storage temporarily unavailable')
+        if(result.status!=='ok') throw new Error('Хранилище сеансов временно недоступно.')
         return result.path
       }
       const allowed=new Set(['badge','snapshot','provider','select','remove_rule','module','improve','unschedule','upstream','upstream_daily',

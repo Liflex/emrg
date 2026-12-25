@@ -48,6 +48,7 @@
 
 const { ipcRenderer } = require("electron");
 
+const russian = typeof process !== "undefined" && process.argv?.includes("--emrg-anno-ru");
 const UI_ATTR = "data-emrg-anno-ui";
 const MARK_ATTR = "data-emrg-anno-mark";
 const BOX_ATTR = "data-emrg-anno-box";
@@ -234,7 +235,7 @@ function buildPanel() {
   gripDots.style.color = "#5f6879";
   const title = document.createElement("span");
   title.className = "title";
-  title.textContent = "批注";
+  title.textContent = russian ? "Заметки" : "批注";
   const count = document.createElement("span");
   count.className = "count";
   const spacer = document.createElement("span");
@@ -242,7 +243,7 @@ function buildPanel() {
   const send = document.createElement("button");
   send.type = "button";
   send.className = "send";
-  send.textContent = "发送";
+  send.textContent = russian ? "Отправить" : "发送";
   send.disabled = true;
   const close = document.createElement("button");
   close.type = "button";
@@ -258,12 +259,12 @@ function buildPanel() {
   textMode.type = "button";
   textMode.className = "mode";
   textMode.dataset.mode = "text";
-  textMode.textContent = "选字";
+  textMode.textContent = russian ? "Текст" : "选字";
   const regionMode = document.createElement("button");
   regionMode.type = "button";
   regionMode.className = "mode";
   regionMode.dataset.mode = "region";
-  regionMode.textContent = "画框";
+  regionMode.textContent = russian ? "Область" : "画框";
   modes.append(textMode, regionMode);
 
   const list = document.createElement("div");
@@ -333,7 +334,7 @@ function main() {
     if (items.length === 0) {
       const hint = document.createElement("p");
       hint.className = "hint";
-      hint.textContent = "在页面上选一段文字，或切到「画框」框住一块";
+      hint.textContent = russian ? "Выделите фрагмент текста или выберите «Область» и обведите часть страницы." : "在页面上选一段文字，或切到「画框」框住一块";
       ui.list.append(hint);
       return;
     }
@@ -361,12 +362,12 @@ function main() {
       const quote = document.createElement("div");
       quote.className = "quote";
       quote.textContent = item.kind === "region"
-        ? (item.exact || `框选（框内 ${item.inside.length} 个对象）`)
+        ? (item.exact || (russian ? `Объектов в области — ${item.inside.length}` : `框选（框内 ${item.inside.length} 个对象）`))
         : item.exact;
 
       const body = document.createElement("textarea");
       body.value = item.body;
-      body.placeholder = "这条批注要说什么";
+      body.placeholder = russian ? "Добавьте комментарий" : "这条批注要说什么";
       body.addEventListener("input", () => {
         item.body = body.value;
         ui.send.disabled = !items.some((i) => i.body.trim().length > 0);
@@ -378,7 +379,7 @@ function main() {
       if (item.kind === "region" && item.exact && item.inside.length) {
         const inside = document.createElement("div");
         inside.className = "inside";
-        inside.textContent = `框内：${item.inside.join("、")}`;
+        inside.textContent = russian ? `В области — ${item.inside.join(", ")}` : `框内：${item.inside.join("、")}`;
         card.append(inside);
       }
       card.append(body);

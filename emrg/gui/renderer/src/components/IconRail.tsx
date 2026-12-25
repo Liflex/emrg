@@ -144,7 +144,7 @@ export function IconRail({ activeView, onSwitchView, children, connected = false
     <nav
       className="icon-rail"
       data-testid="side-nav"
-      aria-label="Navigation"
+      aria-label={t("nav.label")}
       style={{ width: RAIL_WIDTH }}
     >
       <div className="rail-mark" data-testid="rail-mark">

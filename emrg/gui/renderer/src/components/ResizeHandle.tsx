@@ -23,6 +23,7 @@ export interface ResizeHandleProps {
   onReset: () => void;
 }
 
+import { useI18n } from '../lib/i18n';
 export function ResizeHandle({ side, width, bounds, onResize, onReset }: ResizeHandleProps) {
   const [dragging, setDragging] = useState(false);
   const horizontal = side === "bottom";
@@ -64,6 +65,7 @@ export function ResizeHandle({ side, width, bounds, onResize, onReset }: ResizeH
     };
   }, [dragging, side, horizontal]);
 
+  const { t } = useI18n();
   return (
     <div
       className={`col-handle col-handle-${side}${dragging ? " dragging" : ""}`}
@@ -71,7 +73,7 @@ export function ResizeHandle({ side, width, bounds, onResize, onReset }: ResizeH
       role="separator"
       aria-orientation={horizontal ? "horizontal" : "vertical"}
       style={horizontal ? { height: HANDLE_WIDTH } : { width: HANDLE_WIDTH }}
-      title={/* the same promise the double-click keeps */ "Drag to resize · double-click to reset"}
+      title={t("resize.hint")}
       onMouseDown={(e) => {
         e.preventDefault();
         start.current = { x: e.clientX, y: e.clientY, w: width };

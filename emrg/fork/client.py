@@ -47,7 +47,7 @@ def main():
 
 def cli(send):
     sid = "main"
-    print("/chat ID   /model PROVIDER MODEL   /changes   /decide ID REV VERSION ACTION   /status   /quit")
+    print("/chat <сеанс>   /model <провайдер> <модель>   /changes   /decide <номер> <редакция> <версия> <действие>   /status   /quit")
     while True:
         try:
             line = input(sid+"> ").strip()

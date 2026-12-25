@@ -6,6 +6,9 @@ import {PickModel,ProvidersPanel} from './ProvidersPanel'
 import {ForkContext} from '../lib/forkContext'
 import {forkRequest,type Data,type Snapshot} from '../lib/forkProtocol'
 
+const jobNames:Record<string,string>={chat:'Ответ в чате',terminal:'Терминал',cycle:'Самоулучшение',recheck:'Повторная проверка',
+  revise:'Доработка',condition:'Проверка условия',compact:'Сжатие истории',save_image:'Сохранение изображения',
+  save_attachment:'Сохранение вложения',write_file:'Запись файла',improve:'Подготовка изменений'}
 const tabs = ['Изменения','Провайдеры','Модули']
 
 const upstreamStatus:Record<string,string>={
@@ -122,7 +125,7 @@ export function ForkPanel({sid}:{sid:string|null}){
             <button disabled={data.draining} onClick={()=>call('reload_source',{generation:active.generation})}>Перечитать исходники</button>
             {active.previous&&<button disabled={data.draining||offline} onClick={()=>back?void call('rollback',back).then(()=>rollback(undefined)):rollback(active)}>
               {back?'Подтвердить откат на '+back.previous?.slice(0,9):'Откатить версию'}</button>}
-            <small role="status">{upstreamStatus[data.upstream_status??'']} {data.jobs.filter(job=>job!=='upstream').join(' · ')}</small>
+            <small role="status">{upstreamStatus[data.upstream_status??'']} {data.jobs.filter(job=>job!=='upstream').map(job=>jobNames[job]??'Фоновая задача').join(' · ')}</small>
           </div>
           {data.schedule&&<p>Ежедневно · {data.schedule.paths.join(', ')} <button onClick={()=>call('unschedule')}>Выключить расписание</button></p>}
           {data.errors.length>0&&<p className="fail">{data.errors.at(-1)}</p>}

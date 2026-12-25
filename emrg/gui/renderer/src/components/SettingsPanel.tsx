@@ -1649,7 +1649,7 @@ export function SettingsPanel({
               <label>
                 <span>{t("settings.groupLanguage")}</span>
                 <div className="theme-options" data-testid="lang-options">
-                  {(["", "zh", "en"] as const).map((loc) => (
+                  {(["", "ru", "zh", "en"] as const).map((loc) => (
                     <button
                       key={loc || "system"}
                       type="button"
@@ -1662,7 +1662,7 @@ export function SettingsPanel({
                         void persistAppearance({ lang: loc });
                       }}
                     >
-                      {t(
+                      {loc === "ru" ? "Русский" : t(
                         loc === "" ? "settings.langFollowSystem" : loc === "zh" ? "settings.langZh" : "settings.langEn",
                       )}
                     </button>
