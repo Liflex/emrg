@@ -1,0 +1,59 @@
+import {useContext,useState} from 'react'
+import {ForkContext} from '../lib/forkContext'
+
+export function PickModel({scope,label}:{scope:string;label:string}){
+  const {data,call}=useContext(ForkContext)
+  const choice=data.choices.find(x=>x.scope===scope)
+  return <label>{label}<select aria-label={label} value={choice?JSON.stringify([choice.provider,choice.model]):''}
+    onChange={e=>{
+      const [provider,model]=JSON.parse(e.target.value)
+      void call('select',{scope,provider,model})
+    }}>
+    <option value="" disabled>{scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
+    {data.providers.flatMap(p=>p.models.map(model=>{
+      const key=JSON.stringify([p.id,model])
+      return <option key={key} value={key}>{p.id} / {model}</option>
+    }))}
+  </select></label>
+}
+
+export function ProvidersPanel(){
+  const {data,call}=useContext(ForkContext)
+  const [id,select]=useState('')
+  const item=data.providers.find(p=>p.id===id)
+  const [notice,setNotice]=useState('')
+  return <div className="settings"><article>
+    <h2>Выбор моделей</h2>
+    <p>Провайдер получает запрос и контекст задачи. Смена модели действует со следующего хода.</p>
+    <PickModel scope="default" label="Новые чаты"/>
+    <PickModel scope="background" label="Самоулучшение"/>
+    <p>Профили хранятся на этом компьютере. Ключи защищены учётной записью Windows.</p>
+  </article><article>
+    <h2>Провайдер</h2>
+    <div className="line"><button onClick={()=>select('')}>＋ Новый</button>
+    {data.providers.map(p=><button key={p.id} aria-pressed={p.id===id} onClick={()=>select(p.id)}>{p.id}</button>)}</div>
+    <form key={id} onSubmit={async e=>{
+      e.preventDefault()
+      const form=e.currentTarget
+      const f=new FormData(form)
+      const secret=String(f.get('secret')||'')
+      const provider={id:f.get('id'),url:f.get('url'),models:String(f.get('models')).split(',').map(s=>s.trim()),
+        context_window:Number(f.get('limit')),vision:f.has('vision')}
+      const reply=await call('provider',{provider,secret:secret||(f.has('clear')?'':null)})
+      if(reply.status==='ok'){
+        form.reset()
+        select(String(provider.id))
+        setNotice('Профиль сохранён')
+      }else setNotice('Проверьте адрес, модели и ключ. Для смены адреса повторно укажите ключ.')
+    }}>
+      <label>Имя<input required name="id" readOnly={!!item} pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]*" placeholder="local" defaultValue={item?.id}/></label>
+      <label>Адрес API<input required type="url" name="url" placeholder="http://127.0.0.1:11434/v1" defaultValue={item?.url}/></label>
+      <label>Модели через запятую<input required name="models" defaultValue={item?.models.join(', ')}/></label>
+      <label>Ключ API<input autoComplete="new-password" name="secret" type="password" placeholder={item?.has_key?'Сохранён':'Необязателен'}/></label>
+      {item?.has_key&&<label><input type="checkbox" name="clear"/>Удалить ключ</label>}
+      <label>Контекст в токенах<input required type="number" min="1" name="limit" defaultValue={item?.context_window??131072}/></label>
+      <label><input type="checkbox" name="vision" defaultChecked={item?.vision}/>Поддержка изображений</label>
+      <button className="primary">Сохранить</button> <output>{notice}</output>
+    </form>
+  </article></div>
+}
