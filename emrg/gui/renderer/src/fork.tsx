@@ -17,6 +17,7 @@ function App(){
   const [error,warn]=useState('')
   const [offline,disconnect]=useState(false)
   const [order,orderMode]=useState('send')
+  const [daily,repeat]=useState(false)
   const [paths,scope]=useState('')
   const [sending,busy]=useState(false)
   const [confirm,rollback]=useState(false)
@@ -77,6 +78,10 @@ function App(){
       {(data.draining||data.jobs.length>0||offline)&&<div className="banner">
         {offline?'Восстанавливаем соединение…':data.draining?'Ожидаем завершения задач':'В работе'} · {data.jobs.join(', ')}</div>}
       {error&&<div className="banner fail" role="alert">{error}</div>}
+      {tab===1&&data.schedule&&<div className="banner line">
+        Ежедневный цикл · {data.schedule.paths.join(', ')} · {new Date(data.schedule.due*1000).toLocaleString('ru')}
+        <button onClick={()=>call('unschedule')}>Выключить расписание</button>
+      </div>}
       {tab===1&&data.errors.length>0&&<div className="banner">{data.errors.at(-1)}</div>}
       {tab===0?<><div className="feed">
         {!messages.length&&<div className="empty">
@@ -95,8 +100,9 @@ function App(){
           busy(true)
           try{
             const r=order==='send'?await call('send',{sid,body:draft}):await call('improve',{
-              kind:order,dialog:sid,feedback:draft,paths:paths.split(',').map(p=>p.trim()).filter(Boolean)})
+              kind:order,dialog:sid,daily:order==="feedback"&&daily,feedback:draft,paths:paths.split(',').map(p=>p.trim()).filter(Boolean)})
             if(r.status==='ok'){
+              repeat(false)
               localStorage.removeItem('draft/'+sid)
               if(localStorage.getItem('chat')===sid||!localStorage.getItem('chat'))write('')
               if(order!=='send')go(1)
@@ -105,6 +111,10 @@ function App(){
         }}>
           {order!=='send'&&<label>Файлы для фоновой модели · через запятую
             <input required value={paths} onChange={e=>scope(e.target.value)} placeholder="emrg/agent.py"/></label>}
+          {order==='feedback'&&!data.schedule&&<label>
+            <input type="checkbox" checked={daily} onChange={e=>repeat(e.target.checked)}/>
+            Повторять каждые 24 часа с этими файлами и выбранной фоновой моделью
+          </label>}
           <textarea aria-label="Сообщение" disabled={sending} value={draft} placeholder="Напишите сообщение…"
             onKeyDown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.nativeEvent.isComposing){
               e.preventDefault();e.currentTarget.form?.requestSubmit()

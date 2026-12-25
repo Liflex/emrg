@@ -18,11 +18,13 @@ set keys, review diffs, request an update, enable panels or roll back. Never pas
 отметьте файлы и оставьте только пояснение к исключению. Иные условия формулируйте
 без отметок. Полученная правка потребует повторного просмотра.
 
+One daily cycle can be enabled in the composer. It sends the same feedback and the current contents of the specified files to the configured background model. Stop it in Changes.
+
 ## Current limits / Ограничения
 
 The local client supports streamed text and scoped file proposals. The installation is
 one project. A model change sends prior conversation context to the newly selected model.
-The original terminal tools, remote access, attachments, automatic background scheduling,
+The original terminal tools, remote access, attachments,
 arbitrary MCP plugins and external publication are outside the active interface.
 Changes to dependencies, bootstrap and the GUI require a new prepared installation.
 Inspect conflicts and unsupported changes manually. A failed operation may require
@@ -31,7 +33,7 @@ They cannot certify the behaviour of approved code. Back up the entire installat
 
 Установка обслуживает один проект. Смена модели передаёт историю выбранного чата
 новому провайдеру. Доступны потоковый текст и предложения по указанным файлам.
-Фоновый цикл запускается вручную. Полный набор инструментов оригинала, вложения,
+Фоновый цикл можно запустить вручную или повторять каждые 24 часа. Повтор выключается в разделе «Изменения». Полный набор инструментов оригинала, вложения,
 удалённый доступ, произвольные плагины MCP и публикация из окна пока отсутствуют.
 Изменение зависимостей, стартовой программы и интерфейса требует новой подготовки.
 Конфликты и неподдержанные изменения требуют ручного разбора. Изолированная

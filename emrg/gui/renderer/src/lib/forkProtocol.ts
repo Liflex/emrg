@@ -13,6 +13,7 @@ export type Snapshot = Reply & {
   providers:Provider[]; choices:Choice[]; modules:Panel[]; cards:Card[]
   messages:{sid:string;rid:string;body:string;state:string;result:string;partial:string}[]
   active:{generation:number;bundle:string;previous:string|null}
+  schedule?:{feedback:string;paths:string[];due:number}
   jobs:string[]; draining:boolean; errors:string[]
 }
 

@@ -4,6 +4,8 @@ import json
 from multiprocessing.connection import Listener
 from pathlib import Path
 import threading
+import time
+from .schedule import Schedule
 
 from bootstrap.launch import address, settings
 
@@ -28,6 +30,7 @@ class Runtime:
         self.cards = self.control.cards
         self.profiles = Profiles(self.db,Vault(root/"keys"))
         self.activity = Activity()
+        self.schedule = Schedule(self.db)
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules")
         self.repo = Path(cfg["repo"])
         self.delivery = Delivery(self.db,self.activity,self.repo,cfg["initial"],self.modules.active)
@@ -54,7 +57,7 @@ class Runtime:
         cards = [{k:v for k,v in c.items() if k not in ("bundle","work","changes")}
                  for c in self.cards.all()]
         active = self.modules.active()
-        return dict(status="ok",active=self.journal.current(),cards=cards,messages=self.history(),
+        return dict(status="ok",schedule=self.schedule.current(),active=self.journal.current(),cards=cards,messages=self.history(),
                     providers=self.profiles.list_public(),choices=[dict(r) for r in
                         self.db.execute("SELECT * FROM choices")],
                     modules=[dict(m,enabled=m["id"] in active) for m in self.modules.items.values()],
@@ -162,7 +165,13 @@ class Runtime:
             resolve(self.profiles,"background")
             if r["kind"] not in ("feedback","order") or not r["paths"]:
                 raise ValueError("Specify scope")
+            if r.get("daily") is True and r["kind"]=="feedback" and self.schedule.current():
+                return dict(status="busy")
             self.spawn("proposal",lambda:self.improve({**r,"id":None}))
+            if r.get("daily") is True and r["kind"]=="feedback":
+                self.schedule.save(r,time.time())
+        elif op == "unschedule":
+            self.schedule.clear()
         elif op == "rollback":
             if r["generation"] != self.generation or not self.journal.current()["previous"]:
                 return dict(status="stale")
@@ -193,6 +202,14 @@ class Runtime:
         if waiting:
             return await self.delivery.transition(waiting["id"],self.generation)
         self.activity.resume()
+        if not self.activity.live:
+            scheduled = self.schedule.due(time.time())
+            if scheduled and not any(
+                c.get("topic")==scheduled["feedback"] and c["state"] in
+                ("editing","checking","review","waiting","deferred")
+                for c in self.cards.all()
+            ):
+                self.spawn("cycle",lambda:self.improve(scheduled))
         rows = self.history()
         busy = {r["sid"] for r in rows if r["state"]=="started"}
         for row in rows:

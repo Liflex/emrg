@@ -20,3 +20,8 @@ acknowledgement. When work ends the controller verifies the bundle, commits the 
 generation and exits. The supervisor starts it. Readiness follows pipe creation.
 Rollback changes the code pointer and retains current data. Unknown schema versions
 are rejected. See [current limits](fork-reference.md) before trusting a revision.
+
+The owner can opt into a daily repeat for one feedback scope. Its deadline and file
+selection survive restart. The controller advances the deadline before dispatch and
+skips missed slots and topics already waiting for review. Disabling the schedule
+does not interrupt a running turn.

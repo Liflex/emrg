@@ -43,6 +43,13 @@ ENTRY = RENDERER / "main.tsx"
 IMPORT_CSS = re.compile(r"""^\s*import\s+(?:"([^"]+\.css)"|'([^']+\.css)');?\s*$""", re.M)
 
 
+def _entry_sources() -> str:
+    """Scan both Vite entries. Single-entry fixture tests remain valid."""
+    fork = ENTRY.with_name("fork.tsx")
+    sources = [ENTRY, fork] if fork.is_file() else [ENTRY]
+    return "\n".join(p.read_text(encoding="utf-8") for p in sources)
+
+
 def _css_imports(text: str) -> list[str]:
     """Every stylesheet path a side-effect import names, in either quote spelling."""
     return [double or single for double, single in IMPORT_CSS.findall(text)]
@@ -130,7 +137,7 @@ def _read_sheets() -> list[tuple[str, str]]:
     green (measured 2026-11-18 on head `5b0f0be4`). A sheet the entry no longer imports is
     named, and so is an import the renderer does not carry.
     """
-    entry_text = ENTRY.read_text(encoding="utf-8")
+    entry_text = _entry_sources()
     unreadable = _unreadable_css_imports(entry_text)
     assert unreadable == [], (
         f"{ENTRY.name} loads a stylesheet in a shape this guard cannot read, so it would "
@@ -242,7 +249,7 @@ def test_a_stylesheet_the_matcher_cannot_read_is_named_not_dropped() -> None:
 
 def test_the_live_entry_leaves_no_stylesheet_unread() -> None:
     """The entry in this tree: every line that loads a sheet is read by the matcher."""
-    text = ENTRY.read_text(encoding="utf-8")
+    text = _entry_sources()
     assert _unreadable_css_imports(text) == []
     assert len(_css_imports(text)) >= 6
 
@@ -331,7 +338,7 @@ def test_the_renderer_carries_no_stylesheet_the_entry_does_not_import() -> None:
     """The live tree: the imported set and the sheets on disk are the same set, both ways."""
     imported = {
         (ENTRY.parent / rel).resolve()
-        for rel in _local_sheet_imports(ENTRY.read_text(encoding="utf-8"))
+        for rel in _local_sheet_imports(_entry_sources())
     }
     shipped = _shipped_sheets()
     assert shipped - imported == set(), sorted(str(p) for p in shipped - imported)
