@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react'
-import {initial,useWindowPart,refreshWindow,pending as waiting} from '../lib/windowHandoff'
+import {initial,useWindowPart,windowRendered,refreshWindow,pending as waiting} from '../lib/windowHandoff'
 import {ChangesPanel} from './ChangesPanel'
 import {ModulesPanel} from './ModulesPanel'
 import {PickModel,ProvidersPanel} from './ProvidersPanel'
@@ -19,7 +19,6 @@ export function ForkPanel({sid}:{sid:string|null}){
   const [saved]=useState(()=>initial('panel',{open:false,tab:0,expanded:false,paths:'',feedback:'',kind:'order',daily:false}))
   const [tab,go]=useState(saved.tab)
   const [progress,notify]=useState(waiting)
-  const ready=useRef(false)
   const proposal=useRef<HTMLFormElement>(null)
   const [notice,warn]=useState('')
   const [offline,disconnect]=useState(false)
@@ -50,10 +49,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       if(seq!==request.current)return
       disconnect(reply.status!=='ok')
       if(reply.status!=='ok')return
-      if(!ready.current){
-        ready.current=true
-        void forkRequest('window_ready').catch(()=>{})
-      }
+      requestAnimationFrame(()=>{void windowRendered().catch(()=>{})})
       setChanged(!!reply.sourceChanged)
       if(reply.sourceChanged) void refreshWindow(reply.active?.generation??reply.generation,notify)
       if(open){

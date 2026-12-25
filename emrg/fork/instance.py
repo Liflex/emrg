@@ -49,6 +49,7 @@ class Runtime:
         self.errors = []
         self.partial = {}
         self.pending_switch = None
+        self.window_lease = None
         self.quit = False
         self.journal.recover()
         if self.delivery.source:
@@ -212,6 +213,35 @@ class Runtime:
         else:
             self.upstream_status = "unchanged"
 
+    def window_busy(self):
+        if self.window_lease and time.monotonic() >= self.window_lease[1]:
+            self.window_lease = None
+            self.activity.resume()
+        return self.window_lease is not None
+
+    def window_transition(self, r):
+        # Runs in the same event loop as tick and native admission. No await
+        # between validating idleness and closing admission to new roots.
+        active = self.journal.current()
+        if (not self.delivery.source or r.get("desktop") is not True or
+                r.get("generation") != self.generation or active["phase"] != "running" or
+                r.get("bundle") != active["bundle"]):
+            return dict(status="stale")
+        if r["op"] == "window_release":
+            if not self.window_busy() or self.window_lease[0] != r.get("ticket"):
+                return dict(status="stale")
+            self.window_lease = None
+            self.activity.resume()
+            return dict(status="ok")
+        if not time.time()*1000 < r.get("expires", 0) <= time.time()*1000 + 10000:
+            return dict(status="stale")
+        if (self.window_busy() or self.pending_switch or self.activity.draining or
+                self.activity.blockers() or any(c["state"] == "waiting" for c in self.cards.all())):
+            return dict(status="busy")
+        self.activity.drain()
+        self.window_lease = (uuid4().hex, time.monotonic() + 90)
+        return dict(status="ok", ticket=self.window_lease[0])
+
     def handle(self,r):
         op = r["op"]
         if self.quit:
@@ -237,6 +267,10 @@ class Runtime:
             return dict(status="ok", count=count, generation=self.generation)
         if op == "snapshot":
             return self.snapshot(desktop=r.get("desktop") is True)
+        if op in ("window_reserve", "window_release"):
+            return self.window_transition(r)
+        if self.window_busy():
+            return dict(status="busy")
         if r.get("desktop") and r.get("window_generation") != self.generation:
             return dict(status="stale")
         if op == "send":
@@ -314,6 +348,8 @@ class Runtime:
         return dict(status="ok")
 
     async def tick(self):
+        if self.window_busy():
+            return "draining"
         waiting = next((c for c in self.cards.all() if c["state"]=="waiting"),None)
         if self.pending_switch:
             if self.pending_switch == "reload_source":

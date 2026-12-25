@@ -94,3 +94,38 @@ def test_clear_background_does_not_fall_back_to_chat(tmp_path):
     assert reopened.schedule.current()["due"] == 86400
     assert "private-cli" in str(reopened.handle(dict(op="snapshot")))
     reopened.db.close()
+
+
+def test_window_lease_pauses_new_work_until_ack_or_expiry(tmp_path, monkeypatch):
+    import asyncio
+    import time
+    runtime = controller(tmp_path)
+    active = runtime.journal.current()
+    req = dict(op="window_reserve", desktop=True, generation=1, bundle=active["bundle"])
+    assert runtime.handle(req)["status"] == "stale"
+    req["expires"] = int(time.time()*1000)+8000
+    assert runtime.handle(dict(req, bundle="a"*40))["status"] == "stale"
+    assert runtime.handle(dict(req, desktop=False))["status"] == "stale"
+    job = runtime.activity.enter("terminal")
+    assert runtime.handle(req)["status"] == "busy"
+    runtime.activity.leave(job)
+    ticket = runtime.handle(req)["ticket"]
+    assert runtime.handle(req)["status"] == "busy"
+    assert runtime.handle(dict(op="reload_source", generation=1))["status"] == "busy"
+    assert runtime.handle(dict(op="can_send", sid="one"))["status"] == "busy"
+    assert runtime.handle(dict(op="snapshot"))["draining"]
+    assert asyncio.run(runtime.tick()) == "draining"
+    with pytest.raises(ValueError):
+        runtime.activity.enter("chat")
+    release = dict(req, op="window_release", ticket=ticket)
+    assert runtime.handle(dict(release, ticket="older"))["status"] == "stale"
+    assert runtime.handle(release)["status"] == "ok"
+    assert not runtime.activity.draining
+    assert runtime.handle(req)["ticket"] != ticket
+    assert runtime.handle(release)["status"] == "stale"
+    with monkeypatch.context() as m:
+        now = time.monotonic()
+        m.setattr(time, "monotonic", lambda: now+91)
+        assert not runtime.window_busy()
+    assert not runtime.activity.draining
+    runtime.db.close()

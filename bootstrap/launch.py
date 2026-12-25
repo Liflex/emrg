@@ -238,7 +238,7 @@ def launch(root,client):
                             break
                     except (OSError, EOFError):
                         reply = {"status":"reconnecting"}
-                    if data.get("op") not in ("snapshot","send","decide","comment"):
+                    if data.get("op") not in ("snapshot","badge","ping"):
                         break
                     time.sleep(.2)
             except (OSError,EOFError):

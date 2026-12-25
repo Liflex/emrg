@@ -1,3 +1,4 @@
+import {useWindowPart} from '../lib/windowHandoff'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { parseInput } from "../lib/commands";
 import {
@@ -382,6 +383,7 @@ export function Composer({
   // 标记，发送时把标记换成绝对路径；删掉标记即不附这个文件——与图片同一条规则、同一个函数。
   // 只留 ref：文件不像图片那样有自己的视觉状态，正文里的标记就是它全部的可见表现。
   const filesPendingRef = useRef<ImageAttach[]>([]);
+  const pendingWrites=useRef(0);
   const attachRef = useRef<(plan: AttachPlan, at?: number | null) => void>(() => {});
   /** 隐藏的附件入口（粘贴、拖拽之外的第三个）。issue #2920 起它不再只收图片：`accept`
    * 去掉了，图片与任意文件都从这里进来，落盘走两条 IPC、正文里留两种东西。 */
@@ -398,6 +400,9 @@ export function Composer({
   storeRef.current = store;
   const sidRef = useRef(sid);
   sidRef.current = sid;
+  useWindowPart('composerPending',()=> pendingWrites.current ||
+    [...pendingRef.current,...filesPendingRef.current].some(item=>textRef.current.includes(item.label))
+    ? undefined : false);
   // 输入历史召回（issue #2349 part 2/2）：列表来自 daemon（per-session、耐久、跨客户端），
   // 本组件只走指针：
   //   * inputHistoryRef —— prop 的实时镜像（列表随会话切换、或 daemon 重新读过而变）；
@@ -882,7 +887,8 @@ export function Composer({
     taRef.current?.focus();
   }
   attachRef.current = (plan, at) => {
-    void attach(plan, at);
+    pendingWrites.current++;
+    void attach(plan, at).finally(()=>{pendingWrites.current--});
   };
 
   /**
@@ -938,6 +944,10 @@ export function Composer({
   }
 
   async function submit(): Promise<void> {
+    pendingWrites.current++;
+    try { await submitTurn(); } finally { pendingWrites.current--; }
+  }
+  async function submitTurn(): Promise<void> {
     // 发送即原文（issue #2920 要求 2）：这里取的字符串就是框里的字符串，只去掉首尾空白
     // （纯空白不算一条消息）。没有 markdown 序列化，也没有发送前的反转义。
     const value = textRef.current.trim();

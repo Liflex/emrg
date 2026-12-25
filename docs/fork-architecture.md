@@ -82,7 +82,10 @@ transcripts. A broken bridge fails outstanding calls and reconnects on a later
 request without replaying them. After a generation change the next badge or snapshot compares
 the loaded window's source digest with the current sources. A mismatch pauses panel actions. The desktop prepares a new in-memory Vite build
 while the old page remains interactive. The main process rechecks the clean GUI tree,
-commit, generation and idle state before installation. Only the local main frame may
+commit, generation and idle state before installation. The controller handles window_reserve
+and window_release over its private bridge. A generation-bound ticket closes admission
+for at most 90 seconds, including queued and scheduled tasks. The bridge retries
+reads only. Unresolved attachments and provider fields defer the handoff. Only the local main frame may
 request window_prepare, window_apply, window_state or window_ready. These operations
 never enter the controller or model conversation. A failed build leaves the old page
 intact. A renderer that does not acknowledge startup in 30 seconds triggers a reload
@@ -93,7 +96,8 @@ and their original stamps, the open panel and review drafts. It never replays
 submissions. Unsaved provider fields postpone the transition. A renderer refresh
 keeps state in memory. An Electron or preload change relaunches the process using
 an encrypted, one-use snapshot in the local window directory. The replacement
-acknowledges readiness before cleanup. The prepared desktop retains its original path.
+acknowledges readiness with its ticket after session initialization and render.
+Only then does the controller release the reservation and the host delete the snapshot. The prepared desktop retains its original path.
 
 ## Chat-driven changes
 

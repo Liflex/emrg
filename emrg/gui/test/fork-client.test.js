@@ -99,10 +99,11 @@ function updateFixture(overrides={}) {
   const version={changed:true,id:'new',restart:false}
   const deps={
     snapshot:async()=>state,version:async()=>({...version}),build:async()=>new Map(),
+    reserve:async()=>({status:'ok',ticket:'test'}),release:async()=>{},
     install:(...args)=>calls.push(args),...overrides
   }
   const updater=createWindowUpdate(deps)
-  const apply=()=>updater.apply({id:'new',generation:3,state:{format:1}})
+  const apply=(expires=Date.now()+8000)=>updater.apply({id:'new',generation:3,state:{format:1},expires})
   return {state,version,calls,...updater,apply}
 }
 
@@ -159,4 +160,37 @@ test('imported styles invalidate the renderer without invalidating the host',asy
   assert.equal(await windowRevision(dir,true),host)
   fs.writeFileSync(path.join(dir,'preload.js'),'changed')
   assert.notEqual(await windowRevision(dir,true),host)
+})
+test('a late task prevents installation and a failed swap releases admission',async()=>{
+  const task=updateFixture({reserve:async()=>({status:'busy'})})
+  await task.prepare(3)
+  assert.equal((await task.apply()).status,'busy')
+  assert.equal(task.calls.length,0)
+  const tickets=[]
+  const failure=updateFixture({install:()=>{throw Error('failed')},release:async(_,t)=>tickets.push(t)})
+  await failure.prepare(3)
+  assert.equal((await failure.apply()).status,'failed')
+  assert.deepEqual(tickets,['test'])
+})
+test('a late successful reservation cannot install after expiry',async()=>{
+  let finish
+  const t=updateFixture({reserve:()=>new Promise(resolve=>{finish=resolve})})
+  await t.prepare(3)
+  const result=await t.apply(Date.now()+50)
+  assert.equal(result.status,'failed')
+  finish({status:'ok',ticket:'late'})
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(t.calls.length,0)
+})
+
+test('drift under the reservation releases it without replacing the page',async()=>{
+  const freed=[]
+  const t=updateFixture({reserve:async()=>{
+    t.version.id='changed'
+    return {status:'ok',ticket:'drift'}
+  },release:async(_,id)=>freed.push(id)})
+  await t.prepare(3)
+  assert.equal((await t.apply()).status,'busy')
+  assert.deepEqual(freed,['drift'])
+  assert.equal(t.calls.length,0)
 })

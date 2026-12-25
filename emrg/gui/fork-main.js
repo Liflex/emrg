@@ -75,7 +75,7 @@ if (!rootArg) {
       fs.writeFileSync(prefs,JSON.stringify(current))
       return {ok:true}
     },
-    async prepare(getWindow, refreshProfile) {
+    async prepare(getWindow, refreshProfile, persist) {
       const s=session.defaultSession
       s.setPermissionRequestHandler((_w,_p,reply)=>reply(false))
       s.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},
@@ -84,7 +84,7 @@ if (!rootArg) {
       let panel
       try {
         panel=cfg.source ? await require('./fork-source-window').sourceWindow({
-          app,safeStorage,repo:cfg.repo,dir:windowDir,getWindow,request,build:sourceRenderer,serve
+          app,safeStorage,persist,repo:cfg.repo,dir:windowDir,getWindow,request,build:sourceRenderer,serve
         }) : guardWindow(request,null)
       } catch(e) {dialog.showErrorBox('EMRG',e.message);app.quit();throw e}
       module.exports.canSend = async sid=>{

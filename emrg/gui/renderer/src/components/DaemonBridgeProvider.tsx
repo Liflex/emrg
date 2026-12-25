@@ -238,7 +238,7 @@ interface EmrgWindow {
   };
 }
 
-import {initial} from '../lib/windowHandoff'
+import {initial,windowInitialized} from '../lib/windowHandoff'
 export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
   const { t } = useI18n();
   // t 每次渲染可能是新函数对象（无 I18nProvider 时 useI18n 回退路径每帧新建），
@@ -457,7 +457,10 @@ export function DaemonBridgeProvider({ children }: { children: ReactNode }) {
     void (async () => {
       try {
         const result = await (window as unknown as EmrgWindow).emrg?.init?.();
-        if (result) bridge.applyInit(result);
+        if (result) {
+          bridge.applyInit(result);
+          windowInitialized();
+        }
       } catch (e) {
         // init 失败（daemon 未就绪/通道缺失）：静默降级，连接状态由后续事件驱动
         console.error("[emrg] gui init failed", e);

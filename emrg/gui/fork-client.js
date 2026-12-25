@@ -48,6 +48,7 @@ function connect(root, spawnChild=spawn, now=Date.now) {
       for (const resolve of pending.splice(0)) resolve({status:'offline'})
       child.stdin.destroy()
     }
+    bridge.abort=abort
     child.on('close',abort)
     child.on('error',abort)
     child.stdin.on('error',abort)
@@ -64,7 +65,8 @@ function connect(root, spawnChild=spawn, now=Date.now) {
       if (!current && now()<retryAt) return resolve({status:'offline'})
       const message = JSON.stringify(envelope(op,payload,rid))+'\n'
       const bridge = current || open()
-      bridge.pending.push(resolve)
+      const timer=setTimeout(bridge.abort,12000)
+      bridge.pending.push(reply=>{clearTimeout(timer);resolve(reply)})
       bridge.child.stdin.write(message)
     })
   }

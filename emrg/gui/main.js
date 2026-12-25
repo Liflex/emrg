@@ -3417,7 +3417,7 @@ function main() {
     if (personal) await personal.prepare(() => win, async () => {
       const pong = await waitForPong();
       if (pong) sendToRenderer("status", {connected:true,model:pong.model,vision:pong.vision});
-    });
+    }, persistGuiStateNow);
     registerIpc();
     createWindow();
     ensureAppImageExtracted(); // R65：自解压归 main.js（electron-builder AppRun 无官方自定义）
