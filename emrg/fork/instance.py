@@ -36,7 +36,8 @@ class Runtime:
         self.rules = Rules(self.db)
         self.activity = Activity()
         self.schedule = Schedule(self.db)
-        self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules")
+        self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules",
+                               source=bool(cfg.get("source")))
         self.repo = Path(cfg["repo"])
         self.delivery = Delivery(self.db,self.activity,self.repo,cfg["initial"],self.modules.active)
         self.delivery.source = bool(cfg.get("source"))

@@ -3,7 +3,7 @@ export type Card = {
   id:string; rev:number; version:number; source:string; state:string; base:string
   summary:string; paths:string[]; diff:string; previous_diff:string; checks:Record<string,boolean>
   risks:string[]; permissions:string[]; modules:string[]; comments:string[]; dialog:string
-  blockers:string[]; applications:number; can_recheck?:boolean; blocked_by?:string[]
+  blockers:string[]; applications:number; can_recheck?:boolean; blocked_by?:string[]; conflicts?:string[]
 }
 export type Provider = {id:string; url:string; models:string[]; has_key:boolean; delegation?:boolean; vision:boolean; context_window:number}
 export type Choice = {scope:string; provider:string; model:string}

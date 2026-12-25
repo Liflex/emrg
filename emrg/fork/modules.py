@@ -6,6 +6,7 @@ from pathlib import Path
 from .cards import Cards, PENDING
 from .journal import write
 from .state import component
+from .trees import git
 
 
 def catalog(root, api):
@@ -57,11 +58,25 @@ def catalog(root, api):
     return list(found.values())
 
 
+def committed_files(root):
+    """Match the two files a proposal can actually load from its Git base."""
+    repo = root.parent
+    tracked = git(repo,"ls-tree","-r","-z","--name-only","HEAD","--",root.name)
+    changed = git(repo,"diff","--name-only","-z","HEAD","--",root.name)
+    return set(tracked.split("\0")) - set(changed.split("\0"))
+
+
 class Modules:
-    def __init__(self,db,root):
+    def __init__(self,db,root,*,source=False):
         self.db = db
         self.cards = Cards(db)
         self.items = {m["id"]:m for m in catalog(root,1)}
+        if source and self.items:
+            clean = committed_files(root)
+            for mid,item in self.items.items():
+                paths = {f"{root.name}/{mid}/{name}.json" for name in ("module","panel")}
+                if not item["error"] and not paths <= clean:
+                    item["error"] = "uncommitted_module"
         db.execute("CREATE TABLE IF NOT EXISTS enabled(id TEXT PRIMARY KEY, grants TEXT)")
 
     def active(self):

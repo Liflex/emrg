@@ -53,8 +53,11 @@ function Review({c,decide,draft,update,background}:{
     try{
       const scope=action==='condition'&&omit.length?{omit}:undefined
       const reply=await decide(c.id,c.rev,c.version,action,action==='recheck'?'':comment,scope)
-      if(['commented','accepted','editing','checking','deferred','cancelled','rejected'].includes(reply.status))
+      if(['commented','accepted','editing','checking','deferred','cancelled','rejected'].includes(reply.status)){
         update({comment:'',omit:[]})
+        report('')
+        return
+      }
       report(reply.status==='rechecking'?'':states[reply.status]??reply.status)
     }finally{setBusy(false)}
   }
@@ -62,7 +65,7 @@ function Review({c,decide,draft,update,background}:{
     <small>{states[c.state]??c.state} · Редакция {c.rev} · База {c.base.slice(0,10)}</small>
     <h2>{c.summary}</h2>
     <p>{Object.entries(c.checks).filter(([k])=>k!=='ok').map(([k,v])=><span className={v?'pass':'fail'} key={k}>{v?'✓':'×'} {checks[k]??k} </span>)}</p>
-    {c.blockers.length>0&&<p className="fail">{c.blockers.map(b=>reasons[b]??(c.blocked_by?.includes(b)?'Пересечение с ранее исключёнными файлами · '+b.slice(0,8):b)).join(' · ')}</p>}
+    {c.blockers.length>0&&<p className="fail">{c.conflicts?.some(path=>!reasons[path])&&'Конфликт с оригиналом · '}{c.blockers.map(b=>reasons[b]??(c.blocked_by?.includes(b)?'Пересечение с ранее исключёнными файлами · '+b.slice(0,8):b)).join(' · ')}</p>}
     {c.can_recheck&&<div className="line"><button className="primary" disabled={busy}
       onClick={()=>submit('recheck')}>Проверить заново</button>
       <small>Без вызова модели. Решение о применении останется за вами.</small></div>}

@@ -33,3 +33,19 @@ entries in `fields`.
 Changing the active set cancels waiting activation. Its candidate is rechecked
 locally. Use «Проверить заново» on other eligible cards. Both paths need a new
 decision. A modified candidate requires a fresh revision.
+
+## Черновики / Drafts
+
+После изменения файлов нажмите «Перечитать исходники». В «Модулях» откройте
+«Предпросмотр без включения». Пока `module.json` или `panel.json` отличаются
+от текущего коммита, панель не входит в проверки патчей. Разрешение ранее
+включённой панели приостанавливается. Его можно отозвать. Для включения
+сохраните оба файла в локальном коммите и перечитайте исходники. Публикация
+не требуется. Пока в рабочей папке есть несохранённые в Git правки, переключение
+версии отложено, чтобы сохранить вашу работу.
+
+Reload source after editing. Open the draft preview in Modules. A panel stays out
+of candidate checks while either JSON file differs from the current commit.
+Existing grants are suspended and can be revoked. Commit both files locally
+and reload source to enable the panel. No push is needed. A dirty checkout still
+defers version switches to protect work in progress.

@@ -111,6 +111,10 @@ not the last comment time, to select the processed range. Divergent history prod
 a blocked comparison containing both commit IDs. File exclusions accumulate across
 revisions and disappear only when a revision explicitly includes the file again.
 
+In source mode the module catalog compares both JSON paths with Git HEAD at
+startup. Drafts support a local field preview only. Checks run in separate
+Git worktrees, so they cannot depend on untracked or modified panels.
+
 Changing active modules invalidates checks and withdraws pending approval. A waiting
 candidate is checked again automatically after admission resumes. The owner can ask
 for a local check on another eligible candidate. The original bundle, changes, diff

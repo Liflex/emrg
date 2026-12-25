@@ -9,7 +9,8 @@ it('allows a core with no modules',()=>{
 })
 
 it('explains dependencies and allows revocation while suspended',()=>{
-  const data={modules:[
+  const data={active:{generation:7},modules:[
+    {id:'draft',permissions:[],view:{title:'Draft',fields:['generation']},error:'uncommitted_module'},
     {id:'parent',permissions:[],enabled:true,granted:true,dependants:['child']},
     {id:'paused',permissions:[],enabled:false,granted:true,error:'missing_module'}
   ]} as unknown as Snapshot
@@ -18,6 +19,9 @@ it('explains dependencies and allows revocation while suspended',()=>{
     calls.push(op+' '+payload?.id+' '+payload?.enabled)
     return {status:'changed'}
   }}}><ModulesPanel/></ForkContext.Provider>)
+  expect(screen.getByText('Разрешить и включить')).toBeDisabled()
+  fireEvent.click(screen.getByText('Предпросмотр без включения'))
+  expect(screen.getByText('generation · 7')).toBeInTheDocument()
   expect(screen.getByText('Сначала отключите child')).toBeInTheDocument()
   expect(screen.getByText('Отключить')).toBeDisabled()
   fireEvent.click(screen.getByText('Отозвать разрешение'))

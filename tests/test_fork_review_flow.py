@@ -157,3 +157,28 @@ def test_omissions_accumulate_after_deferral(tmp_path):
         card = rt.cards.get(cid)
         assert card["paths"] == ["third.py"] and set(card["excluded"]) == set(paths[:2])
     asyncio.run(exercise())
+
+
+def test_only_committed_panels_can_join_candidate_checks(tmp_path):
+    rt = controller(tmp_path)
+    root = rt.repo / "modules"
+    manifest(root,"draft",["generation"])
+    modules = Modules(rt.db,root,source=True)
+    assert modules.items["draft"]["error"] == "uncommitted_module"
+    with pytest.raises(ValueError):
+        modules.set_enabled("draft",True,["version.read"])
+    rt.modules = modules
+    assert rt.cards.get(prepare(rt))["checks"]["ok"]
+
+    git(rt.repo,"add","modules")
+    assert Modules(rt.db,root,source=True).items["draft"]["error"]
+    git(rt.repo,"commit","-m","local panel")
+    committed = Modules(rt.db,root,source=True)
+    committed.set_enabled("draft",True,["version.read"])
+    assert "draft" in committed.active()
+    manifest(root,"draft",["commit"])
+    edited = Modules(rt.db,root,source=True)
+    assert not edited.active()
+    assert edited.set_enabled("draft",False,[]) == "changed"
+    manifest(root,"draft",["generation"])
+    assert not Modules(rt.db,root,source=True).active()

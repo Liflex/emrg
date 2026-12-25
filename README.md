@@ -24,7 +24,7 @@ endpoint receives the request and its context. Switching a chat model affects th
   the files the selected background provider may see. The running version stays separate.
 - Check upstream on demand. Conflicts and unsupported changes require manual review.
   The fork never pushes to the original project automatically.
-- Install [optional panels](docs/modules.md) from the public fork. Enable them per installation.
+- Install [optional panels](docs/modules.md) from the public fork. Preview drafts locally. Commit the panel locally before enabling it.
   Personal additions stay separate from proposals for the original project.
 - A supported update waits for active work, then reconnects the window. Rollback keeps
   current chat records. Inspect the diff before approving code that will run as your user.
