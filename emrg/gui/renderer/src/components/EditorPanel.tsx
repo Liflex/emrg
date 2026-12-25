@@ -1835,6 +1835,8 @@ export const EditorPanel = forwardRef<EditorPanelHandle, EditorPanelProps>(funct
             onSelect={onEditorSelect}
             marks={annoMarks}
             onChange={(next) => {
+              // A new preview may replace this tab as soon as the user opens a file.
+              if (activeFile.preview) setState(prev => pinTab(prev, activeFile.id));
               invalidateReads(activeFile.id);
               setBuffers((prev) => ({
                 ...prev,

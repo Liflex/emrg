@@ -155,5 +155,5 @@ changes stay blocked for integration review. There is no tool to self-approve.
 The standard server contains the 0.4.47 scheduled-message protocol. DesktopServer
 does not run its cross-session timer or register the delivery tools. Its local
 scheduler uses the chosen background route with isolated task context. Editor
-reads use the tab identity. An edit or save invalidates outstanding automatic
+reads use the tab identity. The first edit pins a preview tab. An edit or save invalidates outstanding automatic
 reads, and bulk closes preserve dirty tabs.

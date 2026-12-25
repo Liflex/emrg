@@ -1502,12 +1502,13 @@ describe("EditorPanel carries the tab's machine (host, 2026-12-23)", () => {
  * 标签就重新读盘；两台机器可以有同一个绝对路径，读的必须是当前标签那一台。
  */
 describe("EditorPanel reads the file again (host, 2026-12-25)", () => {
-  it("preserves an unsaved buffer across tab switches", async () => {
+  it("pins an edited preview and preserves its buffer across tab switches", async () => {
     const { open } = renderPanel();
-    open("/p/emrg/a.txt", "/p/emrg", false);
+    open("/p/emrg/a.txt", "/p/emrg", true);
     await waitFor(() => expect(surface()).toHaveTextContent("alpha"));
     typeInto("XYZ");
-    open("/p/emrg/b.txt", "/p/emrg", false);
+    expect(screen.getByTestId("editor-tab")).toHaveAttribute("data-preview","false");
+    open("/p/emrg/b.txt", "/p/emrg", true);
     await waitFor(() => expect(surface()).not.toHaveTextContent("alpha"));
     open("/p/emrg/a.txt", "/p/emrg", false);
     await act(async () => {});
