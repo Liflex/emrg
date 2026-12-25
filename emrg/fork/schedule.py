@@ -34,3 +34,31 @@ class Schedule:
                                (int(now)+86400,current.pop("due"))).rowcount:
                 return current
         return None
+
+
+class UpstreamWatch:
+    """Independent, opt-in clock. Claim a slot before fetching, also on failure."""
+    def __init__(self,db):
+        self.db = db
+        db.execute("CREATE TABLE IF NOT EXISTS upstream_watch("
+                   "id INTEGER PRIMARY KEY CHECK(id=1), due INTEGER NOT NULL)")
+
+    def current(self):
+        row = self.db.execute("SELECT due FROM upstream_watch WHERE id=1").fetchone()
+        return row[0] if row else None
+
+    def enable(self,enabled,now):
+        if not isinstance(enabled,bool):
+            raise ValueError("Expected an explicit upstream preference")
+        with write(self.db):
+            if enabled:
+                self.db.execute("INSERT OR IGNORE INTO upstream_watch VALUES(1,?)",(int(now),))
+            else:
+                self.db.execute("DELETE FROM upstream_watch")
+
+    def claim(self,now):
+        if (due := self.current()) is None or due > now:
+            return False
+        with write(self.db):
+            return bool(self.db.execute("UPDATE upstream_watch SET due=? WHERE due=?",
+                                        (int(now)+86400,due)).rowcount)

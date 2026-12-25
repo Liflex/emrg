@@ -127,3 +127,33 @@ late results from cancelled or superseded operations. No model is called and
 success always returns to review. A request to rewrite text needs a configured
 background model before any decision is consumed. An exact whole-file omission
 can run locally. Draft comments are in-memory and scoped to the displayed revision.
+
+## Upstream checks and adaptation
+
+The controller records an optional daily check in the installation's upstream_watch
+table, independent of the model schedule. The first idle tick claims the due slot
+before the network call. There is no catch-up burst, automatic push or merge.
+The UI and owner tool share the same fixed public master fetch and detached comparison.
+A chat request requires a quote and a native confirmation. Local status returns
+bounded commit and file metadata, excluding chat history, comments, profiles and work paths.
+
+Review flags are advisory indicators from filenames and added lines. They cover
+instructions, version manifests, startup, core code, modules and literal network
+addresses. Direct Python import checks catch some dependencies on omitted paths.
+They cannot prove absence of data transfer or detect all indirect imports.
+The first 30 recent subjects are displayed as untrusted text. Full checks still
+require an isolated run on the resolved tree.
+
+The owner chat can compare a pinned incoming blob and exact conflict blocks.
+A requested resolution replays the merge from the same base in a new detached
+tree. Explicit keep decisions restore the local file. Exact replacements of Git
+conflict blocks preserve cleanly merged hunks. Other conflict edits start from
+the local version. Operations are checked against the card version, owner decision
+history, base and modules again before recording the new revision. Protected
+changes stay blocked for integration review. There is no tool to self-approve.
+
+The standard server contains the 0.4.47 scheduled-message protocol. DesktopServer
+does not run its cross-session timer or register the delivery tools. Its local
+scheduler uses the chosen background route with isolated task context. Editor
+reads use the tab identity. The first edit pins a preview tab. An edit or save invalidates outstanding automatic
+reads, and bulk closes preserve dirty tabs.

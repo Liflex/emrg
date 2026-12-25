@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 import threading
 import time
-from .schedule import Schedule
+from .schedule import Schedule, UpstreamWatch
 
 from bootstrap.launch import address, settings
 
@@ -36,6 +36,8 @@ class Runtime:
         self.rules = Rules(self.db)
         self.activity = Activity()
         self.schedule = Schedule(self.db)
+        self.watch = UpstreamWatch(self.db)
+        self.upstream_status = ""
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules",
                                source=bool(cfg.get("source")))
         self.repo = Path(cfg["repo"])
@@ -70,10 +72,11 @@ class Runtime:
         return [dict(row,partial=self.partial.get(row["rid"],"")) for row in rows]
 
     def snapshot(self, *, desktop=False):
-        cards = [dict({k:v for k,v in c.items() if k not in ("bundle","work","changes")},can_recheck=can_recheck(c))
+        cards = [dict({k:v for k,v in c.items() if k not in ("bundle","work","changes","hunks")},can_recheck=can_recheck(c))
                  for c in self.cards.all()]
         active = self.modules.active()
-        return dict(status="ok",rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
+        return dict(status="ok",upstream_daily=self.watch.current() is not None,
+                    upstream_status=self.upstream_status,rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
                     messages=[] if desktop else self.history(),
                     providers=self.profiles.list_public(),choices=[dict(r) for r in
                         self.db.execute("SELECT * FROM choices")],
@@ -116,7 +119,10 @@ class Runtime:
             try:
                 await fn()
             except Exception as exc:
-                self.errors.append(kind+" / "+type(exc).__name__)
+                if kind == "upstream":
+                    self.upstream_status = "failed"
+                else:
+                    self.errors.append(kind+" / "+type(exc).__name__)
             finally:
                 self.activity.leave(token)
         task = asyncio.create_task(run())
@@ -193,14 +199,18 @@ class Runtime:
                     self.cards.save(card,"rechecked")
 
     async def upstream(self):
+        self.upstream_status = "checking"
         tip = await asyncio.to_thread(refresh,self.repo)
         args = self.context()
         args["active"] = args.pop("base")
         previous = upstream_cards(self.cards)
         preview = await asyncio.to_thread(build_preview, previous, tip, **args)
         stale = args["active"] != self.journal.current()["bundle"] or args["modules"] != self.modules.active()
-        if not record_preview(self.cards, preview, previous, stale=stale):
-            self.errors.append("No new upstream changes")
+        cid = record_preview(self.cards, preview, previous, stale=stale)
+        if cid:
+            self.upstream_status = "stale" if self.cards.get(cid)["state"]=="outdated" else "new"
+        else:
+            self.upstream_status = "unchanged"
 
     def handle(self,r):
         op = r["op"]
@@ -245,6 +255,8 @@ class Runtime:
                 self.rules.remove(r["id"], r["scope"], r["target"])
         elif op == "module":
             return self.change_modules(r)
+        elif op == "upstream_daily":
+            self.watch.enable(r["enabled"],time.time())
         elif op == "upstream":
             if "upstream" in self.activity.live.values() or self.activity.draining:
                 return dict(status="busy")
@@ -316,6 +328,8 @@ class Runtime:
         if waiting:
             return await self.delivery.transition(waiting["id"],self.generation)
         self.activity.resume()
+        if not self.activity.live and self.watch.claim(time.time()):
+            self.spawn("upstream",self.upstream)
         if not self.activity.live and self.db.execute(
                 "SELECT 1 FROM choices WHERE scope='background'").fetchone():
             scheduled = self.schedule.due(time.time())

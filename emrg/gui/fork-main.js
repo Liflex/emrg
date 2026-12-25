@@ -88,7 +88,7 @@ if (!rootArg) {
         if(result.status!=='ok') throw new Error('Session storage temporarily unavailable')
         return result.path
       }
-      const allowed=new Set(['badge','snapshot','provider','select','remove_rule','module','improve','unschedule','upstream',
+      const allowed=new Set(['badge','snapshot','provider','select','remove_rule','module','improve','unschedule','upstream','upstream_daily',
         'decide','comment','rollback','reload_source'])
       ipcMain.handle('liflex',(event,op,payload,rid)=>{
         if(event.senderFrame!==getWindow()?.webContents.mainFrame || event.senderFrame.url!==page ||
