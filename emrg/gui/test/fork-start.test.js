@@ -7,3 +7,8 @@ test('the prepared window neither builds nor downloads', () => {
   assert.match(script,/requestSingleInstanceLock/)
   assert.match(script,/loadFile/)
 })
+test('launcher strips incompatible Node runtime options',()=>{
+  const text=fs.readFileSync(require('node:path').resolve(__dirname,'../../../bootstrap/launch.py'),'utf8')
+  assert.match(text,/NODE_OPTIONS/)
+  assert.match(text,/ELECTRON_RUN_AS_NODE/)
+})

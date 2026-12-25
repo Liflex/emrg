@@ -142,8 +142,10 @@ def launch(root,client):
     ensure(root,cfg)
     if client == "gui":
         gui = Path(cfg["gui"])
+        env = {k:v for k,v in os.environ.items()
+               if k not in ("NODE_OPTIONS","ELECTRON_RUN_AS_NODE","NODE_PATH")}
         subprocess.Popen([str(gui/"node_modules/electron/dist/electron.exe"),
-                          str(gui/"fork-main.js"),str(root)],cwd=gui)
+                          str(gui/"fork-main.js"),str(root)],cwd=gui,env=env)
         return 0
     if client == "cli":
         sys.path.insert(0,cfg["repo"])
