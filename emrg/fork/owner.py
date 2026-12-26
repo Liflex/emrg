@@ -70,7 +70,7 @@ def instructions(rules, chat):
     preferences = [{k:r[k] for k in ("id","scope","body")} for r in rules.list(chat)]
     return (
         " Deferred work: when explicitly asked to save for review (разбери потом: тема), "
-        "use emrg_local note with quote equal to the full instruction line, once per line. "
+        "use emrg_local note once with quote equal to the full instruction. All explicit lines are saved together. "
         "Report the exact acknowledgement only on success. Never promise a save on failure. "
         "If unclear, ask a single question in this format: Разобрать потом: <specific topic>? "
         "An affirmative да, разбери потом also requires note with that exact quote. "

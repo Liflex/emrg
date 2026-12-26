@@ -6857,6 +6857,7 @@ class EmrgServer:
                 return
 
             # Case 2: LLM wants to call tools
+            local_reply = None
             if tc_by_index or final_finish == "tool_calls":
                 tool_calls = [tc_by_index[i] for i in sorted(tc_by_index.keys())]
 
@@ -7061,10 +7062,11 @@ class EmrgServer:
                 "context_messages": len(messages),
             })
 
-            # Fire-and-forget: reflect on whether to save memories
-            self._maybe_reflect_memory(
-                session, req.prompt, full_content, turn_tool_names,
-            )
+            # A local receipt must not trigger an auxiliary provider request.
+            if not local_reply:
+                self._maybe_reflect_memory(
+                    session, req.prompt, full_content, turn_tool_names,
+                )
             # Issue #1114: max-tokens/other-stop with the final answer
             # persisted + broadcast = a genuinely completed round — stamp the
             # completed-round file (see Case 1; NOT done on the cancellation /

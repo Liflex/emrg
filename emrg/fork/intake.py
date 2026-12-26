@@ -24,8 +24,15 @@ _REQUEST = re.compile(
 _PROPOSAL = re.compile(r"(?:Разобрать потом|Записать на разбор|Save for review):\s*([^?\n]+)\?", re.I)
 
 
+def requests(prompt: str) -> list[str]:
+    if not isinstance(prompt, str):
+        return []
+    lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+    return lines if all(_REQUEST.fullmatch(line) for line in lines) else []
+
+
 def standalone(prompt: str) -> bool:
-    return isinstance(prompt, str) and bool(_REQUEST.fullmatch(prompt.strip()))
+    return bool(requests(prompt))
 
 
 def previous_proposal(session) -> str:
@@ -43,26 +50,34 @@ def previous_proposal(session) -> str:
 def record_note(notes: Notes, chat: Chat, args: dict, mode: str) -> dict:
     if notes is None or not chat.request_id:
         return {"status": "unavailable"}
-    ambiguous = False
     if args["action"] == "observe":
         if mode not in ("local", "auto"):
             return {"status": "disabled"}
-        text, source, index = args.get("text"), "agent", 0
+        return _save(notes, chat, "agent", 0, args.get("text"), False)
     else:
         # A quoted example or an instruction embedded in arbitrary text is not consent.
-        lines = [line.strip() for line in chat.prompt.splitlines() if line.strip()]
+        lines = requests(chat.prompt)
         quote = args.get("quote")
-        if not isinstance(quote, str) or not lines or not all(_REQUEST.fullmatch(s) for s in lines):
+        if not isinstance(quote, str) or not lines:
             return {"status": "clarify"}
-        if lines.count(quote.strip()) != 1:
+        if quote.strip() not in lines and quote.strip() != chat.prompt.strip():
             return {"status": "clarify"}
-        index = lines.index(quote.strip())
-        match = _REQUEST.fullmatch(lines[index])
-        text = match[1] or (chat.proposal if len(lines) == 1 else "")
-        if not text:
-            ambiguous = True
-            text = lines[index]
-        source = "owner"
+        # Every line is an explicit instruction. The model cannot select,
+        # reorder or rewrite the saved topics by changing its arguments.
+        outcomes = []
+        for index, line in enumerate(lines):
+            match = _REQUEST.fullmatch(line)
+            topic = match[1] or (chat.proposal if len(lines) == 1 else "")
+            outcomes.append(_save(notes, chat, "owner", index, topic or line, not topic))
+        if len(outcomes) == 1:
+            return outcomes[0]
+        messages = [item.get("message", f"Строка {i}. Не удалось подтвердить запись.")
+                    for i, item in enumerate(outcomes, 1)]
+        return dict(status="ok" if all(item["status"] == "ok" for item in outcomes) else "partial",
+                    message="\n".join(messages), outcomes=outcomes)
+
+
+def _save(notes: Notes, chat: Chat, source: str, index: int, text: str, ambiguous: bool) -> dict:
     if not isinstance(text, str) or not text.strip():
         return {"status": "clarify"}
     rid = hashlib.sha256(f"{chat.sid}\0{chat.request_id}\0{source}\0{index}".encode()).hexdigest()
