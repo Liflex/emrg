@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import {LocalModelChip} from "./LocalModelChip";
 import { useI18n } from "../lib/i18n";
 
 /**
@@ -56,7 +57,12 @@ export interface ModelChipProps {
   onChoose: (model: string) => Promise<boolean>;
 }
 
-export function ModelChip({
+export function ModelChip(props: ModelChipProps) {
+  if (window.liflex) return <LocalModelChip key={props.sid} sid={props.sid} connected={props.connected} />;
+  return <DaemonModelChip {...props} />;
+}
+
+function DaemonModelChip({
   connected,
   globalModel,
   vision,
@@ -76,9 +82,9 @@ export function ModelChip({
 
   // 显示的名字：这条会话自己的选择，否则全局那个。`sessionModel === undefined`
   // 时也显示全局名——那是「还不知道」最诚实的显示，因为跟随全局正是它最可能的状态。
-  const shown = sessionModel || globalModel || (window.liflex ? "Выбрать модель" : "");
+  const shown = sessionModel || globalModel || "";
   const own = Boolean(sessionModel);
-  const clickable = connected && Boolean(sid || window.liflex);
+  const clickable = connected && Boolean(sid);
   /**
    * Which row the picker marks, and whether the conversation follows the global
    * model. The store's answer wins, because it is the most recent thing the daemon
@@ -163,7 +169,7 @@ export function ModelChip({
         aria-haspopup="menu"
         aria-expanded={open}
         disabled={!clickable}
-        onClick={() => window.liflex && (!sid || (!sessionModel && !globalModel)) ? window.dispatchEvent(new Event("liflex-providers")) : void toggle()}
+        onClick={() => void toggle()}
       >
         <span className={`conn-dot ${connected ? "green" : "gray"}`} />
         {connected ? shown : t("copy.disconnected")}

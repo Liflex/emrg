@@ -8,9 +8,9 @@ export type Card = {
   blockers:string[]; applications:number; can_recheck?:boolean; blocked_by?:string[]; conflicts?:string[]
 }
 export type ProviderKind = 'http' | 'codex'
-export type Provider = {id:string; url:string; models:string[]; has_key:boolean; delegation?:boolean; vision:boolean; context_window:number; kind?:ProviderKind; effort?:string}
+export type Provider = {id:string; url:string; models:string[]; has_key:boolean; delegation?:boolean; vision:boolean; context_window:number; kind?:ProviderKind; effort?:string; efforts?:Record<string,string[]>}
 export type CodexModel = {model:string; efforts:string[]}
-export type Choice = {scope:string; provider:string; model:string}
+export type Choice = {scope:string; provider:string; model:string; effort?:string}
 export type Panel = {id:string; version:string; permissions:string[]; enabled:boolean; granted?:boolean; missing?:string[]; dependants?:string[]; error:string; view?:{title:string; fields:string[]}}
 export type Reply = {status:string; error?:string; card?:Card; ticket?:string; catalog?:CodexModel[]}
 export type UpstreamStatus = '' | 'checking' | 'new' | 'unchanged' | 'failed' | 'stale'

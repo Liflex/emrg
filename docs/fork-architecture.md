@@ -71,12 +71,30 @@ the original Git worker stay off.
 
 <a id="managed-codex"></a>
 
+## Composer model choices
+
+The personal desktop reads model_state with the current session ID. It returns
+only public model capabilities and the default and current chat selections.
+An explicit click to connect a new Codex profile starts discovery. Saving still
+requires a verified ticket. Existing profiles lacking capabilities can be
+checked again. A new profile never opts in to background work.
+
+Before a session exists the menu selects the default for new chats. With a
+session it selects chat/<sid>. The select operation accepts an optional effort.
+An empty value inherits the provider setting and default delegates to the
+model. Other levels must be in the model's verified catalog. HTTP profiles
+do not advertise effort. A separate choice_efforts table keeps older
+three-column writers compatible. Insert and delete triggers clear obsolete
+overrides even during rollback. The selected level is frozen for a turn.
+Another model in the same provider's delegation pool uses the common level.
+The background selection remains independent.
+
 ## Managed Codex
 
 The optional Windows provider uses the [Codex app-server protocol](https://developers.openai.com/codex/app-server/). It was qualified with npm Codex CLI 0.180.0 and the existing default ChatGPT login. EMRG checks the standard Windows npm native binary location first, then the local OpenAI application binary. It never uses an executable from a profile, a repository, a shell alias or PATH lookup. The child uses the owner's trusted local Codex installation and account configuration. The user must trust this software and its configured services. A temporary thread is not a guarantee of zero provider logs.
 
 1. An explicit `codex_check` starts a tracked discovery job. Poll by opaque ticket. A check enumerates visible models and reasoning levels and opens an empty isolated thread without requesting generation. A fresh check replaces the last ticket. Tickets expire after ten minutes and a successful save or local delegation revocation invalidates the ticket, including an in-flight check. Leaving the form stops polling, while an already started check may finish.
-2. A Codex profile stores the kind, selected models, common effort, delegation choice and a local fingerprint of the user ID, ChatGPT workspace account ID and backend origin. No token, email, URL, command or secret reference is required. Unresolved workspace routing blocks the call. Existing HTTP records default to HTTP. No database migration. Provider IDs cannot change type or Codex account. Changing the active login can block use of a saved profile. Use a new name and explicitly select it. Before rollback to a version without Codex support, select an HTTP provider for affected scopes or clear optional choices.
+2. A Codex profile stores the kind, selected models, verified per-model effort lists, common effort, delegation choice and a local fingerprint of the user ID, ChatGPT workspace account ID and backend origin. No token, email, URL, command or secret reference is required. Unresolved workspace routing blocks the call. Existing HTTP records default to HTTP. The choices table keeps its existing columns. Provider IDs cannot change type or Codex account. Changing the active login can block use of a saved profile. Use a new name and explicitly select it. Before rollback to a version without Codex support, select an HTTP provider for affected scopes or clear optional choices.
 3. For each model call the adapter starts a private stdio process in a temporary directory, checks the tested protocol version and ChatGPT binding, and requests an ephemeral thread with explicit instructions, empty environments, isolatedDynamicTools and zero dynamic tools. It requires explicit confirmation of isolatedDynamicTools, the requested OpenAI model, no inherited instruction sources, read-only sandbox and no approvals. No existing Codex thread, model key or assistant reasoning is imported. This isolates the agent's tool surface, not the operating system process. Text and task context, including selected file results, go to the configured external service. Images are unsupported.
 4. EMRG sends the system prompt and available tool descriptions plus an ordered role-labelled transcript. A structured answer is either text or one function proposal. The adapter buffers text until it verifies the final message and turn, rejects suppressed responses, then closes the child before releasing any text or tool proposal to EMRG. Chat history remains available across restarts. The separate tool-enabled memory reflection loop is disabled for this provider because it bypasses normal chat permissions. Revoking cross-provider delegation alone is a local update that preserves the binding and model selection even if discovery is unavailable. The adapter rejects server tool requests, unexpected items, model changes and malformed or incomplete decisions. It does not retry actions. After successful completion, EMRG's existing tool loop owns validation, execution, recording, permissions and subsequent rounds. Cancel requests interrupt an active turn and close the child. No implicit replay after a crash. Uncertain effects still require inspection.
 5. The connection is experimental. Recheck the CLI protocol on upgrades and explicitly qualify new versions. Test the renderer check, account mismatch, model removal, suppressed output, offline revocation, cancellation, denied file access, subtask opt-in, rollback and HTTP compatibility. A model call starts a new process and resends context, with corresponding latency and usage. Reasoning effort is per profile. Output length is a request to the model, not a hard API token limit.

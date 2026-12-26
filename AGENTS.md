@@ -39,3 +39,7 @@ Russian is the default for the Liflex desktop. Preserve explicit language choice
 
 - Keep the remote preview scheme, handler and remote image retrieval out of the Liflex host. Verify local startup and session-specific cache separation after browser changes.
 - Announce a forward hot update only after the running generation, Git commit and loaded window match. A replacement window must acknowledge its handoff. Never announce success for a rollback, failed start or stale ticket.
+
+## Model selection
+
+Keep the composer menu usable before the first session. Clearly distinguish new-chat defaults, current chat overrides and the separate background opt-in. Accept reasoning levels only from the verified model catalog. Preserve active turns when switching. Test the menu in Electron before and after creating a session and check that HTTP providers never inherit a Codex level.

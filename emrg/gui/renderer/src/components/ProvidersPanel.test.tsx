@@ -1,8 +1,9 @@
+import {StrictMode} from 'react'
 import {act, fireEvent, render, screen, within} from '@testing-library/react'
 import {afterEach, beforeEach, it, expect, vi} from 'vitest'
 import {ForkContext} from '../lib/forkContext'
 import type {Data, Provider, Reply, Snapshot} from '../lib/forkProtocol'
-import {ProvidersPanel} from './ProvidersPanel'
+import {PickModel,ProvidersPanel} from './ProvidersPanel'
 
 const http:Provider={id:'local',url:'http://localhost/v1',models:['chat'],has_key:true,
   context_window:131072,vision:false,delegation:true}
@@ -12,12 +13,16 @@ const catalog=[{model:'one',efforts:['low','high']},{model:'two',efforts:['low']
 const checking:Reply={status:'checking',ticket:'test-ticket'}
 const checked:Reply={...checking,status:'ok',catalog}
 
-function renderPanel(providers:Provider[]=[]){
+function renderPanel(providers:Provider[]=[],choices:Snapshot['choices']=[]){
   const call=vi.fn<(op:string,payload?:Data)=>Promise<Reply>>().mockResolvedValue({status:'ok'})
-  const data:Snapshot={status:'ok',providers,choices:[],modules:[],cards:[],messages:[],
+  const data:Snapshot={status:'ok',providers,choices,modules:[],cards:[],messages:[],
     active:{bundle:'test',generation:1,previous:null},jobs:[],draining:false,errors:[]}
-  const view=render(<ForkContext.Provider value={{data,call}}><ProvidersPanel/></ForkContext.Provider>)
-  return {...view,call}
+  const panel=(snapshot:Snapshot)=><StrictMode><ForkContext.Provider value={{data:snapshot,call}}>
+    <PickModel scope="chat/test" label="Текущий чат"/>
+    <ProvidersPanel/>
+  </ForkContext.Provider></StrictMode>
+  const view=render(panel(data))
+  return {...view,call,refresh:()=>view.rerender(panel({...data}))}
 }
 
 const button=(name:string)=>screen.getByRole('button',{name})
@@ -25,7 +30,7 @@ const type=()=>screen.getByLabelText('Тип провайдера')
 const save=()=>button('Сохранить')
 const effort=()=>screen.getByLabelText('Уровень рассуждений')
 const name=(value:string)=>fireEvent.change(screen.getByLabelText('Имя'),{target:{value}})
-const changeType=(value:string)=>fireEvent.change(type(),{target:{value}})
+const changeType=(value:string)=>act(async()=>{fireEvent.change(type(),{target:{value}})})
 const tick=(ms:number)=>act(async()=>{await vi.advanceTimersByTimeAsync(ms)})
 const click=(label:string)=>act(async()=>{fireEvent.click(button(label))})
 
@@ -46,17 +51,17 @@ it('preserves the default HTTP form and its save payload',async()=>{
     models:['chat'],delegation:true,delegation_url:http.url,context_window:131072,vision:false},secret:null})
 })
 
-it('checks Codex on demand, offers common efforts, and saves without routing or HTTP fields',async()=>{
-  const {call}=renderPanel()
+it('checks Codex once when explicitly selected and saves only on submit',async()=>{
+  const {call,refresh}=renderPanel()
   call.mockResolvedValueOnce(checking).mockResolvedValueOnce(checking).mockResolvedValueOnce(checked)
-  changeType('codex')
   expect(call).not.toHaveBeenCalled()
+  expect(screen.getByText('Самоулучшение выключено, пока вы отдельно не выберете фоновую модель.')).toBeInTheDocument()
+  await click('Подключить Codex')
   expect(screen.queryByLabelText('Адрес API')).toBeNull()
   expect(screen.queryByLabelText('Ключ API')).toBeNull()
   expect(screen.getByText('codex login')).toBeInTheDocument()
   expect(screen.getByLabelText('Разрешить подзадачи из других провайдеров')).not.toBeChecked()
   expect(save()).toBeDisabled()
-  await click('Проверить Codex')
   expect(call).toHaveBeenNthCalledWith(1,'codex_check',{})
   expect(screen.getByText('Проверяем вход и доступные модели…')).toBeInTheDocument()
   expect(save().closest('form')).toHaveAttribute('data-editing','true')
@@ -65,6 +70,9 @@ it('checks Codex on demand, offers common efforts, and saves without routing or 
   await tick(601)
   expect(call).toHaveBeenNthCalledWith(2,'codex_check',{ticket:'test-ticket'})
   expect(call).toHaveBeenNthCalledWith(3,'codex_check',{ticket:'test-ticket'})
+  refresh()
+  await tick(2000)
+  expect(call).toHaveBeenCalledTimes(3)
   expect(save()).toBeDisabled()
 
   name('manual-codex')
@@ -80,8 +88,50 @@ it('checks Codex on demand, offers common efforts, and saves without routing or 
     models:['one','two'],effort:'low',delegation:false,ticket:'test-ticket'}})
   expect(call).toHaveBeenCalledTimes(4)
   expect(screen.getByText('Профиль сохранён')).toBeInTheDocument()
+  expect(screen.getByText(/Выберите сохранённую модель/)).toBeInTheDocument()
+  expect(screen.getByLabelText('Самоулучшение')).toHaveValue('')
   expect(save()).toBeDisabled()
   expect(save().closest('form')).not.toHaveAttribute('data-editing')
+})
+
+it('shows verified saved efforts before a manual refresh and still requires a ticket to save edits',async()=>{
+  const {call}=renderPanel([{...codex,efforts:{one:['low','high'],two:['low']}}])
+  call.mockResolvedValueOnce(checked)
+  await click('managed')
+  expect(effort()).toBeEnabled()
+  expect(within(effort()).getByRole('option',{name:'Низкий'})).toBeEnabled()
+  expect(within(effort()).queryByRole('option',{name:'Высокий'})).toBeNull()
+  fireEvent.change(effort(),{target:{value:'default'}})
+  expect(save()).toBeDisabled()
+  await click('Сбросить ввод')
+  expect(effort()).toHaveValue('low')
+  expect(call).not.toHaveBeenCalled()
+  await click('Проверить Codex')
+  expect(call).toHaveBeenCalledExactlyOnceWith('codex_check',{})
+  expect(save()).toBeEnabled()
+})
+
+it('sets or inherits Codex reasoning for the exact selected scope and model',()=>{
+  const {call}=renderPanel([http,{...codex,efforts:{one:['default','low','high','high'],two:['low']}}],[
+    {scope:'chat/test',provider:codex.id,model:'one',effort:'high'},
+    {scope:'default',provider:codex.id,model:'two',effort:'default'},
+    {scope:'background',provider:http.id,model:'chat'},
+  ])
+  const chat=screen.getByLabelText('Текущий чат — уровень рассуждений')
+  const defaults=screen.getByLabelText('Новые чаты — уровень рассуждений')
+  expect(chat).toHaveValue('high')
+  expect(defaults).toHaveValue('default')
+  expect(within(chat).getAllByRole('option',{name:'Высокий'})).toHaveLength(1)
+  expect(within(defaults).queryByRole('option',{name:'Высокий'})).toBeNull()
+  expect(screen.queryByLabelText('Самоулучшение — уровень рассуждений')).toBeNull()
+  fireEvent.change(chat,{target:{value:''}})
+  fireEvent.change(chat,{target:{value:'default'}})
+  fireEvent.change(defaults,{target:{value:'low'}})
+  expect(call.mock.calls).toEqual([
+    ['select',{scope:'chat/test',provider:codex.id,model:'one',effort:''}],
+    ['select',{scope:'chat/test',provider:codex.id,model:'one',effort:'default'}],
+    ['select',{scope:'default',provider:codex.id,model:'two',effort:'low'}],
+  ])
 })
 
 it('revokes delegation offline without submitting credentials or the old catalog',async()=>{
@@ -138,8 +188,7 @@ it('keeps the new check active when an earlier cancelled check resolves',async()
   call.mockImplementationOnce(()=>new Promise(done=>{resolve=done}))
     .mockResolvedValueOnce({...checking,ticket:'next-ticket'})
     .mockResolvedValueOnce({...checked,ticket:'next-ticket'})
-  changeType('codex')
-  await click('Проверить Codex')
+  await changeType('codex')
   await click('Остановить ожидание')
   await click('Проверить Codex')
   await act(async()=>resolve({status:'codex_login'}))
@@ -155,8 +204,7 @@ it('times out a pending poll at 40 seconds and ignores its eventual result',asyn
   const {call}=renderPanel()
   let resolve!: (reply:Reply)=>void
   call.mockResolvedValueOnce(checking).mockImplementationOnce(()=>new Promise(done=>{resolve=done}))
-  changeType('codex')
-  await click('Проверить Codex')
+  await changeType('codex')
   await tick(40_000)
   expect(screen.getByRole('alert')).toHaveTextContent('40 секунд')
   await act(async()=>resolve(checked))
@@ -172,8 +220,7 @@ it.each([
 ])('shows recovery guidance for %s',async(status,message)=>{
   const {call}=renderPanel()
   call.mockResolvedValueOnce(checking).mockResolvedValueOnce({status})
-  changeType('codex')
-  await click('Проверить Codex')
+  await changeType('codex')
   await tick(40_000)
   expect(screen.getByRole('alert')).toHaveTextContent(message)
   expect(button('Проверить Codex')).toBeEnabled()
@@ -206,9 +253,8 @@ it.each([
 it('blocks changing an existing HTTP ID to Codex through the new provider form',async()=>{
   const {call}=renderPanel([http])
   call.mockResolvedValueOnce(checking).mockResolvedValueOnce(checked)
-  changeType('codex')
+  await changeType('codex')
   name(http.id)
-  await click('Проверить Codex')
   await tick(600)
   fireEvent.click(screen.getByRole('checkbox',{name:'one'}))
   await click('Сохранить')

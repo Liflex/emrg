@@ -2496,3 +2496,39 @@ button.conn-chip.model-chip.own {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+
+/* The local model and its verified reasoning levels share one toolbar slot. */
+.local-model {
+  align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 6px;
+}
+.local-model > .model-chip {
+  max-width: min(320px,100%);
+}
+.local-model select {
+  max-width: 100%;
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  padding: 3px 6px;
+  color: var(--text-2);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.local-model .model-menu {
+  width: min(310px,calc(100vw - 28px));
+  min-width: 0;
+  max-height: min(360px,55vh);
+}
+.local-model .model-menu-item { flex-shrink: 0; }
+.local-model .local-model-settings {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+  color: var(--accent);
+}
+.local-model .local-model-settings:hover { background: var(--bg-soft); }

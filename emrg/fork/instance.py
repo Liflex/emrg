@@ -87,8 +87,7 @@ class Runtime:
                     upstream_hours=hours, upstream_ai=ai, upstream_due=due,
                     upstream_status=self.upstream_status,rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
                     messages=[] if desktop else self.history(),
-                    providers=self.profiles.list_public(),choices=[dict(r) for r in
-                        self.db.execute("SELECT * FROM choices")],
+                    providers=self.profiles.list_public(),choices=self.profiles.choices(),
                     modules=list(self.modules.status(active)),
                     jobs=list(self.activity.live.values()),draining=self.activity.draining,
                     errors=self.errors[-4:])
@@ -342,6 +341,8 @@ class Runtime:
             return dict(status="busy")
         if r.get("desktop") and r.get("window_generation") != self.generation:
             return dict(status="stale")
+        if op == "model_state":
+            return self.profiles.model_state(r.get("sid") or "")
         if op == "send":
             if not r["body"].strip():
                 raise ValueError("Empty")
@@ -364,7 +365,7 @@ class Runtime:
                 if r["scope"] == "background":
                     self.review_pending = False
             else:
-                self.profiles.select(r["scope"],r["provider"],r["model"])
+                self.profiles.select(r["scope"],r["provider"],r["model"],r.get("effort",""))
             self.cancel_stale_review()
         elif op == "remove_rule":
             with self.db:

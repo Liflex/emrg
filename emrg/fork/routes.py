@@ -29,6 +29,7 @@ class Route:
     kind: str = "http"
     effort: str = "default"
     account: str = ""
+    provider_effort: str = "default"
 
     def client(self, profiles: Profiles) -> LlmClient:
         if self.kind == "codex":
@@ -53,12 +54,14 @@ def resolve(profiles: Profiles, scope: str, parent: Route | None = None) -> Rout
 def _route(config, model, key_ref):
     return Route(config["id"], model, config["url"], key_ref,
                  config["context_window"], config["vision"], tuple(config["models"]),
-                 config.get("kind", "http"), config.get("effort", "default"), config.get("account", ""))
+                 config.get("kind", "http"), config.get("effort", "default"), config.get("account", ""),
+                 config.get("provider_effort", config.get("effort", "default")))
 
 
 def delegation_pool(profiles: Profiles, parent: Route) -> dict[str, Route]:
     """Freeze allowed endpoints for this turn. Never export keys or addresses."""
-    pool = {f"{parent.provider} / {model}": replace(parent, model=model) for model in parent.models}
+    pool = {f"{parent.provider} / {model}": parent if model == parent.model else
+            replace(parent, model=model, effort=parent.provider_effort) for model in parent.models}
     for row in profiles.db.execute("SELECT id,body,key_ref FROM providers"):
         if row["id"] == parent.provider:
             continue

@@ -1,26 +1,53 @@
-import {useContext,useState} from 'react'
+import {useContext,useId,useState} from 'react'
 import {ForkContext} from '../lib/forkContext'
 import type {ProviderKind} from '../lib/forkProtocol'
+import {effortLabel} from '../lib/modelEffort'
 import {CodexProvider} from './CodexProvider'
+
+const profileSaved='Профиль сохранён'
 
 export function PickModel({scope,label}:{scope:string;label:string}){
   const {data,call}=useContext(ForkContext)
   const choice=data.choices.find(x=>x.scope===scope)
-  return <label>{label}<select aria-label={label} value={choice?JSON.stringify([choice.provider,choice.model]):''}
-    onChange={e=>{
-      if(!e.target.value){
-        void call('select',{scope,clear:true})
-        return
-      }
-      const [provider,model]=JSON.parse(e.target.value)
-      void call('select',{scope,provider,model})
-    }}>
-    <option value="" disabled={scope==='default'}>{scope==='background'?'Отключено':scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
-    {data.providers.flatMap(p=>p.models.map(model=>{
-      const key=JSON.stringify([p.id,model])
-      return <option key={key} value={key}>{p.id} / {model}</option>
-    }))}
-  </select></label>
+  const provider=data.providers.find(p=>p.id===choice?.provider)
+  const knownEfforts=choice&&provider?.kind==='codex'&&provider.models.includes(choice.model)
+    ?provider.efforts?.[choice.model]:undefined
+  const showEffort=choice&&Array.isArray(knownEfforts)
+  const background=scope==='background'
+  const hintId=useId()
+  return <div>
+    <div className={showEffort?'line':undefined}>
+      <label style={showEffort?{minWidth:0,maxWidth:'100%'}:undefined}>{label}<select style={{maxWidth:'100%'}}
+        aria-label={label} aria-describedby={background?hintId:undefined}
+        value={choice?JSON.stringify([choice.provider,choice.model]):''} onChange={e=>{
+          if(!e.target.value){
+            void call('select',{scope,clear:true})
+            return
+          }
+          const [provider,model]=JSON.parse(e.target.value)
+          void call('select',{scope,provider,model})
+        }}>
+        <option value="" disabled={scope==='default'}>{background?'Отключено':scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
+        {data.providers.flatMap(p=>p.models.map(model=>{
+          const key=JSON.stringify([p.id,model])
+          return <option key={key} value={key}>{p.id} / {model}</option>
+        }))}
+      </select></label>
+      {showEffort&&<label>Уровень рассуждений<select aria-label={label+' — уровень рассуждений'}
+        value={choice.effort??''} onChange={e=>{
+          void call('select',{scope,provider:choice.provider,model:choice.model,effort:e.target.value})
+        }}>
+        <option value="">Как в профиле</option>
+        <option value="default">По умолчанию для модели</option>
+        {choice.effort&&choice.effort!=='default'&&!knownEfforts.includes(choice.effort)&&
+          <option value={choice.effort} disabled>{effortLabel(choice.effort)} (недоступен)</option>}
+        {[...new Set(knownEfforts)].filter(value=>value&&value!=='default').map(value=>
+          <option key={value} value={value}>{effortLabel(value)}</option>)}
+      </select></label>}
+    </div>
+    {background&&<p id={hintId}>{choice?'Фоновая модель выбирается отдельно от модели для чатов.':
+      'Самоулучшение выключено, пока вы отдельно не выберете фоновую модель.'}</p>}
+  </div>
 }
 
 export function ProvidersPanel(){
@@ -38,7 +65,7 @@ export function ProvidersPanel(){
   }
   function saved(id:string,kind:ProviderKind){
     open(id,kind)
-    setNotice('Профиль сохранён')
+    setNotice(profileSaved)
   }
   return <div className="settings"><article>
     <h2>Выбор моделей</h2>
@@ -56,8 +83,12 @@ export function ProvidersPanel(){
     <p>Профили хранятся на этом компьютере. Ключи защищены учётной записью Windows.</p>
   </article><article>
     <h2>Провайдер</h2>
-    <div className="line"><button onClick={()=>open('')}>＋ Новый</button>
-    {data.providers.map(p=><button key={p.id} aria-pressed={p.id===id} onClick={()=>open(p.id,p.kind)}>{p.id}</button>)}</div>
+    {!data.providers.length&&!id&&<p>Добавьте провайдера, чтобы выбрать модель для чатов.</p>}
+    <div className="line">
+      {!data.providers.length&&!id&&kind!=='codex'&&<button className="primary" onClick={()=>open('','codex')}>Подключить Codex</button>}
+      <button onClick={()=>open('')}>＋ Новый</button>
+      {data.providers.map(p=><button key={p.id} aria-pressed={p.id===id} onClick={()=>open(p.id,p.kind)}>{p.id}</button>)}
+    </div>
     <label>Тип провайдера<select value={kind} disabled={!!id} onChange={e=>open('',e.target.value==='codex'?'codex':'http')}>
       <option value="http">HTTP</option>
       <option value="codex">Codex через локальный CLI</option>
@@ -100,5 +131,6 @@ export function ProvidersPanel(){
       <button type="reset">Сбросить ввод</button>
     </form>}
     <output>{notice}</output>
+    {kind==='codex'&&notice===profileSaved&&<p>Выберите сохранённую модель в списке «Новые чаты» или «Текущий чат».</p>}
   </article></div>
 }

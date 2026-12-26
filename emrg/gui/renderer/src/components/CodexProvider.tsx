@@ -1,6 +1,7 @@
-import {useContext,useEffect,useRef,useState} from 'react'
+import {useContext,useEffect,useEffectEvent,useRef,useState} from 'react'
 import {ForkContext} from '../lib/forkContext'
 import type {CodexModel,Provider} from '../lib/forkProtocol'
+import {effortLabel} from '../lib/modelEffort'
 
 const staleCheck='Результат проверки устарел. Проверьте Codex заново.'
 const checkFailed='Не удалось проверить Codex. Повторите проверку.'
@@ -14,11 +15,6 @@ const checkErrors = new Map([
   ['busy','Codex занят. Дождитесь завершения операции и повторите проверку.'],
   ['stale',staleCheck],
 ])
-const effortLabels = new Map([
-  ['default','По умолчанию'], ['none','Без рассуждений'], ['max','Максимальный'], ['minimal','Минимальный'], ['low','Низкий'],
-  ['medium','Средний'], ['high','Высокий'], ['xhigh','Очень высокий'],
-])
-
 export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
   id:string; item?:Provider; onSaved:(id:string)=>void; clearSavedNotice:()=>void
 }){
@@ -33,31 +29,38 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
   const [error,setError]=useState('')
   const formRef=useRef<HTMLFormElement>(null)
   const stopCheck=useRef<()=>void>(()=>{})
+  const checkOnOpen=useEffectEvent(()=>startCheck())
   useEffect(()=>{
     const dialog=formRef.current?.closest('dialog')
+    let cancelled=false
+    // A new Codex form mounts after explicit selection. Defer past StrictMode's effect replay.
+    if(!id)queueMicrotask(()=>{if(!cancelled)checkOnOpen()})
     function clearCheck(){
+      cancelled=true
       stopCheck.current()
       setChecking(false)
       setChecked(undefined)
     }
     dialog?.addEventListener('close',clearCheck)
     return ()=>{
+      cancelled=true
       dialog?.removeEventListener('close',clearCheck)
       stopCheck.current()
     }
-  },[])
+  },[id])
   useEffect(()=>{
     if(!checked)return
     const expiry=setTimeout(()=>{setChecked(undefined);setError(staleCheck)},9*60_000)
     return ()=>clearTimeout(expiry)
   },[checked])
 
-  const catalog=new Map(checked?.catalog.map(({model,efforts})=>[model,efforts]))
+  const catalog=new Map(checked?checked.catalog.map(({model,efforts})=>[model,efforts]):Object.entries(item?.efforts??{}))
   const unavailable=models.filter(model=>!catalog.has(model))
-  const shownModels=[...catalog.keys(),...unavailable]
+  const shownModels=checked?[...catalog.keys(),...unavailable]:models
   const efforts=['default',...new Set((catalog.get(models[0])??[]).filter(value=>
     value!=='default'&&models.every(model=>catalog.get(model)?.includes(value))))]
   const supportedEffort=efforts.includes(effort)
+  const canEditEffort=models.length>0&&(!!checked||!unavailable.length)&&!checking&&!saving
   const revokeOnly=!!item?.delegation&&!delegation&&effort===item.effort&&
     models.length===item.models.length&&models.every(model=>item.models.includes(model))
   const canSave=!saving&&!checking&&(revokeOnly||!!checked&&models.length>0&&!unavailable.length&&supportedEffort)
@@ -152,7 +155,8 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
     }
   }}>
     <label>Имя<input required name="id" readOnly={!!id} disabled={saving} pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]*" placeholder="codex" defaultValue={id||'codex'}/></label>
-    <p>Codex CLI использует ваш вход в ChatGPT. Текст ответа появится после проверки всего шага. Изображения не поддерживаются. Для входа выполните <code>codex login</code> в терминале.</p>
+    {id?<p>Чтобы сохранить изменения профиля, обновите список моделей кнопкой «Проверить Codex».</p>:
+      <p>Для входа в ChatGPT выполните <code>codex login</code> в терминале. После проверки выберите модели и сохраните профиль.</p>}
     <div className="line">
       <button type="button" disabled={checking||saving} onClick={startCheck}>Проверить Codex</button>
       {checking&&<button type="button" onClick={()=>{
@@ -167,11 +171,13 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
         setModels(e.target.checked?[...models,model]:models.filter(selected=>selected!==model))
       }}/> {model}{checked&&!catalog.has(model)&&' (недоступна)'}</label>)}
     </fieldset>}
-    <label>Уровень рассуждений<select value={effort} disabled={!checked||!models.length||saving} onChange={e=>setEffort(e.target.value)}>
-      {!supportedEffort&&<option value={effort} disabled={!!checked}>{effortLabels.get(effort)??effort}{checked&&' (недоступен)'}</option>}
-      {efforts.map(value=><option key={value} value={value}>{effortLabels.get(value)??value}</option>)}
+    <label>Уровень рассуждений<select value={effort} disabled={!canEditEffort} onChange={e=>setEffort(e.target.value)}>
+      {!supportedEffort&&<option value={effort} disabled={canEditEffort}>{effortLabel(effort)}{canEditEffort&&' (недоступен)'}</option>}
+      {efforts.map(value=><option key={value} value={value}>{effortLabel(value)}</option>)}
     </select></label>
+    {!models.length&&<small>Выберите хотя бы одну модель, чтобы настроить уровень рассуждений.</small>}
     <label><input type="checkbox" checked={delegation} disabled={saving} onChange={e=>setDelegation(e.target.checked)}/> Разрешить подзадачи из других провайдеров</label>
+    <p><small>Codex работает с текстом. Изображения не поддерживаются. Ответ появится после проверки всего шага.</small></p>
     <div className="line">
       {revokeOnly&&<small>Отключение подзадач не требует проверки Codex.</small>}
       <button type="submit" className="primary" disabled={!canSave}>Сохранить</button>

@@ -16,6 +16,11 @@ class Profiles:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY, body TEXT, key_ref TEXT);
         CREATE TABLE IF NOT EXISTS choices(scope TEXT PRIMARY KEY, provider TEXT, model TEXT);
+        CREATE TABLE IF NOT EXISTS choice_efforts(scope TEXT PRIMARY KEY, effort TEXT NOT NULL);
+        CREATE TRIGGER IF NOT EXISTS reset_effort AFTER INSERT ON choices
+          BEGIN DELETE FROM choice_efforts WHERE scope=NEW.scope; END;
+        CREATE TRIGGER IF NOT EXISTS clear_effort AFTER DELETE ON choices
+          BEGIN DELETE FROM choice_efforts WHERE scope=OLD.scope; END;
         """)
 
     def save(self, provider: Record, secret: str | None) -> str:
@@ -78,6 +83,7 @@ class Profiles:
             raise CodexError("codex_failed")
         body = dict(id=pid, kind="codex", models=models, url="", context_window=131072,
                     vision=False, account=identity, effort=effort,
+                    efforts={m: catalog[m] for m in models},
                     delegation=provider.get("delegation") is True)
         with write(self.db):
             row = self.db.execute("SELECT body FROM providers WHERE id=?", (pid,)).fetchone()
@@ -85,8 +91,10 @@ class Profiles:
                 old = json.loads(row["body"])
                 if old.get("kind") != "codex" or old.get("account") != identity:
                     raise CodexError("codex_account")
-                used = self.db.execute("SELECT model FROM choices WHERE provider=?", (pid,))
-                if any(choice["model"] not in models for choice in used):
+                used = self.db.execute("SELECT model,effort FROM choices LEFT JOIN choice_efforts "
+                                       "USING(scope) WHERE provider=?", (pid,))
+                if any(model not in models or (level not in (None, "default") and level not in catalog[model])
+                       for model, level in used):
                     raise CodexError("codex_in_use")
             self.db.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)",
                             (pid, json.dumps(body), ""))
@@ -100,14 +108,33 @@ class Profiles:
             result.append(dict(body, has_key=bool(row["key_ref"])))
         return result
 
-    def select(self, scope: str, provider: str, model: str) -> None:
+    def choices(self, sid: str | None = None) -> list[Record]:
+        query = "SELECT scope,provider,model,effort FROM choices LEFT JOIN choice_efforts USING(scope)"
+        rows = (self.db.execute(query) if sid is None else
+                self.db.execute(query + " WHERE scope IN ('default',?)", ("chat/" + sid,)))
+        return [dict(scope=s, provider=p, model=m, **({"effort": e} if e else {})) for s,p,m,e in rows]
+
+    def model_state(self, sid: str) -> Record:
+        fields = ("id", "kind", "models", "effort", "efforts", "vision")
+        return dict(status="ok", choices=self.choices(sid),
+                    providers=[{k:p[k] for k in fields if k in p} for p in self.list_public()])
+
+    def select(self, scope: str, provider: str, model: str, effort: str = "") -> None:
         if scope not in ("background", "default") and not scope.startswith("chat/"):
             raise ValueError("Invalid model scope")
         with write(self.db):
             row = self.db.execute("SELECT body FROM providers WHERE id=?", (provider,)).fetchone()
             if not row or model not in json.loads(row[0])["models"]:
                 raise ValueError("Unknown provider or model")
+            profile = json.loads(row[0])
+            if effort != "":
+                levels = profile.get("efforts", {}).get(model)
+                if (profile.get("kind") != "codex" or levels is None or
+                        (effort != "default" and effort not in levels)):
+                    raise ValueError("Unsupported reasoning effort")
             self.db.execute("INSERT OR REPLACE INTO choices VALUES(?,?,?)", (scope, provider, model))
+            if effort:
+                self.db.execute("INSERT INTO choice_efforts VALUES(?,?)", (scope, effort))
 
     def clear(self, scope: str) -> None:
         if scope != "background" and not scope.startswith("chat/"):
@@ -116,10 +143,14 @@ class Profiles:
             self.db.execute("DELETE FROM choices WHERE scope=?", (scope,))
 
     def choice(self, scope: str) -> Record:
-        row = self.db.execute("SELECT c.model,p.body,p.key_ref FROM choices c LEFT JOIN providers p "
-                              "ON p.id=c.provider WHERE scope=?", (scope,)).fetchone()
+        row = self.db.execute("SELECT c.model,p.body,p.key_ref,e.effort FROM choices c LEFT JOIN providers p "
+                              "ON p.id=c.provider LEFT JOIN choice_efforts e ON e.scope=c.scope WHERE c.scope=?", (scope,)).fetchone()
         if not row and scope.startswith("chat/"):
             return self.choice("default")
         if not row or not row["body"] or row["model"] not in json.loads(row["body"])["models"]:
             raise ValueError("needs_model")
-        return dict(json.loads(row["body"]), model=row["model"], key_ref=row["key_ref"])
+        choice = dict(json.loads(row["body"]), model=row["model"], key_ref=row["key_ref"])
+        if row["effort"]:
+            choice["provider_effort"] = choice.get("effort", "default")
+            choice["effort"] = row["effort"]
+        return choice

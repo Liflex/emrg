@@ -302,3 +302,39 @@ def test_workspace_identity_rechecked_before_send(monkeypatch):
             await client(monkeypatch, fake).chat(MESSAGES)
         assert not fake.started and fake.closed
     asyncio.run(exercise())
+
+def test_scoped_efforts_survive_restart_clear_and_model_switch(tmp_path):
+    db = open_state(tmp_path, "app")
+    p = Profiles(db, Vault(tmp_path / "keys"))
+    config = provider(models=["sample", "second"], efforts={"sample": ["forged"]})
+    p.save_codex(config, "private-binding", CATALOG)
+    p.save(dict(id="http", url="https://test.invalid", models=["plain"]), "")
+    assert p.list_public()[1]["efforts"] == CATALOG
+    p.select("default", "managed", "sample")
+    p.select("background", "managed", "sample", "default")
+    p.select("chat/a", "managed", "sample", "high")
+    pinned = resolve(p, "chat/a")
+    assert pinned.effort == "high"
+    assert delegation_pool(p, pinned)["managed / second"].effort == "low"
+    assert resolve(p, "chat/b").effort == "low"
+    assert resolve(p, "background").effort == "default"
+    for args in [("managed","second","high"), ("http","plain","high"), ("managed","sample","forged")]:
+        with pytest.raises(ValueError):
+            p.select("chat/a", *args)
+    with pytest.raises(CodexError):
+        p.save_codex(config, "private-binding", {**CATALOG, "sample":["low"]})
+    db.close()
+    db = open_state(tmp_path, "app")
+    p = Profiles(db, Vault(tmp_path / "keys"))
+    assert resolve(p, "chat/a").effort == "high"
+    assert "private-binding" not in repr(p.model_state("a"))
+    assert "test.invalid" not in repr(p.model_state("a"))
+    assert [r["scope"] for r in p.model_state("b")["choices"]] == ["default"]
+    p.select("chat/a", "managed", "second")
+    assert resolve(p, "chat/a").effort == "low"
+    assert pinned.effort == "high"
+    p.select("chat/a", "managed", "sample", "high")
+    p.clear("chat/a")
+    assert resolve(p, "chat/a").effort == "low"
+    assert not db.execute("SELECT * FROM choice_efforts WHERE scope='chat/a'").fetchall()
+    db.close()
