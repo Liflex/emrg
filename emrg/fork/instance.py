@@ -276,6 +276,9 @@ class Runtime:
             if set(provider) != {"id", "kind", "revoke_delegation"}:
                 return dict(status="error")
             ok = self.profiles.revoke_codex_delegation(provider["id"])
+            if ok:
+                # A pending or previously checked draft must not restore withdrawn permission.
+                self.codex = None
             return dict(status="ok" if ok else "stale")
         ticket = provider.get("ticket")
         if not ticket or self.check_codex(ticket)["status"] != "ok":

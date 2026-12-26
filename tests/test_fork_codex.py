@@ -78,8 +78,15 @@ def test_check_save_and_route(tmp_path, monkeypatch):
         revoke = dict(kind="codex", id="managed", revoke_delegation=True)
         assert op("provider", provider={**revoke, "models": ["second"]})["status"] == "error"
         assert op("provider", provider={**revoke, "id": "http"})["status"] == "stale"
-        assert op("provider", provider=revoke)["status"] == "ok"
-        assert "managed / sample" not in delegation_pool(p, parent)
+        for pending in (False, True):
+            old = op("codex_check")["ticket"]
+            if not pending:
+                await asyncio.gather(*rt.running)
+            assert op("provider", provider=revoke)["status"] == "ok"
+            await asyncio.gather(*rt.running)
+            stale = provider(ticket=old, delegation=True)
+            assert op("provider", provider=stale)["status"] == "stale"
+            assert "managed / sample" not in delegation_pool(p, parent)
         assert resolve(p, "default").effort == "high"
         assert resolve(p, "default").account == pinned.account
         assert pinned.effort == "low"
