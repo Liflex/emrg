@@ -148,7 +148,7 @@ if (!rootArg) {
         if(result.status!=='ok') throw new Error('Хранилище сеансов временно недоступно.')
         return result.path
       }
-      const allowed=new Set(['badge','snapshot','provider','select','remove_rule','module','improve','unschedule','upstream','upstream_daily',
+      const allowed=new Set(['badge','snapshot','provider','codex_check','select','remove_rule','module','improve','unschedule','upstream','upstream_daily',
         'decide','comment','rollback','reload_source'])
       if(cfg.source) for(const op of ['window_state','window_ready','window_prepare','window_apply']) allowed.add(op)
       ipcMain.handle('liflex',(event,op,payload,rid)=>{

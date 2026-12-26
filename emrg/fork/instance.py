@@ -33,6 +33,7 @@ class Runtime:
         self.control = Control(self.db)
         self.cards = self.control.cards
         self.profiles = Profiles(self.db,Vault(root/"keys"))
+        self.codex = None
         self.rules = Rules(self.db)
         self.activity = Activity()
         self.schedule = Schedule(self.db)
@@ -243,6 +244,44 @@ class Runtime:
         self.window_lease = (uuid4().hex, time.monotonic() + 90)
         return dict(status="ok", ticket=self.window_lease[0])
 
+    def check_codex(self, ticket):
+        from .codex_rpc import discover, CodexError
+        if ticket is not None:
+            current = self.codex
+            if not current or ticket != current["ticket"] or time.monotonic() >= current["expires"]:
+                return dict(status="stale")
+            public = dict(status=current["status"], ticket=ticket)
+            if current["status"] == "ok":
+                public["catalog"] = [dict(model=m, efforts=e) for m, e in current["models"].items()]
+            return public
+        if self.activity.draining or (self.codex and self.codex["status"] == "checking"):
+            return dict(status="busy")
+        self.codex = check = dict(status="checking", ticket=uuid4().hex, expires=time.monotonic()+600)
+
+        async def run():
+            try:
+                async with asyncio.timeout(32):
+                    identity, models = await discover()
+                check.update(status="ok", account=identity, models=models)
+            except CodexError as exc:
+                check.update(status=exc.code)
+            except Exception:
+                check.update(status="codex_failed")
+        self.spawn("codex_check", run)
+        return dict(status="checking", ticket=check["ticket"])
+
+    def save_codex(self, provider):
+        from .codex_rpc import CodexError
+        ticket = provider.get("ticket")
+        if not ticket or self.check_codex(ticket)["status"] != "ok":
+            return dict(status="stale")
+        try:
+            self.profiles.save_codex(provider, self.codex["account"], self.codex["models"])
+        except CodexError as exc:
+            return dict(status=exc.code)
+        self.codex = None
+        return dict(status="ok")
+
     def handle(self,r):
         op = r["op"]
         if self.quit:
@@ -278,7 +317,13 @@ class Runtime:
             if not r["body"].strip():
                 raise ValueError("Empty")
             self.journal.enqueue(component(r["rid"]),component(r["sid"]),r["body"])
+        elif op == "codex_check":
+            return self.check_codex(r.get("ticket"))
         elif op == "provider":
+            if r["provider"].get("kind") == "codex":
+                if r.get("secret") or self.activity.draining:
+                    return dict(status="busy" if self.activity.draining else "error")
+                return self.save_codex(r["provider"])
             self.profiles.save(r["provider"],r.get("secret"))
         elif op == "select":
             if r.get("clear") is True:

@@ -20,6 +20,8 @@ class Profiles:
 
     def save(self, provider: Record, secret: str | None) -> str:
         pid = component(provider["id"])
+        if provider.get("kind", "http") != "http":
+            raise ValueError("Expected HTTP provider")
         url = provider["url"].strip().rstrip("/")
         parts = urlsplit(url)
         if (not parts.hostname or parts.username is not None or parts.query or parts.fragment
@@ -39,6 +41,8 @@ class Profiles:
             raise ValueError("Invalid context limit")
         with write(self.db):
             row = self.db.execute("SELECT * FROM providers WHERE id=?", (pid,)).fetchone()
+            if row and json.loads(row["body"]).get("kind", "http") != "http":
+                raise ValueError("Provider type cannot change")
             ref = row["key_ref"] if row else ""
             if row and json.loads(row["body"])["url"] != url and body["delegation"]:
                 if (provider.get("delegation_url") or "").strip().rstrip("/") != url:
@@ -53,9 +57,38 @@ class Profiles:
                             (pid, json.dumps(body), ref))
         return pid
 
+    def save_codex(self, provider: Record, identity: str, catalog: dict) -> str:
+        from .codex_rpc import CodexError
+        pid = component(provider["id"])
+        models = provider["models"]
+        effort = provider.get("effort", "default")
+        if (not isinstance(models, list) or not models or len(set(models)) != len(models)
+                or not identity or any(m not in catalog or
+                    (effort != "default" and effort not in catalog[m]) for m in models)):
+            raise CodexError("codex_failed")
+        body = dict(id=pid, kind="codex", models=models, url="", context_window=131072,
+                    vision=False, account=identity, effort=effort,
+                    delegation=provider.get("delegation") is True)
+        with write(self.db):
+            row = self.db.execute("SELECT body FROM providers WHERE id=?", (pid,)).fetchone()
+            if row:
+                old = json.loads(row["body"])
+                if old.get("kind") != "codex" or old.get("account") != identity:
+                    raise CodexError("codex_account")
+                used = self.db.execute("SELECT model FROM choices WHERE provider=?", (pid,))
+                if any(choice["model"] not in models for choice in used):
+                    raise CodexError("codex_in_use")
+            self.db.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)",
+                            (pid, json.dumps(body), ""))
+        return pid
+
     def list_public(self) -> list[Record]:
-        return [dict(json.loads(row["body"]), has_key=bool(row["key_ref"]))
-                for row in self.db.execute("SELECT * FROM providers ORDER BY id")]
+        result = []
+        for row in self.db.execute("SELECT * FROM providers ORDER BY id"):
+            body = json.loads(row["body"])
+            body.pop("account", None)
+            result.append(dict(body, has_key=bool(row["key_ref"])))
+        return result
 
     def select(self, scope: str, provider: str, model: str) -> None:
         if scope not in ("background", "default") and not scope.startswith("chat/"):

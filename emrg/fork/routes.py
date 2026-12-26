@@ -26,8 +26,16 @@ class Route:
     context_window: int
     vision: bool
     models: tuple[str, ...] = ()
+    kind: str = "http"
+    effort: str = "default"
+    account: str = ""
 
     def client(self, profiles: Profiles) -> LlmClient:
+        if self.kind == "codex":
+            from .codex_client import CodexClient
+            return CodexClient(self)
+        if self.kind != "http":
+            raise ValueError("Unsupported provider")
         key = profiles.vault.get(self.key_ref) if self.key_ref else ""
         client = LocalClient(LlmConfig(base_url=self.url, api_key=key, model=self.model,
                                      context_window=self.context_window, vision=self.vision))
@@ -39,8 +47,13 @@ def resolve(profiles: Profiles, scope: str, parent: Route | None = None) -> Rout
     if parent is not None:
         return parent
     row = profiles.choice(scope)
-    return Route(row["id"], row["model"], row["url"], row["key_ref"],
-                 row["context_window"], row["vision"], tuple(row["models"]))
+    return _route(row, row["model"], row["key_ref"])
+
+
+def _route(config, model, key_ref):
+    return Route(config["id"], model, config["url"], key_ref,
+                 config["context_window"], config["vision"], tuple(config["models"]),
+                 config.get("kind", "http"), config.get("effort", "default"), config.get("account", ""))
 
 
 def delegation_pool(profiles: Profiles, parent: Route) -> dict[str, Route]:
@@ -53,7 +66,5 @@ def delegation_pool(profiles: Profiles, parent: Route) -> dict[str, Route]:
         if not config.get("delegation"):
             continue
         for model in config["models"]:
-            pool[f"{row['id']} / {model}"] = Route(
-                row["id"], model, config["url"], row["key_ref"], config["context_window"],
-                config["vision"], tuple(config["models"]))
+            pool[f"{row['id']} / {model}"] = _route(config, model, row["key_ref"])
     return pool

@@ -20,7 +20,11 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 1. [Подготовьте исходники и создайте ярлык](docs/windows-fork.md). Понадобятся Git, PowerShell 7, uv и Node.js 24 с npm.
 2. Откройте **EMRG Liflex** с рабочего стола. Запустится штатное окно EMRG с чатами, редактором, вложениями и терминалом. По умолчанию включены тёмная тема и русский язык. Язык меняется в **Настройки → Оформление → Язык**.
-3. Откройте **⇄ Изменения → Провайдеры**. Укажите адрес API, совместимого с OpenAI, названия моделей и при необходимости ключ. Выберите модель для новых чатов. Для фонового самоулучшения модель задаётся отдельно.
+3. Откройте **⇄ Изменения → Провайдеры**. Выберите тип подключения и сохраните профиль. Назначьте модель для новых чатов. Фоновое самоулучшение и получение подзадач от других провайдеров включаются отдельно.
+
+**Codex через ChatGPT.** В Windows установите Codex CLI и выполните `codex login`, если ещё не вошли. Выберите **Codex через локальный CLI → Проверить Codex**. Отметьте модели и выберите уровень рассуждений. Вводить ключ в EMRG не нужно. [Экспериментальный режим](docs/fork-architecture.md#managed-codex) проверен на CLI 0.180.0 и поддерживает текст. EMRG управляет историей и инструментами, а Codex получает контекст каждого шага. При несовместимой версии подключение останавливается.
+
+**HTTP.** Укажите адрес API, совместимого с OpenAI, названия моделей и при необходимости ключ.
 
 Ярлык запускает код из папки Git. Vite преобразует интерфейс в памяти при запуске. Установщик и ручная сборка не нужны.
 
@@ -73,7 +77,11 @@ Suppose you want a breakdown of model costs next to your chat. Describe it to th
 
 1. [Prepare the source and create the shortcut](docs/windows-fork.md). You will need Git, PowerShell 7, uv and Node.js 24 with npm.
 2. Open **EMRG Liflex** from the desktop. It runs the original EMRG window with chats, editor, attachments and terminal. The defaults are dark mode and Russian. Switch languages under **Настройки → Оформление → Язык**.
-3. Open **⇄ Изменения → Провайдеры**. Enter an OpenAI-compatible API base URL, model names and an optional key. Pick a default for new chats. Background improvement uses a separate model selection.
+3. Open **⇄ Изменения → Провайдеры**, choose the connection type and save the profile. Pick a default for new chats. Background improvement and delegation from other providers are separate choices.
+
+**Codex with ChatGPT.** Install Codex CLI on Windows and run `codex login` if needed. Choose **Codex через локальный CLI → Проверить Codex**, select models and set the reasoning effort. EMRG needs no API key for this connection. The [experimental integration](docs/fork-architecture.md#managed-codex) supports text with CLI 0.180.0. EMRG owns history and tool execution. Codex receives the context for each step. An incompatible version stops the connection.
+
+**HTTP.** Enter an OpenAI-compatible API base URL, model names and an optional key.
 
 The shortcut runs the source in your Git checkout. Vite transforms the interface in memory at startup. No installer or manual build is required.
 

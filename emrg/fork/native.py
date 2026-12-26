@@ -151,6 +151,9 @@ class DesktopServer(EmrgServer):
         return None
 
     async def _send(self, ws, data):
+        if str(data.get("error", "")).startswith("LLM error: Codex · "):
+            data = dict(data, error=data["error"].removeprefix("LLM error: ").removesuffix(
+                ". Check the active profile's [llm] settings"))
         if data.get("type") == "resume_result" and data.get("meta"):
             sid = data["session_id"]
             row = self.runtime.db.execute("SELECT provider,model FROM choices WHERE scope=?",

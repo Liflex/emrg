@@ -6,7 +6,7 @@ import {PickModel,ProvidersPanel} from './ProvidersPanel'
 import {ForkContext} from '../lib/forkContext'
 import {forkRequest,type Data,type Snapshot} from '../lib/forkProtocol'
 
-const jobNames:Record<string,string>={chat:'Ответ в чате',terminal:'Терминал',cycle:'Самоулучшение',recheck:'Повторная проверка',
+const jobNames:Record<string,string>={codex_check:'Проверка Codex',chat:'Ответ в чате',terminal:'Терминал',cycle:'Самоулучшение',recheck:'Повторная проверка',
   revise:'Доработка',condition:'Проверка условия',compact:'Сжатие истории',save_image:'Сохранение изображения',
   save_attachment:'Сохранение вложения',write_file:'Запись файла',improve:'Подготовка изменений'}
 const tabs = ['Изменения','Провайдеры','Модули']
