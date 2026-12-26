@@ -3,18 +3,14 @@ import {initial,useWindowPart,windowRendered,refreshWindow,pending as waiting} f
 import {ChangesPanel} from './ChangesPanel'
 import {ModulesPanel} from './ModulesPanel'
 import {PickModel,ProvidersPanel} from './ProvidersPanel'
+import {UpstreamWatch} from './UpstreamWatch'
 import {ForkContext} from '../lib/forkContext'
 import {forkRequest,type Data,type Snapshot} from '../lib/forkProtocol'
 
-const jobNames:Record<string,string>={codex_check:'Проверка Codex',chat:'Ответ в чате',terminal:'Терминал',cycle:'Самоулучшение',recheck:'Повторная проверка',
+const jobNames:Record<string,string>={upstream_review:'Разбор оригинала',codex_check:'Проверка Codex',chat:'Ответ в чате',terminal:'Терминал',cycle:'Самоулучшение',recheck:'Повторная проверка',
   revise:'Доработка',condition:'Проверка условия',compact:'Сжатие истории',save_image:'Сохранение изображения',
   save_attachment:'Сохранение вложения',write_file:'Запись файла',improve:'Подготовка изменений'}
 const tabs = ['Изменения','Провайдеры','Модули']
-
-const upstreamStatus:Record<string,string>={
-  checking:'Сравниваем версии…',new:'Сравнение готово',unchanged:'Новых предложений нет',
-  failed:'Проверка не удалась. Повторите вручную.',stale:'База изменилась. Проверьте заново.'
-}
 
 export function ForkPanel({sid}:{sid:string|null}){
   const dialog=useRef<HTMLDialogElement>(null)
@@ -84,7 +80,8 @@ export function ForkPanel({sid}:{sid:string|null}){
   async function call(op:string,payload:Data={}){
     const reply=await forkRequest(op,payload)
     warn(({error:'Проверьте параметры и выбранную модель.',stale:'Данные изменились. Проверьте редакцию.',
-      needs_model:'Для доработки выберите модель самоулучшения в «Провайдерах».',
+      needs_model:op==='upstream_daily'?'Для разбора обновлений выберите фоновую модель в «Провайдерах».':
+        'Для доработки выберите модель самоулучшения в «Провайдерах».',
       offline:'Связь прервалась. Проверьте результат в очереди перед повтором.',
       reopen:'Идёт обновление интерфейса.',
       reconnecting:'Идёт подключение. Повторите действие.',busy:'Дождитесь переключения.'} as Record<string,string>)[reply.status]||'')
@@ -116,16 +113,12 @@ export function ForkPanel({sid}:{sid:string|null}){
           ?'Чтобы завершить обновление, закройте вкладки терминалов после выполнения команд.'
           :'Обновление начнётся после завершения активных задач.'}</p>}
         <div hidden={tab!==0}>
+          <UpstreamWatch/>
           <div className="line">
-            <button disabled={data.draining||data.jobs.includes('upstream')} onClick={()=>call('upstream')}>Проверить оригинал</button>
-            <label title="При включении и затем раз в сутки, пока EMRG работает. Только чтение github.com/argszero/emrg.">
-              <input type="checkbox" checked={!!data.upstream_daily} disabled={data.draining}
-                onChange={e=>call('upstream_daily',{enabled:e.target.checked})}/> Проверять ежедневно
-            </label>
             <button disabled={data.draining} onClick={()=>call('reload_source',{generation:active.generation})}>Перечитать исходники</button>
             {active.previous&&<button disabled={data.draining||offline} onClick={()=>back?void call('rollback',back).then(()=>rollback(undefined)):rollback(active)}>
               {back?'Подтвердить откат на '+back.previous?.slice(0,9):'Откатить версию'}</button>}
-            <small role="status">{upstreamStatus[data.upstream_status??'']} {data.jobs.filter(job=>job!=='upstream').map(job=>jobNames[job]??'Фоновая задача').join(' · ')}</small>
+            <small role="status">{data.jobs.filter(job=>job!=='upstream').map(job=>jobNames[job]??'Фоновая задача').join(' · ')}</small>
           </div>
           {data.schedule&&<p>Ежедневно · {data.schedule.paths.join(', ')} <button onClick={()=>call('unschedule')}>Выключить расписание</button></p>}
           {data.errors.length>0&&<p className="fail">{data.errors.at(-1)}</p>}

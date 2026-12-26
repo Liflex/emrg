@@ -4,6 +4,7 @@ export type Card = {
   summary:string; paths:string[]; diff:string; previous_diff:string; checks:Record<string,boolean>
   risks:string[]; permissions:string[]; modules:string[]; comments:string[]; dialog:string
   resolution?:string; excluded?:string[]; commits?:string[]; commit_count?:number; attention?:string[]; dependencies?:Record<string,string[]>
+  agent_review?:string; review_model?:string; review_partial?:boolean
   blockers:string[]; applications:number; can_recheck?:boolean; blocked_by?:string[]; conflicts?:string[]
 }
 export type ProviderKind = 'http' | 'codex'
@@ -12,13 +13,16 @@ export type CodexModel = {model:string; efforts:string[]}
 export type Choice = {scope:string; provider:string; model:string}
 export type Panel = {id:string; version:string; permissions:string[]; enabled:boolean; granted?:boolean; missing?:string[]; dependants?:string[]; error:string; view?:{title:string; fields:string[]}}
 export type Reply = {status:string; error?:string; card?:Card; ticket?:string; catalog?:CodexModel[]}
+export type UpstreamStatus = '' | 'checking' | 'new' | 'unchanged' | 'failed' | 'stale'
+  | 'reviewing' | 'review_failed' | 'needs_model' | 'reviewed'
 export type Snapshot = Reply & {
   rules?:{id:string; scope:string; target:string; body:string}[]
   providers:Provider[]; choices:Choice[]; modules:Panel[]; cards:Card[]
   messages:{sid:string;rid:string;body:string;state:string;result:string;partial:string}[]
   active:{generation:number;bundle:string;previous:string|null}
   schedule?:{feedback:string;paths:string[];due:number}
-  upstream_daily?:boolean; upstream_status?:string
+  upstream_daily?:boolean; upstream_hours?:number; upstream_ai?:boolean; upstream_due?:number|null
+  upstream_status?:UpstreamStatus
   sourceChanged?:boolean; windowVersion?:string
   jobs:string[]; draining:boolean; errors:string[]
 }

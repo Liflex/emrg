@@ -173,9 +173,26 @@ can run locally. Draft comments are in-memory and scoped to the displayed revisi
 
 ## Upstream checks and adaptation
 
-The controller records an optional daily check in the installation's upstream_watch
-table, independent of the model schedule. The first idle tick claims the due slot
-before the network call. There is no catch-up burst, automatic push or merge.
+The controller keeps the due slot in upstream_watch and 3, 6, 12 or 24 hour settings
+in upstream_preferences. A legacy row still means daily Git checks without AI.
+The upstream_daily operation accepts enabled with hours or a separate AI toggle
+for an already enabled watch. The first idle tick claims the due slot before any
+network call. Only one slot runs after downtime. Git fetch pins a unique ref and
+records the original tip separately from FETCH_HEAD. No system timer wakes a closed app.
+
+Agent review requires an explicit opt-in and background selection. Clearing the
+selection or switching off the timer clears the opt-in. A scheduled comparison can
+wake a fresh read-only DesktopServer turn with an empty tool list. Enabling analysis
+just after a scheduled check can review that result without another fetch. Manual
+checks alone do not send a patch to a second provider. Use only a verified ancestor
+range from the original, up to 30 subjects and 48,000 patch characters. Mark limited
+coverage. Keep local hunks, comments and other sessions out of the model input.
+The response is advisory plain text on the original card. Compare the card version,
+decisions, watch and model binding again before recording. Never change approval,
+check results or permissions from the answer. Skip completed reports. A failed
+review leaves the comparison intact and may retry on a subsequent due check.
+Protected or conflicted updates still require the separate adaptation and integration
+steps below. No automatic push or merge.
 The UI and owner tool share the same fixed public master fetch and detached comparison.
 A chat request requires a quote and a native confirmation. Local status returns
 bounded commit and file metadata, excluding chat history, comments, profiles and work paths.

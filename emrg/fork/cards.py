@@ -34,6 +34,10 @@ class Cards:
         """)
 
     def save(self, c, action):
+        if action in {"base_changed", "decisions_changed", "modules_changed", "invalidated",
+                      "review", "adapted", "rechecked", "condition", "revise"}:
+            for field in ("agent_review", "review_model", "review_partial"):
+                c.pop(field, None)
         c["version"] += 1
         data = json.dumps(c)
         self.db.execute("INSERT OR REPLACE INTO cards VALUES(?,?)", (c["id"], data))

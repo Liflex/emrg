@@ -1,4 +1,4 @@
-import {render, screen, fireEvent} from '@testing-library/react'
+import {render, screen, fireEvent, within} from '@testing-library/react'
 import {it, expect, vi} from 'vitest'
 import {ChangesPanel} from './ChangesPanel'
 import type {Card} from '../lib/forkProtocol'
@@ -41,4 +41,31 @@ it('retains a draft for the same revision and rechecks without submitting it',()
   expect(screen.queryByText('Принять')).toBeNull()
   fireEvent.click(screen.getByText('Пропустить и сравнивать от этой версии'))
   expect(decide).toHaveBeenCalledWith('a',3,5,'skip_history','',undefined)
+})
+
+it('displays the full advisory upstream review as text without opening protected actions',()=>{
+  const decide=vi.fn().mockResolvedValue({status:'ok'})
+  const review='Проверена настройка.\n<b>Проверить запуск.</b>\nПоследний вывод.'
+  const card:Card={id:'a',rev:1,version:3,source:'upstream',state:'review',summary:'Обновление',base:'abab',
+    checks:{ok:false},paths:['a.py','b.py'],diff:'+ upstream change',previous_diff:'',dialog:'main',
+    comments:[],modules:[],risks:[],blockers:['integration_review'],permissions:[],applications:0,
+    attention:['startup'],agent_review:review,review_model:'test-model',review_partial:true}
+  const view=(c:Card)=><ChangesPanel cards={[c]} selected="a" decide={decide}/>
+  const {rerender}=render(view(card))
+  const advisory=within(screen.getByRole('region',{name:'Разбор обновлений агентом'}))
+  expect(advisory.getByText('Модель · test-model')).toBeInTheDocument()
+  expect(advisory.getByText('Частичный разбор')).toBeInTheDocument()
+  expect(advisory.getByText(/Последний вывод/).textContent).toBe(review)
+  expect(advisory.getByText(/Решение о применении остаётся за вами/)).toBeInTheDocument()
+  expect(screen.getByText('+ upstream change')).toBeVisible()
+  expect(screen.getByRole('button',{name:'Принять'})).toBeDisabled()
+  expect(screen.queryByRole('button',{name:'Принять с условием'})).toBeNull()
+
+  rerender(view({...card,review_partial:false}))
+  expect(screen.queryByText('Частичный разбор')).toBeNull()
+  expect(screen.getByText(/Последний вывод/)).toBeInTheDocument()
+  rerender(view({...card,conflicts:['history_changed'],blockers:['history_changed']}))
+  expect(screen.getByRole('button',{name:'Пропустить и сравнивать от этой версии'})).toBeEnabled()
+  expect(screen.queryByRole('button',{name:'Принять'})).toBeNull()
+  expect(decide).not.toHaveBeenCalled()
 })

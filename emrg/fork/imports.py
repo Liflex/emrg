@@ -10,11 +10,16 @@ from .trees import Trees, git, commit_id
 
 
 def refresh(repo):
+    # Do not race a user fetch writing FETCH_HEAD. Only this call knows its ref.
+    ref = "refs/emrg/fetch/" + uuid4().hex
     git(repo,"-c","credential.helper=","-c","credential.interactive=false",
         "-c","http.lowSpeedLimit=1","-c","http.lowSpeedTime=15",
         "fetch","--quiet","--no-auto-maintenance","--no-tags","--no-recurse-submodules",
-        "https://github.com/argszero/emrg.git","master")
-    return git(repo,"rev-parse","FETCH_HEAD")
+        "--no-write-fetch-head","https://github.com/argszero/emrg.git","refs/heads/master:"+ref)
+    tip = commit_id(git(repo,"rev-parse",ref))
+    git(repo,"update-ref","refs/emrg/original/master",tip)
+    git(repo,"update-ref","-d",ref,tip)
+    return tip
 
 
 def upstream_cards(cards):

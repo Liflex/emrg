@@ -7,6 +7,7 @@ from uuid import uuid4
 import threading
 import time
 from .schedule import Schedule, UpstreamWatch
+from .upstream_agent import review
 
 from bootstrap.launch import address, settings
 
@@ -39,6 +40,8 @@ class Runtime:
         self.schedule = Schedule(self.db)
         self.watch = UpstreamWatch(self.db)
         self.upstream_status = ""
+        self.last_scheduled_tip = None
+        self.review_pending = False
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules",
                                source=bool(cfg.get("source")))
         self.repo = Path(cfg["repo"])
@@ -77,7 +80,10 @@ class Runtime:
         cards = [dict({k:v for k,v in c.items() if k not in ("bundle","work","changes","hunks")},can_recheck=can_recheck(c))
                  for c in self.cards.all()]
         active = self.modules.active()
-        return dict(status="ok",upstream_daily=self.watch.current() is not None,
+        hours, ai = self.watch.options()
+        due = self.watch.current()
+        return dict(status="ok",upstream_daily=due is not None,
+                    upstream_hours=hours, upstream_ai=ai, upstream_due=due,
                     upstream_status=self.upstream_status,rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
                     messages=[] if desktop else self.history(),
                     providers=self.profiles.list_public(),choices=[dict(r) for r in
@@ -200,7 +206,9 @@ class Runtime:
                     card.update(state="review",scope=None)
                     self.cards.save(card,"rechecked")
 
-    async def upstream(self):
+    async def upstream(self, *, scheduled=False):
+        self.last_scheduled_tip = None
+        self.review_pending = False
         self.upstream_status = "checking"
         tip = await asyncio.to_thread(refresh,self.repo)
         args = self.context()
@@ -213,6 +221,11 @@ class Runtime:
             self.upstream_status = "stale" if self.cards.get(cid)["state"]=="outdated" else "new"
         else:
             self.upstream_status = "unchanged"
+        if scheduled and self.watch.current() is not None and not stale:
+            self.last_scheduled_tip = tip
+            self.review_pending = False
+            if self.watch.options()[1]:
+                await review(self, tip)
 
     def window_busy(self):
         if self.window_lease and time.monotonic() >= self.window_lease[1]:
@@ -336,6 +349,9 @@ class Runtime:
         elif op == "select":
             if r.get("clear") is True:
                 self.profiles.clear(r["scope"])
+                if r["scope"] == "background" and self.watch.options()[1]:
+                    self.watch.enable(True, time.time(), ai=False)
+                    self.review_pending = False
             else:
                 self.profiles.select(r["scope"],r["provider"],r["model"])
         elif op == "remove_rule":
@@ -344,7 +360,20 @@ class Runtime:
         elif op == "module":
             return self.change_modules(r)
         elif op == "upstream_daily":
-            self.watch.enable(r["enabled"],time.time())
+            if "ai" in r:
+                if self.watch.current() is None or r["enabled"] is not True:
+                    return dict(status="stale")
+                if r["ai"] is True:
+                    try:
+                        resolve(self.profiles, "background")
+                    except ValueError:
+                        return dict(status="needs_model")
+            self.watch.enable(r["enabled"],time.time(),hours=r.get("hours"),ai=r.get("ai"))
+            if not r["enabled"]:
+                self.last_scheduled_tip = None
+                self.review_pending = False
+            elif "ai" in r:
+                self.review_pending = bool(r["ai"] and self.last_scheduled_tip)
         elif op == "upstream":
             if "upstream" in self.activity.live.values() or self.activity.draining:
                 return dict(status="busy")
@@ -419,7 +448,11 @@ class Runtime:
             return await self.delivery.transition(waiting["id"],self.generation)
         self.activity.resume()
         if not self.activity.live and self.watch.claim(time.time()):
-            self.spawn("upstream",self.upstream)
+            self.spawn("upstream",lambda:self.upstream(scheduled=True))
+        elif not self.activity.live and self.review_pending:
+            self.review_pending = False
+            tip = self.last_scheduled_tip
+            self.spawn("upstream", lambda:review(self, tip))
         if not self.activity.live and self.db.execute(
                 "SELECT 1 FROM choices WHERE scope='background'").fetchone():
             scheduled = self.schedule.due(time.time())
@@ -444,6 +477,7 @@ async def serve(root,generation):
     from .native import DesktopServer
     runtime = Runtime(root,generation)
     desktop = DesktopServer(runtime)
+    runtime.review_turn = desktop.review_upstream
     await desktop.start()
     loop = asyncio.get_running_loop()
     queue = asyncio.Queue()

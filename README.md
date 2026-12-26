@@ -45,7 +45,9 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 ### Обновления оригинала и личные модули
 
-Попросите в чате «Проверь оригинал» или нажмите **Проверить оригинал**. Режим **Проверять ежедневно** по умолчанию выключен. При включении проверка выполняется сразу, затем раз в сутки, пока приложение работает. Она читает публичный репозиторий без вызова модели и отправки переписки.
+Попросите в чате «Проверь оригинал» или нажмите **Проверить оригинал**. В разделе **Изменения** можно выбрать интервал 3, 6, 12 или 24 часа. По умолчанию автопроверка выключена. Первая сверка пройдёт при ближайшем простое. Следующие выполняются, пока EMRG запущен. Для самой сверки модель не нужна.
+
+Чтобы получить заключение, выберите модель **Самоулучшение** в «Провайдерах» и включите **Разбор обновлений агентом**. Для нового диапазона EMRG откроет отдельный сеанс без инструментов и отправит модели публичные изменения и результаты проверок. Заключение появится в карточке. Переписка, локальные правки и комментарии в запрос не входят. Отключение расписания или фоновой модели сбрасывает разрешение на разбор. Применить обновление можете только вы.
 
 Посмотрите список коммитов и замечания по совместимости. При конфликте попросите агента адаптировать обновление. Для защищённых частей ядра нужна проверка в отдельной ветке. Если история оригинала переписана, можно пропустить версию, сохранив местный код и прежние исключения.
 
@@ -102,7 +104,9 @@ Switch models above the input to change the next turn. Set delegation rules in c
 
 ### Upstream updates and personal modules
 
-Ask the agent to check upstream or select **Проверить оригинал**. Daily checks (**Проверять ежедневно**) are off by default. Enabling them runs a check immediately and once a day while the app is running. The check reads the public repository without invoking a model or uploading chats.
+Ask the agent to check upstream or select **Проверить оригинал**. Choose a 3, 6, 12 or 24 hour interval in Changes. Automatic checks start disabled. Once enabled, the first check runs at idle and repeats while EMRG is running. Git comparison alone needs no model.
+
+For an advisory report, select the background model in Providers and enable **Разбор обновлений агентом**. A new range opens a separate tool-free EMRG session with the public patch and check results. No owner chat, local diff or comments are included. Disabling the timer or clearing the background model revokes this opt-in. Applying an update still requires your decision.
 
 Review the commits and compatibility notes. Ask the agent to adapt a conflicting update. Changes to protected core files require a tested integration branch. If upstream history is rewritten, you can skip that version while keeping your code and previous exclusions.
 

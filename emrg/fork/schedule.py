@@ -37,28 +37,49 @@ class Schedule:
 
 
 class UpstreamWatch:
-    """Independent, opt-in clock. Claim a slot before fetching, also on failure."""
+    """Only controller ticks claim slots. Legacy watches stay daily and model-free."""
     def __init__(self,db):
         self.db = db
         db.execute("CREATE TABLE IF NOT EXISTS upstream_watch("
                    "id INTEGER PRIMARY KEY CHECK(id=1), due INTEGER NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS upstream_preferences("
+                   "id INTEGER PRIMARY KEY REFERENCES upstream_watch(id) ON DELETE CASCADE,"
+                   "hours INTEGER NOT NULL, ai INTEGER NOT NULL)")
+        self.epoch = 0
 
     def current(self):
         row = self.db.execute("SELECT due FROM upstream_watch WHERE id=1").fetchone()
         return row[0] if row else None
 
-    def enable(self,enabled,now):
-        if not isinstance(enabled,bool):
+    def options(self):
+        row = self.db.execute("SELECT hours,ai FROM upstream_preferences JOIN upstream_watch USING(id) "
+                              "WHERE id=1").fetchone()
+        return (row[0], bool(row[1])) if row else (24, False)
+
+    def enable(self, enabled, now, *, hours=None, ai=None):
+        if not isinstance(enabled,bool) or (ai is not None and type(ai) is not bool):
             raise ValueError("Expected an explicit upstream preference")
+        if hours is not None and (type(hours) is not int or hours not in (3,6,12,24)):
+            raise ValueError("Unsupported interval")
         with write(self.db):
-            if enabled:
-                self.db.execute("INSERT OR IGNORE INTO upstream_watch VALUES(1,?)",(int(now),))
-            else:
+            if not enabled:
+                self.db.execute("DELETE FROM upstream_preferences")
                 self.db.execute("DELETE FROM upstream_watch")
+            else:
+                previous, allowed = self.options()
+                interval = hours or previous
+                if self.current() is None:
+                    self.db.execute("INSERT INTO upstream_watch VALUES(1,?)",(int(now),))
+                elif interval != previous:
+                    self.db.execute("UPDATE upstream_watch SET due=?", (int(now)+interval*3600,))
+                self.db.execute("INSERT OR REPLACE INTO upstream_preferences VALUES(1,?,?)",
+                                (interval, allowed if ai is None else ai))
+        self.epoch += 1
 
     def claim(self,now):
         if (due := self.current()) is None or due > now:
             return False
         with write(self.db):
+            interval, _ = self.options()
             return bool(self.db.execute("UPDATE upstream_watch SET due=? WHERE due=?",
-                                        (int(now)+86400,due)).rowcount)
+                                        (int(now)+interval*3600,due)).rowcount)

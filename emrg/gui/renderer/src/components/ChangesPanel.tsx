@@ -74,6 +74,13 @@ function Review({c,decide,draft,update,background}:{
   return <article>
     <small>{states[c.state]??c.state} · Редакция {c.rev} · База {c.base.slice(0,10)}</small>
     <h2>{c.summary}</h2>
+    {c.source==='upstream'&&c.agent_review&&<section aria-label="Разбор обновлений агентом">
+      <h3>Разбор обновлений агентом</h3>
+      {c.review_model&&<small>Модель · {c.review_model}</small>}
+      {c.review_partial&&<p><strong>Частичный разбор</strong></p>}
+      <p style={{whiteSpace:'pre-wrap'}}>{c.agent_review}</p>
+      <small>Рекомендации агента. Решение о применении остаётся за вами.</small>
+    </section>}
     {!!c.commits?.length&&<details>
       <summary>Коммиты оригинала · {c.commit_count}{(c.commit_count??0)>c.commits.length?' (последние 30)':''}</summary>
       <pre>{c.commits.join('\n')}</pre>
