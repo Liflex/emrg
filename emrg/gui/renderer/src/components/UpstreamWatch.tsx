@@ -5,7 +5,7 @@ import type {Data,UpstreamStatus} from '../lib/forkProtocol'
 const intervals=[3,6,12,24]
 const statusLabels:Record<UpstreamStatus,string>={
   '':'',checking:'Сравниваем версии…',new:'Сравнение готово',unchanged:'Новых предложений нет',
-  failed:'Проверка не удалась. Повторите вручную.',stale:'База изменилась. Проверьте заново.',
+  failed:'Проверка не удалась. Повторите вручную.',stale:'Данные изменились. Сверьте текущую карточку.',
   reviewing:'Агент разбирает обновления…',review_failed:'Агенту не удалось разобрать обновления.',
   needs_model:'Для разбора обновлений нужна фоновая модель.',reviewed:'Разбор обновлений готов'
 }

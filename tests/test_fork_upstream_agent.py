@@ -6,6 +6,7 @@ import pytest
 
 from emrg.fork.native import DesktopServer
 from emrg.fork.schedule import UpstreamWatch
+from tests.test_fork_native import desktop
 from tests.test_fork_source import controller
 from tests.test_fork_upstream_review import advance
 
@@ -261,3 +262,74 @@ def test_policy_rehearsal_preserves_clean_parts_and_remains_blocked(tmp_path, mo
         assert card["policy_preview"] and card["excluded"]==["Agent.md"]
         assert card["paths"]==["docs/one.md"] and card["blockers"]==["integration_review"]
     assert f.read_text().startswith("fork") and not (rt.repo/"docs/one.md").exists()
+
+
+def test_chat_check_intent_has_no_second_prompt_and_ignores_unrelated_text():
+    from emrg.fork.owner import upstream_request
+    for explicit in ("Проверь оригинал проекта", "сверка новых обновлений с оригиналом", "check upstream"):
+        assert upstream_request(explicit)
+    for unrelated in ("read my draft", "не проверяй оригинал", "проверь мой файл", "проверь обновления без сети"):
+        assert not upstream_request(unrelated)
+
+
+def test_git_fetch_uses_own_ref_and_preserves_fetch_head(tmp_path):
+    from emrg.fork.imports import refresh
+    from emrg.fork.trees import git
+    rt = controller(tmp_path)
+    public = tmp_path / "public"
+    git(tmp_path, "clone", "--no-hardlinks", rt.repo, public)
+    git(public, "branch", "-M", "master")
+    git(public, "commit", "--allow-empty", "-m", "New version")
+    url="https://github.com/argszero/emrg.git"
+    git(rt.repo,"config","--local","url."+public.as_posix()+".insteadOf",url)
+    assert git(rt.repo, "ls-remote", "--get-url", url) == public.as_posix()
+    marker=rt.repo/".git"/"FETCH_HEAD"
+    marker.write_text("owner marker")
+    assert refresh(rt.repo)==git(public,"rev-parse","HEAD")
+    assert marker.read_text()=="owner marker"
+    assert not git(rt.repo,"for-each-ref","refs/emrg/fetch")
+
+
+def test_cancel_before_native_first_step_releases_hold(desktop):
+    from emrg.protocol import TaskRequest
+    from tests.test_fork_native import models
+    from emrg.fork.routes import resolve
+    async def run():
+        rt=desktop.runtime
+        models(rt.profiles)
+        session=desktop._get_or_create_session("cancel",rt.repo)
+        task=desktop._start_turn(session,TaskRequest(session_id="cancel"),scheduled_route=resolve(rt.profiles,"background"))
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+        await asyncio.sleep(.05)
+        assert not rt.activity.live and not desktop._session_busy.get("cancel")
+        assert "cancel" not in desktop._session_cancel and "cancel" not in desktop._session_turn_task
+        await desktop.llm.close()
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("failure", ["empty", "retry"])
+def test_failed_final_round_never_completes_review(failure):
+    from types import SimpleNamespace
+    from emrg.fork.upstream_agent import ReviewClient
+    calls=[]
+    async def reply(*args, **kwargs):
+        calls.append(True)
+        if len(calls)==1:
+            yield dict(content="truncated",finish_reason="length")
+        elif failure=="retry":
+            yield dict(content="abandoned")
+            await client.before_send()
+            yield dict(content="replacement",finish_reason="stop")
+        else:
+            yield dict(content=" ",finish_reason="stop")
+    fake=SimpleNamespace(config=SimpleNamespace(),_client=None,chat_stream=reply)
+    client=ReviewClient(fake,lambda:True)
+    async def run():
+        async for _ in client.chat_stream([]):
+            pass
+        with pytest.raises(ValueError):
+            async for _ in client.chat_stream([]):
+                pass
+        assert not client.finished and client.parts==["truncated"]
+    asyncio.run(run())

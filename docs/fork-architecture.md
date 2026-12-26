@@ -193,14 +193,14 @@ check results or permissions from the answer. Skip completed reports. A failed
 review leaves the comparison intact and may retry on a subsequent due check.
 Revocation cancels the running review. A database trigger ties clearing the
 background choice to revocation even across rollback. Check authorization before
-each model round and HTTP retry. Retain continuations only after a complete answer.
+each model round and HTTP retry. Retain continuations only after a complete answer. Reject retries after a partial response and empty final rounds. The isolated session audit remains on this installation.
 For a pristine preview whose sole conflict is Agent.md, the controller can
 rehearse keeping that policy file. It reproduces the merge and substitutes the local
 side of every conflict. The result must match the local policy and preserve every
 clean incoming hunk. The new draft remains blocked for integration. All other
 conflicts still require a separate adaptation request. No automatic push or merge.
 The UI and owner tool share the same fixed public master fetch and detached comparison.
-A chat check requires an excerpt of the current owner request, with no second confirmation. No check gives permission to apply the result. Local status returns
+A chat check requires an excerpt and a request about checking the original in the current owner message, with no second confirmation. Ambiguous requests use local status. No check gives permission to apply the result. Local status returns
 bounded commit and file metadata, excluding chat history, comments, profiles and work paths.
 
 Review flags are advisory indicators from filenames and added lines. They cover

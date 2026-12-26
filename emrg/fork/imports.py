@@ -17,8 +17,10 @@ def refresh(repo):
         "fetch","--quiet","--no-auto-maintenance","--no-tags","--no-recurse-submodules",
         "--no-write-fetch-head","https://github.com/argszero/emrg.git","refs/heads/master:"+ref)
     tip = commit_id(git(repo,"rev-parse",ref))
-    git(repo,"update-ref","refs/emrg/original/master",tip)
-    git(repo,"update-ref","-d",ref,tip)
+    try:
+        git(repo,"update-ref","refs/emrg/original/master",tip)
+    finally:
+        git(repo,"update-ref","-d",ref,tip)
     return tip
 
 

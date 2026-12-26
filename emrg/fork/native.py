@@ -300,6 +300,13 @@ class DesktopServer(EmrgServer):
 
         async def finish():
             try:
+                # A task cancelled before its first step never enters the daemon's finally.
+                sid = session.session_id
+                if task.cancelled() and self._session_turn_task.get(sid) is task:
+                    self._session_cancel.pop(sid, None)
+                    self._session_turn_task.pop(sid, None)
+                    self._session_busy.pop(sid, None)
+                    self.sync_activity()
                 reflection = self._memory_tasks.get(session.session_id)
                 if reflection:
                     await asyncio.gather(reflection, return_exceptions=True)

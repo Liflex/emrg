@@ -4,6 +4,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 
@@ -88,6 +89,17 @@ def instructions(rules, chat):
     )
 
 
+def upstream_request(prompt):
+    """Only explicit chat checks use the network. The timer has its own local switch."""
+    text = prompt.casefold()
+    target = r"оригинал\w*|обновлен\w*|апстрим\w*|нов\w+ коммит\w*|upstream|updates?|argszero|original|master"
+    request = r"провер\w*|свер\w*|сравн\w*|посмотр\w*|есть ли|что нов\w*|check|compare|fetch|look for|any new"
+    if re.search(r"\b(?:не\s+(?:провер|свер|ходи|запраш)|do not|don't|без сети|offline\b)", text):
+        return False
+    return any(re.search(r"\b(?:" + target + r")\b", line) and re.search(r"\b(?:" + request + r")\b", line)
+               for line in text.splitlines())
+
+
 class OwnerTool:
     def __init__(self, runtime, rules, confirm=None):
         self.runtime, self.rules = runtime, rules
@@ -140,6 +152,8 @@ class OwnerTool:
                 raise ValueError("Describe the proposed resolution")
             return await adapt(self.runtime,args)
         if action == "upstream":
+            if not upstream_request(chat.prompt):
+                return dict(status="local_only", instruction="Use upstream_status until the owner requests a check")
             activity = self.runtime.activity
             if activity.draining or "upstream" in activity.live.values():
                 return dict(status="busy")

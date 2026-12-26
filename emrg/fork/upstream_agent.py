@@ -17,7 +17,9 @@ REVIEW_RULES = """Ты проводишь приёмку обновления ar
 безопасное переключение с сохранением чатов. Сохрани ручную приёмку. Опиши план адаптации
 конфликтов и ранее исключённых изменений. Отделяй фактические результаты проверок EMRG от
 предложенных тестов. При частичных данных, блокировках или неуспешных проверках обязательно
-укажи, что осталось проверить вручную. Не утверждай, что обновление принято или установлено."""
+укажи, что осталось проверить вручную. kept_local_policy означает, что конфликт уже разобран в черновике
+и этот файл сохранён локально. Не принимай пропущенные проверки за ошибки запуска. Не утверждай,
+что обновление принято или установлено."""
 
 
 def public_input(repo, card, context_window):
@@ -33,9 +35,13 @@ def public_input(repo, card, context_window):
     commits = card.get("commits", [])
     excerpt = patch.encode("utf8")[:limit].decode("utf8", errors="ignore")
     partial = excerpt != patch or len(commits) < card.get("commit_count", 0) or "Binary files " in patch
+    checks = dict(card["checks"])
+    if "startup" in checks and not all(v for k,v in checks.items() if k not in ("startup", "ok")):
+        checks["startup"] = "skipped"
     data = dict(start=start, tip=tip, commits=commits, count=card.get("commit_count", 0),
                 attention=card.get("attention", []), conflicts=len(card.get("conflicts", [])),
-                exclusions=bool(card.get("blocked_by")), checks=card["checks"],
+                exclusions=bool(card.get("excluded")), prior_overlap=bool(card.get("blocked_by")),
+                checks=checks,
                 partial=partial, patch=excerpt, integration_required=bool(card["blockers"]),
                 kept_local_policy="Agent.md" if card.get("policy_preview") else None)
     return json.dumps(data, ensure_ascii=False), partial
@@ -60,6 +66,7 @@ class ReviewClient:
         self.config = client.config
         self.config.auto_compact_threshold = 0
         self.parts = []
+        self.round_text = []
         self.finished = False
         if client._client is not None:
             # HTTP transport retries can occur inside a single chat_stream call.
@@ -68,8 +75,11 @@ class ReviewClient:
     async def before_send(self, request=None):
         if not self.current():
             raise asyncio.CancelledError()
+        if self.round_text:
+            raise ValueError("Interrupted review response")
 
     async def chat_stream(self, messages, tools=None, **kwargs):
+        self.round_text = []
         await self.before_send()
         if tools or self.finished:
             raise ValueError("Unexpected review request")
@@ -77,9 +87,14 @@ class ReviewClient:
         async for part in self.client.chat_stream(messages, tools=[], **kwargs):
             if part.get("tool_calls"):
                 raise ValueError("Unexpected review action")
-            self.parts.append(part.get("content") or "")
+            if part.get("content"):
+                self.round_text.append(part["content"])
             finish = part.get("finish_reason") or finish
             yield part
+        text = "".join(self.round_text)
+        if finish not in ("length", "stop") or (finish == "stop" and not text.strip()):
+            raise ValueError("Incomplete review response")
+        self.parts.append(text)
         self.finished = finish == "stop"
 
     async def close(self):
@@ -120,7 +135,7 @@ async def review(rt, tip):
         if not current():
             rt.upstream_status = "stale"
             return
-        async with asyncio.timeout(240):
+        async with asyncio.timeout(660):
             task = asyncio.create_task(rt.review_turn(route, data, current))
             rt.review_task = (task, current)
             try:
