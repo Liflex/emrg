@@ -272,6 +272,11 @@ class Runtime:
 
     def save_codex(self, provider):
         from .codex_rpc import CodexError
+        if provider.get("revoke_delegation") is True:
+            if set(provider) != {"id", "kind", "revoke_delegation"}:
+                return dict(status="error")
+            ok = self.profiles.revoke_codex_delegation(provider["id"])
+            return dict(status="ok" if ok else "stale")
         ticket = provider.get("ticket")
         if not ticket or self.check_codex(ticket)["status"] != "ok":
             return dict(status="stale")

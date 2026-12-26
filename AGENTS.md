@@ -22,7 +22,7 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 ## Managed Codex
 
 - Keep Codex opt-in, ChatGPT-authenticated and text-only. Use the fixed CLI installation and isolated empty-tool threads only. No shell command from a profile, embedded credentials, CLI fallback, automatic provider substitution or background enrollment.
-- Validate the account binding before providing context. Never forward a Codex callback to an EMRG tool. Accept at most one validated proposal after a completed turn and keep execution, cancellation, permissions and owner review with EMRG. Test with synthetic transports in CI and isolated profiles for live smoke runs.
+- Validate the account binding before providing context. Buffer Codex output until the final display decision and process cleanup. Keep tool-enabled memory reflection disabled for Codex. Allow local delegation revocation without discovery. Never forward a Codex callback to an EMRG tool. Accept at most one validated proposal after a completed turn and keep execution, cancellation, permissions and owner review with EMRG. Test with synthetic transports in CI and isolated profiles for live smoke runs.
 - Requalify the experimental protocol and isolation checks before admitting a new CLI version.
 
 ## Interface languages

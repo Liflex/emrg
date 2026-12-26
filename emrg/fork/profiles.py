@@ -57,6 +57,16 @@ class Profiles:
                             (pid, json.dumps(body), ref))
         return pid
 
+    def revoke_codex_delegation(self, pid: str) -> bool:
+        with write(self.db):
+            row = self.db.execute("SELECT body FROM providers WHERE id=?", (component(pid),)).fetchone()
+            body = json.loads(row["body"]) if row else {}
+            if body.get("kind") != "codex":
+                return False
+            body["delegation"] = False
+            self.db.execute("UPDATE providers SET body=? WHERE id=?", (json.dumps(body), pid))
+            return True
+
     def save_codex(self, provider: Record, identity: str, catalog: dict) -> str:
         from .codex_rpc import CodexError
         pid = component(provider["id"])

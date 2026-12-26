@@ -75,6 +75,13 @@ def test_check_save_and_route(tmp_path, monkeypatch):
         assert "managed / sample" not in delegation_pool(p, parent)
         p.save_codex(provider(delegation=True, effort="high"), "private-binding", CATALOG)
         assert delegation_pool(p, parent)["managed / sample"].effort == "high"
+        revoke = dict(kind="codex", id="managed", revoke_delegation=True)
+        assert op("provider", provider={**revoke, "models": ["second"]})["status"] == "error"
+        assert op("provider", provider={**revoke, "id": "http"})["status"] == "stale"
+        assert op("provider", provider=revoke)["status"] == "ok"
+        assert "managed / sample" not in delegation_pool(p, parent)
+        assert resolve(p, "default").effort == "high"
+        assert resolve(p, "default").account == pinned.account
         assert pinned.effort == "low"
         assert resolve(p, "chat/http") == parent
         db.close()
@@ -135,7 +142,7 @@ def test_response_stream_and_step(monkeypatch):
         text = 'Привет, "мир"!\nnext 🐈'
         fake = Fake(dict(action="answer", arguments="{}", answer=text))
         chunks = [x async for x in client(monkeypatch, fake).chat_stream(MESSAGES, TOOL)]
-        assert len(chunks) > 2 and "".join(x["content"] for x in chunks) == text
+        assert len(chunks) == 1 and chunks[0]["content"] == text
         assert chunks[-1]["finish_reason"] == "stop" and fake.closed
         fake = Fake(dict(action="read", arguments='{"file_path":"demo"}', answer=""))
         answer = await client(monkeypatch, fake).chat(MESSAGES, TOOL)
@@ -158,6 +165,44 @@ def test_unapproved_or_incomplete_action_never_emitted(monkeypatch, action, args
                 chunks.append(delta)
         assert chunks == [] and fake.closed
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("stage", ["item/completed", "turn/completed"])
+@pytest.mark.parametrize("mode", ["hide", "block"])
+@pytest.mark.parametrize("action", ["answer", "read"])
+def test_suppressed_message_never_emitted(monkeypatch, stage, mode, action):
+    async def exercise():
+        fake = Fake(dict(action=action, arguments="{}", answer="text" if action == "answer" else ""))
+        async def receive():
+            event = fake.events.pop(0)
+            if event["method"] == stage:
+                item = dict(type="agentMessage", id="item", text=fake.raw,
+                            moderation=dict(moderated=False, display=dict(mode=mode)))
+                if stage == "item/completed":
+                    event["params"]["item"] = item
+                else:
+                    event["params"]["turn"]["items"] = [item]
+            return event
+        fake.receive = receive
+        with pytest.raises(CodexError) as error:
+            async for _ in client(monkeypatch, fake).chat_stream(MESSAGES, TOOL):
+                pytest.fail("Content leaked before final disposition")
+        assert error.value.code == "codex_suppressed" and fake.closed
+    asyncio.run(exercise())
+
+
+def test_no_unchecked_reflection_after_codex(monkeypatch):
+    from emrg.fork import native
+    calls = []
+    monkeypatch.setattr(native.EmrgServer, "_maybe_reflect_memory", lambda self: calls.append(True))
+    server = native.DesktopServer.__new__(native.DesktopServer)
+    for kind in ("codex", "http"):
+        token = native._binding.set((SimpleNamespace(kind=kind), None))
+        try:
+            server._maybe_reflect_memory()
+            assert len(calls) == int(kind == "http")
+        finally:
+            native._binding.reset(token)
 
 
 def test_changed_identity_and_cancellation(monkeypatch):

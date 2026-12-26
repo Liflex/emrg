@@ -84,6 +84,16 @@ it('checks Codex on demand, offers common efforts, and saves without routing or 
   expect(save().closest('form')).not.toHaveAttribute('data-editing')
 })
 
+it('revokes delegation offline without submitting credentials or the old catalog',async()=>{
+  const {call}=renderPanel([{...codex,delegation:true}])
+  await click('managed')
+  fireEvent.click(screen.getByLabelText('Разрешить подзадачи из других провайдеров'))
+  expect(save()).toBeEnabled()
+  await click('Сохранить')
+  expect(call).toHaveBeenCalledTimes(1)
+  expect(call).toHaveBeenCalledWith('provider',{provider:{id:'managed',kind:'codex',revoke_delegation:true}})
+})
+
 it('resets the model, effort and delegation draft and discards a late check reply',async()=>{
   const {call}=renderPanel([codex])
   let resolve!: (reply:Reply)=>void

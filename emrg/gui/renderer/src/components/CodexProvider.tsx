@@ -58,7 +58,9 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
   const efforts=['default',...new Set((catalog.get(models[0])??[]).filter(value=>
     value!=='default'&&models.every(model=>catalog.get(model)?.includes(value))))]
   const supportedEffort=efforts.includes(effort)
-  const canSave=!!checked&&models.length>0&&unavailable.length===0&&supportedEffort&&!saving
+  const revokeOnly=!!item?.delegation&&!delegation&&effort===item.effort&&
+    models.length===item.models.length&&models.every(model=>item.models.includes(model))
+  const canSave=!saving&&!checking&&(revokeOnly||!!checked&&models.length>0&&!unavailable.length&&supportedEffort)
 
   function startCheck(){
     clearSavedNotice()
@@ -118,7 +120,7 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
     clearSavedNotice()
   }} onSubmit={async e=>{
     e.preventDefault()
-    if(!canSave||!checked)return
+    if(!canSave)return
     const form=e.currentTarget
     const name=String(new FormData(form).get('id'))
     if(data.providers.some(p=>p.id===name&&(!id||p.kind!=='codex'))){
@@ -129,7 +131,9 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
     setChecked(undefined)
     setError('')
     try{
-      const {status}=await call('provider',{provider:{kind:'codex',id:name,models,effort,delegation,ticket:checked.ticket}})
+      const provider=revokeOnly?{kind:'codex',id:name,revoke_delegation:true}:
+        {kind:'codex',id:name,models,effort,delegation,ticket:checked?.ticket}
+      const {status}=await call('provider',{provider})
       if(!form.isConnected)return
       if(status==='ok'){
         setDirty(false)
@@ -148,7 +152,7 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
     }
   }}>
     <label>Имя<input required name="id" readOnly={!!id} disabled={saving} pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]*" placeholder="codex" defaultValue={id||'codex'}/></label>
-    <p>Codex CLI использует ваш вход в ChatGPT. Поддерживаются только текстовые запросы. Для входа выполните <code>codex login</code> в терминале.</p>
+    <p>Codex CLI использует ваш вход в ChatGPT. Текст ответа появится после проверки всего шага. Изображения не поддерживаются. Для входа выполните <code>codex login</code> в терминале.</p>
     <div className="line">
       <button type="button" disabled={checking||saving} onClick={startCheck}>Проверить Codex</button>
       {checking&&<button type="button" onClick={()=>{
@@ -169,6 +173,7 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
     </select></label>
     <label><input type="checkbox" checked={delegation} disabled={saving} onChange={e=>setDelegation(e.target.checked)}/> Разрешить подзадачи из других провайдеров</label>
     <div className="line">
+      {revokeOnly&&<small>Отключение подзадач не требует проверки Codex.</small>}
       <button type="submit" className="primary" disabled={!canSave}>Сохранить</button>
       <button type="reset" disabled={saving}>Сбросить ввод</button>
     </div>

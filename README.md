@@ -22,7 +22,7 @@ EMRG от [argszero и участников проекта](https://github.com/a
 2. Откройте **EMRG Liflex** с рабочего стола. Запустится штатное окно EMRG с чатами, редактором, вложениями и терминалом. По умолчанию включены тёмная тема и русский язык. Язык меняется в **Настройки → Оформление → Язык**.
 3. Откройте **⇄ Изменения → Провайдеры**. Выберите тип подключения и сохраните профиль. Назначьте модель для новых чатов. Фоновое самоулучшение и получение подзадач от других провайдеров включаются отдельно.
 
-**Codex через ChatGPT.** В Windows установите Codex CLI и выполните `codex login`, если ещё не вошли. Выберите **Codex через локальный CLI → Проверить Codex**. Отметьте модели и выберите уровень рассуждений. Вводить ключ в EMRG не нужно. [Экспериментальный режим](docs/fork-architecture.md#managed-codex) проверен на CLI 0.180.0 и поддерживает текст. EMRG управляет историей и инструментами, а Codex получает контекст каждого шага. При несовместимой версии подключение останавливается.
+**Codex через ChatGPT.** В Windows установите Codex CLI и выполните `codex login`, если ещё не вошли. Выберите **Codex через локальный CLI → Проверить Codex**. Отметьте модели и выберите уровень рассуждений. Вводить ключ в EMRG не нужно. [Экспериментальный режим](docs/fork-architecture.md#managed-codex) проверен на CLI 0.180.0 и поддерживает текст. EMRG управляет историей и инструментами, а Codex получает контекст каждого шага. Ответ появляется целиком после проверки. История чата сохраняется, дополнительная фоновая обработка памяти для Codex отключена. При несовместимой версии подключение останавливается.
 
 **HTTP.** Укажите адрес API, совместимого с OpenAI, названия моделей и при необходимости ключ.
 
@@ -79,7 +79,7 @@ Suppose you want a breakdown of model costs next to your chat. Describe it to th
 2. Open **EMRG Liflex** from the desktop. It runs the original EMRG window with chats, editor, attachments and terminal. The defaults are dark mode and Russian. Switch languages under **Настройки → Оформление → Язык**.
 3. Open **⇄ Изменения → Провайдеры**, choose the connection type and save the profile. Pick a default for new chats. Background improvement and delegation from other providers are separate choices.
 
-**Codex with ChatGPT.** Install Codex CLI on Windows and run `codex login` if needed. Choose **Codex через локальный CLI → Проверить Codex**, select models and set the reasoning effort. EMRG needs no API key for this connection. The [experimental integration](docs/fork-architecture.md#managed-codex) supports text with CLI 0.180.0. EMRG owns history and tool execution. Codex receives the context for each step. An incompatible version stops the connection.
+**Codex with ChatGPT.** Install Codex CLI on Windows and run `codex login` if needed. Choose **Codex через локальный CLI → Проверить Codex**, select models and set the reasoning effort. EMRG needs no API key for this connection. The [experimental integration](docs/fork-architecture.md#managed-codex) supports text with CLI 0.180.0. EMRG owns history and tool execution. Codex receives the context for each step. Answers appear after validation. Chat history persists, with background memory reflection disabled for Codex. An incompatible version stops the connection.
 
 **HTTP.** Enter an OpenAI-compatible API base URL, model names and an optional key.
 

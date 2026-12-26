@@ -121,7 +121,9 @@ class DesktopServer(EmrgServer):
         return super()._build_context_message(session)
 
     def _maybe_reflect_memory(self, *args, **kwargs):
-        if _scheduled.get():
+        # The upstream reflection loop dispatches tools outside the chat permission checks.
+        binding = _binding.get()
+        if _scheduled.get() or (binding and binding[0].kind == "codex"):
             return
         token = turn.set(None)
         try:
