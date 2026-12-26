@@ -2,7 +2,6 @@
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from dataclasses import replace
 import json
 from pathlib import Path
 import secrets
@@ -251,7 +250,7 @@ class DesktopServer(EmrgServer):
                 if delegation_pool(self.runtime.profiles, route).get(requested) != child:
                     return {"error": "Provider settings changed. Ask the owner before retrying."}
             elif name in route.models:
-                child = replace(route, model=name)
+                child = route.for_model(name)
             else:
                 return {"error": "Model outside the configured delegation pool. Ask the owner."}
         client = None if child == route else child.client(self.runtime.profiles)

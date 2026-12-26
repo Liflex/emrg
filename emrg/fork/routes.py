@@ -31,6 +31,13 @@ class Route:
     account: str = ""
     provider_effort: str = "default"
 
+    def for_model(self, model: str) -> "Route":
+        if model == self.model:
+            return self
+        if model not in self.models:
+            raise ValueError("Unknown delegated model")
+        return replace(self, model=model, effort=self.provider_effort)
+
     def client(self, profiles: Profiles) -> LlmClient:
         if self.kind == "codex":
             from .codex_client import CodexClient
@@ -60,8 +67,7 @@ def _route(config, model, key_ref):
 
 def delegation_pool(profiles: Profiles, parent: Route) -> dict[str, Route]:
     """Freeze allowed endpoints for this turn. Never export keys or addresses."""
-    pool = {f"{parent.provider} / {model}": parent if model == parent.model else
-            replace(parent, model=model, effort=parent.provider_effort) for model in parent.models}
+    pool = {f"{parent.provider} / {model}": parent.for_model(model) for model in parent.models}
     for row in profiles.db.execute("SELECT id,body,key_ref FROM providers"):
         if row["id"] == parent.provider:
             continue

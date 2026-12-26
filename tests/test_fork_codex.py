@@ -315,6 +315,10 @@ def test_scoped_efforts_survive_restart_clear_and_model_switch(tmp_path):
     p.select("chat/a", "managed", "sample", "high")
     pinned = resolve(p, "chat/a")
     assert pinned.effort == "high"
+    assert pinned.for_model("sample").effort == "high"
+    assert pinned.for_model("second").effort == "low"
+    with pytest.raises(ValueError):
+        pinned.for_model("unknown")
     assert delegation_pool(p, pinned)["managed / second"].effort == "low"
     assert resolve(p, "chat/b").effort == "low"
     assert resolve(p, "background").effort == "default"
