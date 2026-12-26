@@ -26,22 +26,26 @@ def public_input(repo, card, context_window):
     if common_base(repo, start, tip) != start:
         raise ValueError("Non-public comparison boundary")
     patch = git(repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "-U2", start, tip)
-    limit = min(48000, max(0, context_window - 4096))
+    # Conservative UTF-8 byte budget, not an assertion about a model's tokenizer.
+    limit = min(192000, max(0, context_window - 4096) * 2)
     if limit < 1024:
         raise ValueError("Review context too small")
     commits = card.get("commits", [])
-    partial = len(patch) > limit or len(commits) < card.get("commit_count", 0) or "Binary files " in patch
+    excerpt = patch.encode("utf8")[:limit].decode("utf8", errors="ignore")
+    partial = excerpt != patch or len(commits) < card.get("commit_count", 0) or "Binary files " in patch
     data = dict(start=start, tip=tip, commits=commits, count=card.get("commit_count", 0),
                 attention=card.get("attention", []), conflicts=len(card.get("conflicts", [])),
                 exclusions=bool(card.get("blocked_by")), checks=card["checks"],
-                partial=partial, patch=patch[:limit])
+                partial=partial, patch=excerpt, integration_required=bool(card["blockers"]),
+                kept_local_policy="Agent.md" if card.get("policy_preview") else None)
     return json.dumps(data, ensure_ascii=False), partial
 
 
 def eligible(rt, card, epoch):
     return (rt.watch.epoch == epoch and rt.watch.options()[1]
             and not rt.activity.draining and not rt.pending_switch
-            and card["state"] == "review" and card["rev"] == 1
+            and card["state"] == "review"
+            and (card["rev"] == 1 or (card["rev"] == 2 and card.get("policy_preview")))
             and not card.get("agent_review") and "history_changed" not in card.get("conflicts", [])
             and card["base"] == rt.journal.current()["bundle"]
             and not ({"base_changed", "decisions_changed", "modules_changed"} & set(card["blockers"]))
@@ -103,6 +107,15 @@ async def review(rt, tip):
             except ValueError:
                 return False
 
+        if (card["version"] == 2 and card["conflicts"] == ["Agent.md"]
+                and not card["blocked_by"] and len(card["paths"]) > 1):
+            # A deterministic rehearsal. The model never supplies edits or owner decisions.
+            from .adaptation import rehearse_policy
+            if await rehearse_policy(rt, card, current):
+                card = rt.cards.get(card["id"])
+            if not current():
+                rt.upstream_status = "stale"
+                return
         data, partial = await asyncio.to_thread(public_input, rt.repo, card, route.context_window)
         if not current():
             rt.upstream_status = "stale"

@@ -49,7 +49,7 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 Чтобы получить заключение, выберите модель **Самоулучшение** в «Провайдерах» и включите **Разбор обновлений агентом**. Для нового диапазона EMRG откроет отдельный сеанс без инструментов и отправит модели публичные изменения и результаты проверок. Заключение появится в карточке. Переписка, локальные правки и комментарии в запрос не входят. Отключение расписания или фоновой модели сбрасывает разрешение на разбор. Применить обновление можете только вы.
 
-Посмотрите список коммитов и замечания по совместимости. При конфликте попросите агента адаптировать обновление. Для защищённых частей ядра нужна проверка в отдельной ветке. Если история оригинала переписана, можно пропустить версию, сохранив местный код и прежние исключения.
+Посмотрите список коммитов и замечания по совместимости. Если конфликтует только Agent.md, EMRG попробует подготовить черновик с правилами форка без потери остальных изменений. При других конфликтах попросите агента адаптировать обновление. Для защищённых частей ядра нужна проверка в отдельной ветке. Если история оригинала переписана, можно пропустить версию, сохранив местный код и прежние исключения.
 
 Исходники [личных модулей](docs/modules.md) открыты в этом форке. Каждый сам выбирает, какие панели включить. Черновик можно посмотреть сразу, а для включения нужен локальный коммит. Публикация в Liflex и предложение общей функции оригиналу требуют отдельных решений. Для оригинала готовьте отдельную историю без личных модулей.
 
@@ -106,7 +106,7 @@ Switch models above the input to change the next turn. Set delegation rules in c
 
 Ask the agent to check upstream or select **Проверить оригинал**. Choose a 3, 6, 12 or 24 hour interval in Changes. Automatic checks start disabled. Once enabled, the first check runs at idle and repeats while EMRG is running. Git comparison alone needs no model or additional approval.
 
-For an advisory report, select the background model in Providers and enable **Разбор обновлений агентом**. A new range opens a separate tool-free EMRG session with the public patch and check results. No owner chat, local diff or comments are included. Disabling the timer or clearing the background model revokes this opt-in. Applying an update still requires your decision.
+For an advisory report, select the background model in Providers and enable **Разбор обновлений агентом**. A new range opens a separate tool-free EMRG session with the public patch and check results. No owner chat, local diff or comments are included. Disabling the timer or clearing the background model revokes this opt-in. When only Agent.md conflicts, EMRG can rehearse keeping the fork policy if no clean incoming changes would be lost. Applying an update still requires your decision.
 
 Review the commits and compatibility notes. Ask the agent to adapt a conflicting update. Changes to protected core files require a tested integration branch. If upstream history is rewritten, you can skip that version while keeping your code and previous exclusions.
 

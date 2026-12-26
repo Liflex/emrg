@@ -8,7 +8,23 @@ from .journal import write
 from .trees import Trees, file_at, git, read
 
 
-def materialize(card, args, *, repo, root, base, modules):
+def policy_only(work, base):
+    """Keeping Agent.md must preserve every clean incoming hunk."""
+    from .upstream_review import conflict_hunks
+    hunks = conflict_hunks(work, ["Agent.md"]).get("Agent.md", [])
+    if not hunks:
+        return False
+    text = read(file_at(work, "Agent.md")).replace("\r\n", "\n")
+    for hunk in hunks:
+        if (text.count(hunk) != 1 or hunk.count("\n=======\n") != 1
+                or "\n|||||||" in hunk or not hunk.startswith("<<<<<<< ")):
+            return False
+        ours = hunk.split("\n", 1)[1].split("\n=======\n", 1)[0]
+        text = text.replace(hunk, ours, 1)
+    return git(work, "hash-object", "--stdin", data=text.encode()) == git(work, "rev-parse", base + ":Agent.md")
+
+
+def materialize(card, args, *, repo, root, base, modules, policy=False):
     conflicts = set(card["conflicts"])
     keep = set(args.get("keep",[]))
     edits = args.get("edits",[])
@@ -32,6 +48,8 @@ def materialize(card, args, *, repo, root, base, modules):
                 raise ValueError("The conflicts changed. Request a fresh review.")
         else:
             raise ValueError("This proposal has no reproducible merge conflicts")
+        if policy and not policy_only(work, base):
+            raise ValueError("Manual resolution required")
         merged = {e["path"] for e in edits if e["old"] in card.get("hunks",{}).get(e["path"],[])}
         restore = conflicts - merged
         if restore:
@@ -54,7 +72,20 @@ def materialize(card, args, *, repo, root, base, modules):
         raise
 
 
-async def adapt(runtime, args):
+async def rehearse_policy(runtime, card, current):
+    if card["conflicts"] != ["Agent.md"] or not current():
+        return
+    args = dict(id=card["id"], version=card["version"], keep=["Agent.md"],
+                summary="Сохранены правила форка в Agent.md. Нужна проверка интеграции.")
+    try:
+        result = await adapt(runtime, args, guard=current)
+        return result["status"] == "review"
+    except (ValueError, OSError, subprocess.SubprocessError):
+        # Keep the original conflict available for owner-driven resolution.
+        return
+
+
+async def adapt(runtime, args, *, guard=None):
     card = runtime.cards.get(args["id"])
     context = runtime.context()
     if (card["source"] != "upstream" or card["state"] not in ("review","deferred")
@@ -62,17 +93,19 @@ async def adapt(runtime, args):
             or card.get("blocked_by") or not card.get("conflicts")
             or "history_changed" in card["conflicts"] or not runtime.cards.current_import(card)):
         raise ValueError("Expected the current unresolved upstream card")
-    result = await asyncio.to_thread(materialize,card,args,**context)
+    result = await asyncio.to_thread(materialize,card,args,policy=guard is not None,**context)
     with write(runtime.db):
         if (runtime.cards.get(card["id"]) != card or not runtime.cards.current_import(card)
-                or runtime.context() != context):
+                or runtime.context() != context or (guard is not None and not guard())):
             return dict(status="stale",applied=False)
         previous = card["paths"]
         card.pop("hunks",None)
         card.update(result,previous_diff=card["diff"],rev=card["rev"]+1,state="review",
                     excluded=sorted(set(previous)-set(result["paths"])),conflicts=[],scope=None,
                     resolution=args["summary"][:1000],blockers=[])
-        if card.get("attention") or any(p.lower().startswith("modules/") for p in result["paths"]):
+        if guard is not None:
+            card["policy_preview"] = True
+        if guard is not None or card.get("attention") or any(p.lower().startswith("modules/") for p in result["paths"]):
             card["checks"]["ok"] = False
             card["blockers"] = ["integration_review"]
         runtime.cards.save(card,"adapted")

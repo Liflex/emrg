@@ -185,7 +185,7 @@ selection or switching off the timer clears the opt-in. A scheduled comparison c
 wake a fresh read-only DesktopServer turn with an empty tool list. Enabling analysis
 just after a scheduled check can review that result without another fetch. Manual
 checks alone do not send a patch to a second provider. Use only a verified ancestor
-range from the original, up to 30 subjects and 48,000 patch characters. Mark limited
+range from the original, up to 30 subjects and 192,000 UTF-8 patch bytes, reduced for small contexts. Mark limited
 coverage. Keep local hunks, comments and other sessions out of the model input.
 The response is advisory plain text on the original card. Compare the card version,
 decisions, watch and model binding again before recording. Never change approval,
@@ -194,8 +194,11 @@ review leaves the comparison intact and may retry on a subsequent due check.
 Revocation cancels the running review. A database trigger ties clearing the
 background choice to revocation even across rollback. Check authorization before
 each model round and HTTP retry. Retain continuations only after a complete answer.
-Protected or conflicted updates still require the separate adaptation and integration
-steps below. No automatic push or merge.
+For a pristine preview whose sole conflict is Agent.md, the controller can
+rehearse keeping that policy file. It reproduces the merge and substitutes the local
+side of every conflict. The result must match the local policy and preserve every
+clean incoming hunk. The new draft remains blocked for integration. All other
+conflicts still require a separate adaptation request. No automatic push or merge.
 The UI and owner tool share the same fixed public master fetch and detached comparison.
 A chat check requires an excerpt of the current owner request, with no second confirmation. No check gives permission to apply the result. Local status returns
 bounded commit and file metadata, excluding chat history, comments, profiles and work paths.
