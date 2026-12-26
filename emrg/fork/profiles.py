@@ -13,6 +13,7 @@ class Profiles:
     def __init__(self, db: sqlite3.Connection, vault: Vault):
         self.db = db
         self.vault = vault
+        self.revision = 0
         db.executescript("""
         CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY, body TEXT, key_ref TEXT);
         CREATE TABLE IF NOT EXISTS choices(scope TEXT PRIMARY KEY, provider TEXT, model TEXT);
@@ -22,6 +23,19 @@ class Profiles:
         CREATE TRIGGER IF NOT EXISTS clear_effort AFTER DELETE ON choices
           BEGIN DELETE FROM choice_efforts WHERE scope=OLD.scope; END;
         """)
+        # A previous release can rewrite a profile without the capability list.
+        # Keep its model choices, dropping only unverifiable overrides.
+        with write(db):
+            for row in db.execute("SELECT scope,model,effort,body FROM choice_efforts "
+                                  "JOIN choices USING(scope) JOIN providers ON providers.id=choices.provider").fetchall():
+                if not self.supports(json.loads(row["body"]), row["model"], row["effort"]):
+                    db.execute("DELETE FROM choice_efforts WHERE scope=?", (row["scope"],))
+
+    @staticmethod
+    def supports(profile: Record, model: str, effort: str) -> bool:
+        levels = profile.get("efforts", {}).get(model)
+        return (profile.get("kind") == "codex" and model in profile["models"] and
+                isinstance(levels, list) and (effort == "default" or effort in levels))
 
     def save(self, provider: Record, secret: str | None) -> str:
         pid = component(provider["id"])
@@ -60,6 +74,7 @@ class Profiles:
                     self.vault.put(ref, secret)
             self.db.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)",
                             (pid, json.dumps(body), ref))
+        self.revision += 1
         return pid
 
     def revoke_codex_delegation(self, pid: str) -> bool:
@@ -98,6 +113,7 @@ class Profiles:
                     raise CodexError("codex_in_use")
             self.db.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)",
                             (pid, json.dumps(body), ""))
+        self.revision += 1
         return pid
 
     def list_public(self) -> list[Record]:
@@ -127,20 +143,21 @@ class Profiles:
             if not row or model not in json.loads(row[0])["models"]:
                 raise ValueError("Unknown provider or model")
             profile = json.loads(row[0])
-            if effort != "":
-                levels = profile.get("efforts", {}).get(model)
-                if (profile.get("kind") != "codex" or levels is None or
-                        (effort != "default" and effort not in levels)):
-                    raise ValueError("Unsupported reasoning effort")
+            if effort != "" and not self.supports(profile, model, effort):
+                raise ValueError("Unsupported reasoning effort")
             self.db.execute("INSERT OR REPLACE INTO choices VALUES(?,?,?)", (scope, provider, model))
             if effort:
                 self.db.execute("INSERT INTO choice_efforts VALUES(?,?)", (scope, effort))
+
+        self.revision += 1
 
     def clear(self, scope: str) -> None:
         if scope != "background" and not scope.startswith("chat/"):
             raise ValueError("Cannot clear this model scope")
         with write(self.db):
             self.db.execute("DELETE FROM choices WHERE scope=?", (scope,))
+
+        self.revision += 1
 
     def choice(self, scope: str) -> Record:
         row = self.db.execute("SELECT c.model,p.body,p.key_ref,e.effort FROM choices c LEFT JOIN providers p "
@@ -150,7 +167,7 @@ class Profiles:
         if not row or not row["body"] or row["model"] not in json.loads(row["body"])["models"]:
             raise ValueError("needs_model")
         choice = dict(json.loads(row["body"]), model=row["model"], key_ref=row["key_ref"])
-        if row["effort"]:
+        if row["effort"] and self.supports(choice, row["model"], row["effort"]):
             choice["provider_effort"] = choice.get("effort", "default")
             choice["effort"] = row["effort"]
         return choice

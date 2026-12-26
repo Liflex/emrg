@@ -23,7 +23,7 @@ export type Snapshot = Reply & {
   schedule?:{feedback:string;paths:string[];due:number}
   upstream_daily?:boolean; upstream_hours?:number; upstream_ai?:boolean; upstream_due?:number|null
   upstream_status?:UpstreamStatus
-  sourceChanged?:boolean; windowVersion?:string
+  model_revision?:number; sourceChanged?:boolean; windowVersion?:string
   jobs:string[]; draining:boolean; errors:string[]
 }
 

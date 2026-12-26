@@ -83,7 +83,7 @@ class Runtime:
         active = self.modules.active()
         hours, ai = self.watch.options()
         due = self.watch.current()
-        return dict(status="ok",upstream_daily=due is not None,
+        return dict(status="ok",model_revision=self.profiles.revision,upstream_daily=due is not None,
                     upstream_hours=hours, upstream_ai=ai, upstream_due=due,
                     upstream_status=self.upstream_status,rules=self.rules.list() if desktop else [],schedule=self.schedule.current(),active=self.journal.current(),cards=cards,
                     messages=[] if desktop else self.history(),
@@ -332,7 +332,8 @@ class Runtime:
                 "SELECT COUNT(*) FROM cards WHERE json_extract(body, '$.state') "
                 "IN ('review','waiting','checking','editing','rechecking')"
             ).fetchone()[0]
-            return dict(status="ok", count=count, generation=self.generation)
+            return dict(status="ok", count=count, generation=self.generation,
+                        **({"model_revision": self.profiles.revision} if r.get("desktop") else {}))
         if op == "snapshot":
             return self.snapshot(desktop=r.get("desktop") is True)
         if op in ("window_reserve", "window_release", "window_validate"):

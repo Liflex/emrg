@@ -8,7 +8,9 @@ const profileSaved='Профиль сохранён'
 
 export function PickModel({scope,label}:{scope:string;label:string}){
   const {data,call}=useContext(ForkContext)
-  const choice=data.choices.find(x=>x.scope===scope)
+  const selected=data.choices.find(x=>x.scope===scope)
+  const inherited=scope.startsWith('chat/')&&!selected?data.choices.find(x=>x.scope==='default'):undefined
+  const choice=selected??inherited
   const provider=data.providers.find(p=>p.id===choice?.provider)
   const knownEfforts=choice&&provider?.kind==='codex'&&provider.models.includes(choice.model)
     ?provider.efforts?.[choice.model]:undefined
@@ -19,7 +21,7 @@ export function PickModel({scope,label}:{scope:string;label:string}){
     <div className={showEffort?'line':undefined}>
       <label style={showEffort?{minWidth:0,maxWidth:'100%'}:undefined}>{label}<select style={{maxWidth:'100%'}}
         aria-label={label} aria-describedby={background?hintId:undefined}
-        value={choice?JSON.stringify([choice.provider,choice.model]):''} onChange={e=>{
+        value={selected?JSON.stringify([selected.provider,selected.model]):''} onChange={e=>{
           if(!e.target.value){
             void call('select',{scope,clear:true})
             return
@@ -27,7 +29,7 @@ export function PickModel({scope,label}:{scope:string;label:string}){
           const [provider,model]=JSON.parse(e.target.value)
           void call('select',{scope,provider,model})
         }}>
-        <option value="" disabled={scope==='default'}>{background?'Отключено':scope.startsWith('chat/')?'По умолчанию':'Выберите модель'}</option>
+        <option value="" disabled={scope==='default'}>{background?'Отключено':scope.startsWith('chat/')?(inherited?'По умолчанию · '+inherited.provider+' / '+inherited.model:'По умолчанию'):'Выберите модель'}</option>
         {data.providers.flatMap(p=>p.models.map(model=>{
           const key=JSON.stringify([p.id,model])
           return <option key={key} value={key}>{p.id} / {model}</option>
@@ -52,7 +54,7 @@ export function PickModel({scope,label}:{scope:string;label:string}){
 
 export function ProvidersPanel(){
   const {data,call}=useContext(ForkContext)
-  const [id,select]=useState('')
+  const [id,select]=useState(()=>data.choices.find(c=>c.scope==='default')?.provider??'')
   const item=data.providers.find(p=>p.id===id)
   const [newKind,setKind]=useState<ProviderKind>('http')
   const kind=item?(item.kind??'http'):newKind

@@ -338,3 +338,17 @@ def test_scoped_efforts_survive_restart_clear_and_model_switch(tmp_path):
     assert resolve(p, "chat/a").effort == "low"
     assert not db.execute("SELECT * FROM choice_efforts WHERE scope='chat/a'").fetchall()
     db.close()
+
+def test_legacy_codex_replacement_discards_unverified_effort_only(tmp_path):
+    db = open_state(tmp_path, "app")
+    profiles = Profiles(db, Vault(tmp_path / "keys"))
+    profiles.save_codex(provider(), "workspace", CATALOG)
+    profiles.select("default", "managed", "sample", "high")
+    with db:
+        db.execute("UPDATE providers SET body=json_remove(body,'$.efforts') WHERE id='managed'")
+    assert resolve(profiles, "default").effort == "low"
+    reopened = Profiles(db, Vault(tmp_path / "keys"))
+    assert reopened.choices() == [dict(scope="default", provider="managed", model="sample")]
+    reopened.save_codex(provider(), "workspace", {"sample":["low"]})
+    assert resolve(reopened, "default").effort == "low"
+    db.close()

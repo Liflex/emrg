@@ -36,7 +36,7 @@ export function ForkPanel({sid}:{sid:string|null}){
       paths:fields?.get('paths')??saved.paths,feedback:fields?.get('feedback')??saved.feedback,
       kind:fields?.get('kind')??saved.kind,daily:fields?.has('daily')??saved.daily}
   })
-  const modelGeneration=useRef<number|undefined>(undefined)
+  const modelVersion=useRef('')
   const request=useRef(0)
   const pending=useRef(false)
   async function refresh(force=false){
@@ -48,10 +48,11 @@ export function ForkPanel({sid}:{sid:string|null}){
       const reply=await forkRequest(open?'snapshot':'badge') as Snapshot & {count:number;generation:number}
       if(seq!==request.current)return
       disconnect(reply.status!=='ok')
-      if(reply.status!=='ok') modelGeneration.current=undefined
+      if(reply.status!=='ok') modelVersion.current=''
       const generation=reply.active?.generation??reply.generation
-      if(reply.status==='ok'&&!reply.sourceChanged&&generation!==modelGeneration.current){
-        modelGeneration.current=generation
+      const version=String(generation)+'/'+String(reply.model_revision)
+      if(reply.status==='ok'&&!reply.sourceChanged&&version!==modelVersion.current){
+        modelVersion.current=version
         window.dispatchEvent(new Event('liflex-models-changed'))
       }
       if(reply.status!=='ok')return
@@ -86,7 +87,6 @@ export function ForkPanel({sid}:{sid:string|null}){
   },[])
   async function call(op:string,payload:Data={}){
     const reply=await forkRequest(op,payload)
-    if(reply.status==='ok'&&(op==='provider'||op==='select'))window.dispatchEvent(new Event('liflex-models-changed'))
     warn(({error:'Проверьте параметры и выбранную модель.',stale:'Данные изменились. Проверьте редакцию.',
       needs_model:op==='upstream_daily'?'Для разбора обновлений выберите фоновую модель в «Провайдерах».':
         'Для доработки выберите модель самоулучшения в «Провайдерах».',

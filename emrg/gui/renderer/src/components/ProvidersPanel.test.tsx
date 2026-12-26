@@ -134,6 +134,31 @@ it('sets or inherits Codex reasoning for the exact selected scope and model',()=
   ])
 })
 
+it('opens the saved default provider with the inherited chat model and reasoning',()=>{
+  const {call}=renderPanel([{...codex,efforts:{one:['low','high'],two:['low']}}],
+    [{scope:'default',provider:codex.id,model:'one',effort:'high'}])
+  expect(type()).toHaveValue('codex')
+  expect(screen.getByLabelText('Текущий чат')).toHaveDisplayValue('По умолчанию · managed / one')
+  const level=screen.getByLabelText('Текущий чат — уровень рассуждений')
+  expect(level).toHaveValue('high')
+  fireEvent.change(level,{target:{value:'low'}})
+  expect(call).toHaveBeenCalledWith('select',{scope:'chat/test',provider:codex.id,model:'one',effort:'low'})
+})
+
+it('allows background reasoning only after choosing a model and clears the background route explicitly',()=>{
+  const {call}=renderPanel([{...codex,efforts:{one:['low','high']}}],[{scope:'background',provider:codex.id,model:'one'}])
+  const model=screen.getByLabelText('Самоулучшение')
+  const reasoning=screen.getByLabelText('Самоулучшение — уровень рассуждений')
+  expect(model).toHaveAccessibleDescription('Фоновая модель выбирается отдельно от модели для чатов.')
+  expect(reasoning).toHaveValue('')
+  fireEvent.change(reasoning,{target:{value:'high'}})
+  fireEvent.change(model,{target:{value:''}})
+  expect(call.mock.calls).toEqual([
+    ['select',{scope:'background',provider:codex.id,model:'one',effort:'high'}],
+    ['select',{scope:'background',clear:true}],
+  ])
+})
+
 it('revokes delegation offline without submitting credentials or the old catalog',async()=>{
   const {call}=renderPanel([{...codex,delegation:true}])
   await click('managed')
