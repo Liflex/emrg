@@ -75,6 +75,9 @@ the original Git worker stay off.
 
 The personal desktop reads model_state with the current session ID. It returns
 only public model capabilities and the default and current chat selections.
+The desktop badge carries a model revision so external local selections refresh
+the menu. Successful window acknowledgement repeats the read after the host
+releases its reservation. No provider data is transferred with the window.
 An explicit click to connect a new Codex profile starts discovery. Saving still
 requires a verified ticket. Existing profiles lacking capabilities can be
 checked again. A new profile never opts in to background work.

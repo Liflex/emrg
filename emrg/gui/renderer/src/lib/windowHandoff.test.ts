@@ -9,13 +9,17 @@ describe('source window handoff',()=>{
   it('acknowledges only a restored, initialized window and returns its ticket once',async()=>{
     const request=vi.fn(async()=>({status:'ok',ticket:'test-only',state:{format:1}}))
     vi.stubGlobal('liflex',{request})
+    const refresh=vi.fn()
+    window.addEventListener('liflex-models-changed',refresh,{once:true})
     await restoreWindow()
     await windowRendered()
+    expect(refresh).not.toHaveBeenCalled()
     expect(request).toHaveBeenCalledTimes(1)
     windowInitialized()
     await windowRendered()
     await windowRendered()
     expect(request).toHaveBeenCalledTimes(2)
+    expect(refresh).toHaveBeenCalledOnce()
     expect(request).toHaveBeenLastCalledWith('window_ready',{ticket:'test-only'},expect.any(String))
   })
   it('restores late-mounted drafts and collects the latest state after the build',async()=>{

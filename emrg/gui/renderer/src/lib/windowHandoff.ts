@@ -9,7 +9,12 @@ export function windowInitialized(){ initialized=true }
 export async function windowRendered(){
   if(!ticket || !initialized) return
   const ack=await forkRequest('window_ready',{ticket})
-  if(ack.status==='ok') ticket=undefined
+  if(ack.status==='ok'){
+    ticket=undefined
+    // While the host holds the handoff ticket it rejects model_state.
+    // Refresh from the controller once admission reopens. Never replay a choice.
+    window.dispatchEvent(new Event('liflex-models-changed'))
+  }
 }
 const parts=new Map<string,()=>unknown>()
 export async function restoreWindow(){
