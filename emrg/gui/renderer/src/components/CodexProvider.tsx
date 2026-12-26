@@ -9,6 +9,7 @@ const checkErrors = new Map([
   ['codex_missing','Codex CLI не найден. Установите его и повторите проверку.'],
   ['codex_login','Войдите в ChatGPT командой codex login в терминале и повторите проверку.'],
   ['codex_unsupported','Режим изоляции не поддерживается. Проверьте настройки и версию Codex CLI (проверена 0.180.0).'],
+  ['codex_account','Не удалось подтвердить рабочее пространство ChatGPT. Проверьте вход и повторите проверку.'],
   ['codex_failed','Проверка Codex не удалась. Повторите проверку.'],
   ['busy','Codex занят. Дождитесь завершения операции и повторите проверку.'],
   ['stale',staleCheck],
@@ -30,8 +31,26 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
   const [saving,setSaving]=useState(false)
   const [dirty,setDirty]=useState(false)
   const [error,setError]=useState('')
+  const formRef=useRef<HTMLFormElement>(null)
   const stopCheck=useRef<()=>void>(()=>{})
-  useEffect(()=>()=>stopCheck.current(),[])
+  useEffect(()=>{
+    const dialog=formRef.current?.closest('dialog')
+    function clearCheck(){
+      stopCheck.current()
+      setChecking(false)
+      setChecked(undefined)
+    }
+    dialog?.addEventListener('close',clearCheck)
+    return ()=>{
+      dialog?.removeEventListener('close',clearCheck)
+      stopCheck.current()
+    }
+  },[])
+  useEffect(()=>{
+    if(!checked)return
+    const expiry=setTimeout(()=>{setChecked(undefined);setError(staleCheck)},9*60_000)
+    return ()=>clearTimeout(expiry)
+  },[checked])
 
   const catalog=new Map(checked?.catalog.map(({model,efforts})=>[model,efforts]))
   const unavailable=models.filter(model=>!catalog.has(model))
@@ -84,7 +103,7 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
     void poll()
   }
 
-  return <form data-editing={dirty||checking||checked||saving?'true':undefined} onChange={()=>{
+  return <form ref={formRef} data-editing={dirty||checking||saving?'true':undefined} onChange={()=>{
     setDirty(true)
     clearSavedNotice()
   }} onReset={()=>{
@@ -138,7 +157,7 @@ export function CodexProvider({id,item,onSaved,clearSavedNotice}:{
       }}>Остановить ожидание</button>}
     </div>
     <output>{checking?'Проверяем вход и доступные модели…':checked?'Проверка завершена. Выберите модели для профиля.':''}</output>
-    {shownModels.length>0&&<fieldset style={{minWidth:0}} disabled={!checked||saving}>
+    {shownModels.length>0&&<fieldset style={{minWidth:0,padding:"0 12px 10px",border:"1px solid #44494d",borderRadius:10}} disabled={!checked||saving}>
       <legend>Модели Codex</legend>
       {shownModels.map(model=><label key={model}><input type="checkbox" checked={models.includes(model)} onChange={e=>{
         setModels(e.target.checked?[...models,model]:models.filter(selected=>selected!==model))

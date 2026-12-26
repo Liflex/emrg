@@ -146,6 +146,8 @@ class CodexClient(LlmClient):
             if await server.identity() != route.account:
                 raise CodexError("codex_account")
             tid = await server.start(route.model, _BASE, instructions)
+            if await server.identity() != route.account:
+                raise CodexError("codex_account")
             opts = {} if route.effort == "default" else {"effort": route.effort}
             result = await server.rpc("turn/start", threadId=tid, input=[dict(type="text", text=prompt)],
                                       outputSchema=schema, **opts)

@@ -97,7 +97,7 @@ def inspect_change(work, base, modules, authorized=()):
     bundle = prepare_bundle(work,modules,dict(base=base,checks=list(checks)))
     risks = ["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."]
     if renderer:
-        risks.append("Сборка окна не проверяет его поведение. После применения сохраните черновики и откройте EMRG заново.")
+        risks.append("Сборка окна не проверяет его поведение. После завершения задач окно обновится автоматически.")
     return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,permissions=protected,
                 checks=dict(checks,ok=all(checks.values())), modules=list(modules),
                 risks=risks)

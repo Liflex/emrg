@@ -78,8 +78,11 @@ class Server:
             # Even a legitimate approval prompt is unexpected. Never dispatch a tool here.
             await self.send(id=msg["id"], error={"code": -32601, "message": "Unavailable"})
             raise CodexError("codex_unsupported")
-        if msg.get("method") == "model/rerouted" or (self.bound and msg.get("method") == "account/updated"):
-            raise CodexError("codex_account" if msg["method"] == "account/updated" else "codex_failed")
+        if msg.get("method") == "model/rerouted":
+            raise CodexError()
+        if self.bound and msg.get("method") == "account/updated":
+            if msg.get("params", {}).get("reason") != "workspaceRoutingReady":
+                raise CodexError("codex_account")
         return msg
 
     async def rpc(self, method, **params):
@@ -101,20 +104,26 @@ class Server:
             raise CodexError("codex_unsupported")
 
     async def identity(self):
-        reply = await self.rpc("account/read", refreshToken=False)
-        account = reply.get("account") or {}
-        if account.get("type") != "chatgpt" or not reply.get("userId"):
-            raise CodexError("codex_login")
-        # No tokens or addresses in EMRG. Detect a different signed-in user before each request.
-        binding = json.dumps([reply["userId"], account.get("workspaceName")])
-        self.bound = True
-        return sha256(binding.encode()).hexdigest()
+        # A display name is not an account identifier. Wait for the CLI's actual workspace.
+        for _ in range(20):
+            reply = await self.rpc("account/read", refreshToken=False)
+            account = reply.get("account") or {}
+            if account.get("type") != "chatgpt" or not reply.get("userId"):
+                raise CodexError("codex_login")
+            routing = reply.get("workspaceRouting") or {}
+            if routing.get("chatgptAccountId") and routing.get("backendOrigin"):
+                binding = json.dumps([reply["userId"], routing["chatgptAccountId"], routing["backendOrigin"]])
+                self.bound = True
+                return sha256(binding.encode()).hexdigest()
+            await asyncio.sleep(.2)
+        raise CodexError("codex_account")
 
     async def start(self, model, base, developer):
         reply = await self.rpc("thread/start", modelProvider="openai", model=model,
                                ephemeral=True, environments=[], isolatedDynamicTools=True,
                                dynamicTools=[], baseInstructions=base, developerInstructions=developer)
-        if not (reply.get("modelProvider") == "openai" and reply.get("model") == model
+        if not (reply.get("isolatedDynamicTools") is True
+                and reply.get("modelProvider") == "openai" and reply.get("model") == model
                 and reply.get("instructionSources") == [] and reply["thread"].get("ephemeral") is True
                 and reply["sandbox"]["type"] == "readOnly" and reply["approvalPolicy"] == "never"):
             raise CodexError("codex_unsupported")
@@ -159,7 +168,12 @@ async def connect():
                     await server.initialize()
                 yield server
             finally:
-                await stop(proc)
+                cleanup = asyncio.create_task(stop(proc))
+                try:
+                    await asyncio.shield(cleanup)
+                except asyncio.CancelledError:
+                    await cleanup
+                    raise
     except (OSError, ValueError, TimeoutError, TypeError, KeyError, IndexError, AttributeError):
         # Never pass through JSON-RPC payloads, account fields or child diagnostics.
         raise CodexError() from None
@@ -183,4 +197,6 @@ async def discover():
         if not models:
             raise CodexError()
         await server.start(next(iter(models)), "EMRG", "Connection check only.")
+        if await server.identity() != identity:
+            raise CodexError("codex_account")
         return identity, models

@@ -209,3 +209,44 @@ def test_isolation_contract_and_denied_callbacks(monkeypatch):
     args, env = codex_rpc.launch_args()
     assert "OPENAI_API_KEY" not in env and 'sandbox_mode="read-only"' in args
     assert "stdio://" in args and "not-for-child" not in str(args)
+
+def test_isolation_requires_positive_acknowledgement():
+    async def exercise():
+        server = codex_rpc.Server(None)
+        reply = dict(modelProvider="openai", model="sample", thread={"ephemeral": True, "id": "test"},
+                     sandbox={"type": "readOnly"}, instructionSources=[], approvalPolicy="never")
+        async def rpc(method, **params):
+            return reply
+        server.rpc = rpc
+        for flag in (None, False, True):
+            if flag is not None:
+                reply["isolatedDynamicTools"] = flag
+            if flag:
+                assert await server.start("sample", "a", "b") == "test"
+            else:
+                with pytest.raises(CodexError):
+                    await server.start("sample", "a", "b")
+    asyncio.run(exercise())
+
+
+def test_workspace_identity_rechecked_before_send(monkeypatch):
+    async def exercise():
+        server = codex_rpc.Server(None)
+        routing = dict(chatgptAccountId="one", backendOrigin="origin")
+        async def rpc(method, **params):
+            return dict(userId="same", account={"type": "chatgpt"}, workspaceRouting=routing)
+        server.rpc = rpc
+        a = await server.identity()
+        routing.update(chatgptAccountId="two")
+        b = await server.identity()
+        routing.update(backendOrigin="another")
+        assert len({a, b, await server.identity()}) == 3
+        fake = Fake({})
+        values = iter(["local", "changed"])
+        async def switch():
+            return next(values)
+        fake.identity = switch
+        with pytest.raises(CodexError):
+            await client(monkeypatch, fake).chat(MESSAGES)
+        assert not fake.started and fake.closed
+    asyncio.run(exercise())
