@@ -8847,8 +8847,18 @@ class EmrgServer:
         below in `_handle_list_agents`: one agent's slow tree must not stop the daemon
         answering anyone, and one agent's unreadable tree is that agent's silence, never
         the listing's.
+
+        Each row also carries the address of the session it names (host, 2026-12-26) —
+        `agent`/`aid` for the agent, `mid` for the machine, and the session's own
+        `session_id` and `title`. A session address is
+        `base64({"user_id","mid","aid","sid"})@emrg` (`emrg/address.py`), and a client that
+        shows an address has to show those parts as fields: a row that named only the
+        agent left a host unable to say which session, on which machine, a message was
+        for. `aid` is the register row's own; a remote row's comes from the roster's
+        listing, so a machine still on an older build answers `""` rather than a guess.
         """
         entries = self._agents.entries()
+        own = self._relay._machine_id if self._relay is not None else ""
 
         async def _sessions_of(entry: dict) -> list[dict]:
             path = entry.get("path", "")
@@ -8859,8 +8869,9 @@ class EmrgServer:
             except (OSError, ValueError, json.JSONDecodeError):
                 return []
             name = entry.get("name", "")
+            aid = str(entry.get("aid") or "")
             return [
-                {**row, "agent": name, "cwd": path}
+                {**row, "agent": name, "cwd": path, "aid": aid, "mid": own}
                 for row in rows
                 if isinstance(row, dict)
             ]
@@ -8897,6 +8908,8 @@ class EmrgServer:
                 sessions.append({
                     "session_id": _relay_session_id(machine_id, target),
                     "agent": row.get("agent", ""),
+                    "aid": str(row.get("aid") or ""),
+                    "mid": machine_id,
                     "title": row.get("title", ""),
                     "updated_at": row.get("updated_at", ""),
                     "message_count": row.get("message_count", 0),
@@ -11100,8 +11113,8 @@ class EmrgServer:
         A remote conversation's message names a path on the machine that owns it, and
         the client displaying that message has no such file. This answers those bytes
         and nothing else: the subject must be an image file **inside the session's own
-        directory**, so a tunnel that can display a picture cannot be turned into a way to
-        read arbitrary files.
+        directory or inside its project directory**, so a tunnel that can display a
+        picture cannot be turned into a way to read arbitrary files.
         """
         session_id = msg.get("session_id") or ""
         path_str = msg.get("path") or ""
@@ -11133,11 +11146,25 @@ class EmrgServer:
         # where a tool writes what it was asked to draw. Everything outside stays refused,
         # and so does a file whose bytes are not an image — a tunnel that can show a
         # picture reads no document.
-        if not target.is_relative_to(session_root):
+        # Host, 2026-12-26: the picture an answer embeds is often not in the session's own
+        # directory at all — a session working in a project writes its screenshots there
+        # (`<cwd>/store/screenshots-…/01-first-wish.png`) and embeds that path, so a remote
+        # viewer got "only files inside the session's own directory can be read" for every
+        # one of them. The reach is now the two roots this session's own file panel already
+        # shows (`session_roots`: the project directory and the session directory), and the
+        # subject must still be an image.
+        roots = [session_root]
+        try:
+            project_root = Path(session.cwd).resolve()
+        except (OSError, ValueError):
+            project_root = None
+        if project_root is not None and project_root not in roots:
+            roots.append(project_root)
+        if not any(target.is_relative_to(root) for root in roots):
             await self._send(ws, {
                 "type": "image_content",
                 "session_id": session_id,
-                "error": "read_image: only files inside the session's own directory can be read",
+                "error": "read_image: only files inside the session's own directory or its project directory can be read",
             })
             return
         kind = _non_regular_kind(target)

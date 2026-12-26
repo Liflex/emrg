@@ -1,5 +1,6 @@
 import type { ImageAttach } from "./composer";
 import type { TranslateFn } from "./utils";
+import { rewriteImagePaths } from "./remoteImage";
 
 /**
  * transcript.ts — 聊天区纯状态机（Batch 2，设计 §5 Batch 2 项 1–3）。
@@ -27,7 +28,12 @@ import type { TranslateFn } from "./utils";
 export interface ToolRow {
   callId: string;
   toolName: string;
-  status: "running" | "done" | "failed";
+  /**
+   * `running` → `done` / `failed` 由 `tool_end` 决定；`interrupted` 只有一种来路：
+   * 这一会话的流断了（`disconnected` 帧），那一行等不到自己的 `tool_end`
+   * （issue #3492）。它既不是成功也不是失败 —— 结果是未知。
+   */
+  status: "running" | "done" | "failed" | "interrupted";
   intent?: string;
   /**
    * 这条调用是同一批（一条 assistant 响应）里的第几个 —— `"(2/3) "`，自带尾随空格；
@@ -280,6 +286,11 @@ export interface TranscriptStore {
   handleToolStart(data: ToolStartData, sid?: string | null): void;
   handleToolEnd(data: ToolEndData, sid?: string | null): void;
   clearTyping(sid?: string | null): void;
+  /**
+   * 把这一会话里还在跑的工具行标成 `interrupted`：流断了，`tool_end` 不会再来，
+   * 留着 `running` 的话卡片一直转圈、秒表冻在断开那一刻（issue #3492）。
+   */
+  interruptRunningTools(sid?: string | null): void;
   clear(sid?: string | null): void;
   /**
    * 追加一条用户消息。`meta.requestId` 让后来到达的 `user_message` 帧认领这一行
@@ -314,6 +325,22 @@ export interface TranscriptStore {
    * `resume_result.meta.queue`）。`undefined` 是「这一帧没说」，不是「队列空了」。
    */
   setInbox(queue: InboxItem[] | undefined, sid?: string | null): void;
+  /**
+   * 远程会话里刚收尾的助手消息（宿主 2026-12-26）：把主进程取回的本机副本路径换回正文。
+   * 只动 `rid` 那几条（一条回复被工具切成多段时是几条）。返回有没有改动——没有可改的
+   * 就不碰版本，空跑一次 mutate 会让整片聊天区重渲染。
+   */
+  localizeAssistantImages(
+    rid: string | undefined,
+    mapping: Record<string, string>,
+    sid?: string | null,
+  ): boolean;
+  /** 同一件事的用户那一行：正文与 `images[].path` 一起换（别的 GUI 发到远程会话的消息）。 */
+  localizeUserImages(
+    rid: string | undefined,
+    mapping: Record<string, string>,
+    sid?: string | null,
+  ): boolean;
   addSystemMessage(text: string, sid?: string | null): void;
   /**
    * 把一段回放出来的条目整块插到最前（rant 2026-09-20T18:58:44：更早一页由实时 handler
@@ -752,6 +779,36 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     });
   }
 
+  /**
+   * 这一会话的流断了（`disconnected` 帧）：还在跑的工具行不会再有 `tool_end`，把它们的
+   * 状态从 `running` 挪到 `interrupted`（issue #3492）。`running` 是屏幕上唯一还在转的
+   * 东西，流一断它就成了一句已经停止的谎。`done` / `failed` 的行不动 —— 它们的结果已经
+   * 落过。耗时也不在这里补写：daemon 没量过这一段，客户端推算的值只活在运行期间
+   * （rant 2026-11-19T09:31:00），硬填一个数就是把没量过的说成量过的。
+   */
+  function interruptRunningTools(sid?: string | null): void {
+    mutate(() => {
+      const s = st(sid);
+      for (const e of s.entries) {
+        if (e.kind === "tool-row") {
+          if (e.row.status !== "running") continue;
+          e.row.status = "interrupted";
+          touchEntry(e);
+        } else if (e.kind === "tool-group") {
+          let hit = false;
+          for (const row of e.group.rows) {
+            if (row.status !== "running") continue;
+            row.status = "interrupted";
+            hit = true;
+          }
+          if (!hit) continue;
+          updateToolGroup(e.group);
+          touchEntry(e);
+        }
+      }
+    });
+  }
+
   function clear(sid?: string | null): void {
     mutate(() => {
       const s = st(sid);
@@ -815,6 +872,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     handleToolStart,
     handleToolEnd,
     clearTyping,
+    interruptRunningTools,
     clear,
     addUserMessage: (text, sid, meta) => {
       mutate(() => {
@@ -908,6 +966,54 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
           }
         }
       });
+    },
+    localizeAssistantImages: (rid, mapping, sid) => {
+      if (!mapping || Object.keys(mapping).length === 0) return false;
+      const s = st(sid);
+      const hits: Array<{ entry: AssistantEntry; seg: AssistantSegment; next: string }> = [];
+      for (const e of s.entries) {
+        if (e.kind !== "assistant") continue;
+        // `rid` 缺席（cancelled 帧不带它）就扫这个会话的每一条助手条目。
+        if (rid && e.rid !== rid) continue;
+        for (const seg of e.segments) {
+          const next = rewriteImagePaths(seg.text, mapping);
+          if (next !== seg.text) hits.push({ entry: e, seg, next });
+        }
+      }
+      if (hits.length === 0) return false;
+      mutate(() => {
+        for (const hit of hits) {
+          hit.seg.text = hit.next;
+          touchEntry(hit.entry);
+        }
+      });
+      return true;
+    },
+    localizeUserImages: (rid, mapping, sid) => {
+      if (!rid || !mapping || Object.keys(mapping).length === 0) return false;
+      const s = st(sid);
+      const entry = [...s.entries]
+        .reverse()
+        .find((e): e is UserEntry => e.kind === "user" && e.rid === rid);
+      if (!entry) return false;
+      const nextText = rewriteImagePaths(entry.text, mapping);
+      let imagesChanged = false;
+      const nextImages = Array.isArray(entry.images)
+        ? entry.images.map((image) => {
+            const p = image && typeof image.path === "string" ? image.path : "";
+            const local = p && Object.prototype.hasOwnProperty.call(mapping, p) ? mapping[p] : "";
+            if (!local) return image;
+            imagesChanged = true;
+            return { ...image, path: local };
+          })
+        : undefined;
+      if (nextText === entry.text && !imagesChanged) return false;
+      mutate(() => {
+        entry.text = nextText;
+        if (imagesChanged && nextImages) entry.images = nextImages;
+        touchEntry(entry);
+      });
+      return true;
     },
     addSystemMessage: (text, sid) => {
       mutate(() => {

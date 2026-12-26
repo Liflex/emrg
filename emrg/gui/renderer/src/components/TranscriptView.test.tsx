@@ -560,6 +560,21 @@ describe("TranscriptView", () => {
     expect(row.querySelector(".tool-time")!.textContent).toBe("· 9.9s");
   });
 
+  it("断流中断的工具行：用自己的短语，不当成失败，也不留 spinner（issue #3492）", () => {
+    const store = createTranscriptStore({ t: (k) => k });
+    store.handleToolStart({ tool_call_id: "t1", tool_name: "bash", request_id: "r1", intent: "run" }, "s1");
+    store.interruptRunningTools("s1");
+    const { container } = setup(store, "s1");
+    const row = container.querySelector(".tool-row")!;
+    expect(row).toHaveClass("interrupted");
+    expect(row).not.toHaveClass("running");
+    // spinner 是「还在跑」的唯一画面：流断了它必须消失，否则卡片永远转圈
+    expect(row.querySelector(".tool-spinner")).toBeNull();
+    // 文案说的是结果未知：这一行没报过错，说成失败是把它没做过的事安在它身上
+    expect(screen.getByText("连接断了，这一步的结果未知")).toBeInTheDocument();
+    expect(screen.queryByText("这一步没成功，我换个方法试试")).toBeNull();
+  });
+
   it("单条工具调用在跑的时候也显示计时，结束后停在 daemon 报的数（宿主 2026-12-07）", () => {
     vi.useFakeTimers();
     try {
@@ -857,7 +872,7 @@ describe("TranscriptView", () => {
  * 类型上有没有字段、store 里有没有值，都不算 —— 宿主看的是屏幕上那一行。
  */
 describe("消息时刻", () => {
-  it("用户行与助手行各显示 daemon 给的那个 HH:MM", async () => {
+  it("用户行与助手行各显示 daemon 给的那个 YYYY-MM-DD HH:MM:SS", async () => {
     const store = createTranscriptStore({ t: (k) => k });
     store.addUserMessage("hi", "s1", {
       requestId: "req-1",
@@ -868,10 +883,10 @@ describe("消息时刻", () => {
     const { container } = setup(store, "s1");
 
     const times = Array.from(container.querySelectorAll(".msg-time")).map((el) => el.textContent);
-    expect(times).toEqual(["10:27", "10:28"]);
-    // 完整日期挂在悬停上，行上只留时钟
+    expect(times).toEqual(["2026-10-17 10:27:55", "2026-10-17 10:28:09"]);
+    // 悬停标题与行上是同一串完整时刻
     expect(container.querySelector(".msg.user .msg-time")!.getAttribute("title")).toBe(
-      "2026-10-17 10:27",
+      "2026-10-17 10:27:55",
     );
     // 助手正文照旧渲染（时间元素没把消息顶掉）
     await waitFor(() => expect(screen.getByText("hello")).toBeInTheDocument());

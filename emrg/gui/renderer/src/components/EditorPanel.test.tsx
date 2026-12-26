@@ -976,7 +976,7 @@ describe("HTML tab 的浏览器模式（issue #3214）", () => {
   // `vitest run` executes it happily. That is a red only CI sees (measured: run 45540474378).
   function stubBridge(answer: { ok: boolean; error?: string } = { ok: true }) {
     const calls = {
-      show: vi.fn(async (_payload: { path: string }) => answer),
+      show: vi.fn(async (_payload: { path: string; origin?: string | null }) => answer),
       hide: vi.fn(async (_payload?: undefined) => ({ ok: true })),
       navigate: vi.fn(async (_payload: { target: string }) => answer),
       reload: vi.fn(async (_payload: { target?: string }) => answer),
@@ -1451,6 +1451,9 @@ describe("EditorPanel opens a file no tree lists (host, 2026-12-22)", () => {
     expect(tab).toHaveAttribute("data-path", PICKED);
     // 钉住：预览标签会被下一次点树里的文件顶掉，而这个文件是宿主亲手选的
     expect(tab).toHaveAttribute("data-preview", "false");
+    // The read is asked for from an effect, not from the click: the tab is in the DOM one
+    // flush before the call is recorded, so waiting for the tab alone reads an empty log.
+    await waitFor(() => expect(loadFile).toHaveBeenCalledTimes(1));
     expect(loadFile.mock.calls[0][0]).toBe(PICKED);
     // 根是这个文件自己的目录，所以面包屑不把开头的 `/` 丢掉
     expect(screen.getByTestId("editor-breadcrumb")).toHaveTextContent(PICKED);
@@ -1603,13 +1606,29 @@ describe("EditorPanel reads the file again (host, 2026-12-25)", () => {
     );
   });
 
-  it("另一台机器的页面没有浏览器开关：原生视图读不到那一台的字节", async () => {
+  it("另一台机器的页面同样有浏览器开关，主进程据此向那一台取字节（宿主 2026-12-26）", async () => {
+    const show = vi.fn(async (_payload: { path: string; origin?: string | null }) => ({ ok: true }));
+    (window as unknown as { emrg?: unknown }).emrg = {
+      showBrowser: show,
+      hideBrowser: vi.fn(async (_payload?: undefined) => ({ ok: true })),
+      browserBounds: vi.fn(
+        async (_payload: { x: number; y: number; width: number; height: number }) => ({ ok: true }),
+      ),
+    };
     const { ref } = renderPanel();
     const origin = "remote|macmini|s1";
     act(() =>
       ref.current?.openFile({ path: "/p/emrg/index.html", root: "/p/emrg", preview: false, origin }),
     );
-    await waitFor(() => expect(surface()).toBeInTheDocument());
-    expect(screen.queryByTestId("editor-toggle-browser")).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("editor-toggle-browser")).toBeInTheDocument());
+    try {
+      fireEvent.click(screen.getByTestId("editor-toggle-browser"));
+      // origin 一起送过去：没有它，主进程会把这段路径读成本机的文件。
+      await waitFor(() =>
+        expect(show).toHaveBeenCalledWith({ path: "/p/emrg/index.html", origin }),
+      );
+    } finally {
+      delete (window as unknown as { emrg?: unknown }).emrg;
+    }
   });
 });
