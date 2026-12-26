@@ -1181,7 +1181,9 @@ export function Shell() {
    * 后台 A、输入框发到 B）。后台没有这条通道（jsdom / 未接 preload）时退回纯本地切换，
    * 因为那时「后台当前会话」这个量不存在，而不是它拒绝了。
    */
-  async function selectSession(sid: string | null): Promise<void> {
+  const navigation = useRef(0);
+  async function selectSession(sid: string | null, message?: string): Promise<void> {
+    const visit = ++navigation.current;
     if (!sid) {
       setActiveSid(null);
       setActiveView("sessions");
@@ -1200,7 +1202,25 @@ export function Shell() {
     setSwitchError(null);
     setActiveSid(sid);
     setActiveView("sessions");
-    void loadHistory(sid);
+    await loadHistory(sid);
+    if (!message) return;
+    // Page through this chat only while the owner is still navigating to the note.
+    const page = historyPageState(historyPagesRef.current, sid);
+    while (visit === navigation.current) {
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      if (visit !== navigation.current) return;
+      const target = Array.from(document.querySelectorAll<HTMLElement>("[data-note-request]"))
+        .find(el => el.dataset.noteChat === sid && el.dataset.noteRequest === message);
+      if (target) {
+        target.scrollIntoView({block:"center"});
+        target.animate?.([{outline:"2px solid #45c89b"}, {outline:"2px solid transparent"}], 2200);
+        return;
+      }
+      const cursor = page.oldestIndex;
+      if (page.loading || !page.hasMore || cursor === null) return;
+      await loadOlderHistory(sid);
+      if (cursor === page.oldestIndex) return;
+    }
   }
 
   /**
@@ -1638,7 +1658,7 @@ export function Shell() {
       />
       <div className="react-shell-body">
         <IconRail activeView={activeView} onSwitchView={switchView} connected={!!appState.connected}>
-          {window.liflex && <ForkPanel sid={activeSid} />}
+          {window.liflex && <ForkPanel sid={activeSid} onChat={selectSession} />}
         </IconRail>
         {leftOpen ? (
           <>

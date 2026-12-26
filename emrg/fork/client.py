@@ -7,6 +7,24 @@ from uuid import uuid4
 
 
 def command(line,sid):
+    tokens = line.strip().split(maxsplit=1)
+    if tokens and tokens[0].casefold() == "/notes":
+        if len(tokens) != 1:
+            raise ValueError("Invalid notes command")
+        return dict(op="notes", action="list", sid=sid)
+    if tokens and tokens[0].casefold() == "/note":
+        args = tokens[1] if len(tokens) == 2 else ""
+        add = args.split(maxsplit=1)
+        if len(add) == 2 and add[0] == "add":
+            return dict(op="notes", action="add", text=add[1], sid=sid)
+        if args.isdecimal():
+            return dict(op="notes", action="get", id=int(args), sid=sid)
+        parts = args.split(maxsplit=3)
+        if len(parts) < 3 or parts[0] not in {"append","now","defer","forbid","cancel","delete"}:
+            raise ValueError("Invalid note command")
+        action, number, version, *text = parts
+        return dict(op="notes", action=action, id=int(number), version=int(version),
+                    sid=sid, text=" ".join(text))
     if line.startswith("/model "):
         _,provider,model = line.split(maxsplit=2)
         return dict(op="select",scope="chat/"+sid,provider=provider,model=model)
@@ -48,6 +66,8 @@ def main():
 def cli(send):
     sid = "main"
     print("/chat <сеанс>   /model <провайдер> <модель>   /changes   /decide <номер> <редакция> <версия> <действие>   /status   /quit")
+    print("/notes   /note <номер>   /note add <текст>   /note append|now|defer|forbid|cancel|delete <номер> <версия> [текст]")
+    uncertain = {}
     while True:
         try:
             line = input(sid+"> ").strip()
@@ -58,8 +78,14 @@ def cli(send):
                 continue
             if not line:
                 continue
-            data = dict(command(line,sid),rid=uuid4().hex)
+            payload = command(line, sid)
+            writing = payload["op"] == "notes" and payload["action"] not in ("list", "get")
+            key = json.dumps(payload, sort_keys=True)
+            rid = uncertain.setdefault(key, uuid4().hex) if writing else uuid4().hex
+            data = dict(payload, rid=rid)
             reply = send(data)
+            if writing and reply.get("status") in ("ok", "stale", "invalid", "conflict", "missing"):
+                uncertain.pop(key, None)
             if data["op"] == "send" and reply["status"] == "ok":
                 import time
                 while True:

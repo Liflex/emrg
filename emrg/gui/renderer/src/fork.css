@@ -20,3 +20,9 @@ dialog.liflex-panel{margin:auto;width:min(940px,94vw);height:min(710px,92vh);pad
 .liflex-panel pre{white-space:pre-wrap;max-height:165px;overflow:auto;background:#111316;padding:12px}
 .liflex-panel .fail{color:#ffaaa4}
 .liflex-panel .pass{color:#8fddc2}
+
+.liflex-notes .note-body{white-space:pre-wrap;color:inherit}
+.liflex-notes .pass{margin-inline-start:12px}
+.liflex-notes article textarea{margin-block:14px}
+.liflex-notes h2{margin:0 auto 0 0}
+@media(max-width:700px){.liflex-panel .liflex-notes .changes{grid-template-columns:1fr}}

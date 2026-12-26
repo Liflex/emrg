@@ -271,3 +271,15 @@ mapping for emrg:localizeImages and never requests remote image bytes.
 The original installer can reuse a source checkout. In personal mode
 checkUpdate, installUpdate (including source builds) and applyUpdate
 all return before accessing that workflow. Liflex uses local Git delivery.
+
+## Deferred work · На разбор
+
+Stage A implements [owner intake and preservation](superpowers/specs/2026-12-26-autonomous-evolution-design.md#observation). The existing Changes dialog offers **На разбор**. It works without a model. Choose the active project's queue or the unassigned queue. Terminal commands use the same local controller, as documented in [the reference](fork-reference.md). Neither selection grants a background model. Priority is a queue flag only.
+
+A connected chat can request **Разбери потом: проверить сохранение черновика**. Its selected provider sees that ordinary chat turn. The owner tool uses the explicit instruction line from the accepted message, never a model-supplied replacement. One accepted event and line position produce one local request ID across model changes. Only a single immediate offer in the expected format can supply a missing subject. An ambiguous explicit confirmation is parked for clarification. Embedded quotes and non-owner events do not grant the tool authority. A standalone tool receipt completes the turn through the daemon without a second model call. The private desktop projects the original request ID on history replay for the owner's bookmark. A removed chat cannot be recreated from a note.
+
+The installation keeps local/notes.sqlite3 and local/note-receipts.sqlite3 outside source control. The first stores project-scoped content, links and action history. The second keeps installation identity, opaque request and project bindings, integrity checks, sequence numbers and outcomes. These files are local data protected by the same OS account. They do not provide isolation against code already running with that account's privileges.
+
+Creation commits intent, data and confirmation separately. Only confirmed matching rows are visible. Startup reconciles incomplete writes, reports confirmed losses by number in the affected project and leaves an intent without data for explicit redelivery. A conflicting repeat cannot overwrite a note. Versioned mutations use one transaction across both files in rollback journal mode. Deletion removes the note, links, history and content fingerprints and retains a tombstone against replay. Deleting a note leaves the original conversation untouched. A missing receipt file cannot reset an existing queue. Unavailable storage leaves ordinary chat usable.
+
+Owners can append, prioritize, defer, suppress, cancel or delete through the authenticated transport. A disconnection never triggers automatic replay. Manual retries in the same client retain uncertain request IDs. After restarting a client, consult the queue before entering a new request. No historical logs are imported and no work is sent to background routes at this stage.

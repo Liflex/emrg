@@ -592,7 +592,7 @@ function EntryView({ entry, index, t, md, store, sid, onAnnotateSend }: EntryVie
       // 因为根本没有那条记录。`queued` 类名让它在样式上也就与已发出的消息不同（要求 5）。
       const pos = entry.queuedPosition;
       return (
-        <div className={`msg user${pos !== undefined ? " queued" : ""}`}>
+        <div data-note-chat={sid} data-note-request={entry.rid} className={`msg user${pos !== undefined ? " queued" : ""}`}>
           {pos !== undefined && (
             <div className="msg-queued">
               <span className="msg-queued-pos">{t("app.queued", { pos })}</span>

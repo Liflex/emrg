@@ -43,3 +43,9 @@ Russian is the default for the Liflex desktop. Preserve explicit language choice
 ## Model selection
 
 Keep the composer menu usable before the first session. Clearly distinguish new-chat defaults, current chat overrides and the separate background opt-in. Accept reasoning levels only from the verified model catalog. Preserve active turns when switching. Test the menu in Electron before and after creating a session and check that HTTP providers never inherit a Codex level.
+
+## Deferred work (initiative stage A)
+
+- Follow [the approved design](docs/superpowers/specs/2026-12-26-autonomous-evolution-design.md#observation). The owner can record a local note in Changes or the terminal without a model. Resolve the project from the registered session. Keep unassigned notes separate.
+- Only a current owner instruction can create an owner note through emrg_local. Scheduled, reflected, quoted and delegated material cannot confer owner authority. Observations and autonomous work remain off. A note or priority change never starts research or authorizes edits.
+- Preserve idempotent request IDs across delivery retries. Reconcile intent and confirmation before acknowledgement. Keep notes, message links and the separate receipt journal outside Git. Test crash boundaries, corrupted scope, stale edits, deletion and transport loss. A local acknowledgement must reach the open chat without another provider round.

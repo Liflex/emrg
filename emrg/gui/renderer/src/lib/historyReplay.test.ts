@@ -700,3 +700,9 @@ describe("#2980：落单的工具结果同样带耗时", () => {
     );
   });
 });
+
+it('preserves the original request bookmark on a restored owner message',()=>{
+  const store=createTranscriptStore()
+  replayHistoryRecords([{kind:"message",role:"user",content:"test",request_id:"note-id"}],SID,store)
+  expect(store.getEntries(SID)[0]).toMatchObject({kind:"user",rid:"note-id"})
+})

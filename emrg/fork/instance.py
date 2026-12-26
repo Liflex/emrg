@@ -4,6 +4,7 @@ import json
 from multiprocessing.connection import Listener
 from pathlib import Path
 from uuid import uuid4
+import sqlite3
 import threading
 import time
 from .schedule import Schedule, UpstreamWatch
@@ -20,6 +21,7 @@ from .evolution import cycle, inspect_change
 from .imports import build_preview, record_preview, refresh, upstream_cards
 from .modules import Modules
 from .owner import Rules
+from .notes import Notes
 from .profiles import Profiles
 from .routes import resolve
 from .secrets import Vault
@@ -31,7 +33,17 @@ class Runtime:
         cfg = settings(root)
         self.root = root
         self.db = open_state(root,"local")
-        self.control = Control(self.db)
+        self.notes = None
+        self.note_states = {}
+        self.session_cwd = lambda sid: None
+        try:
+            notes = Notes(root, "local")
+            self.note_states = notes.recover()
+            self.notes = notes
+        except (sqlite3.Error, OSError, ValueError):
+            # A damaged local queue must not prevent chat or issue false receipts.
+            pass
+        self.control = Control(self.db, self.notes)
         self.cards = self.control.cards
         self.profiles = Profiles(self.db,Vault(root/"keys"))
         self.codex = None
@@ -342,6 +354,25 @@ class Runtime:
             return dict(status="busy")
         if r.get("desktop") and r.get("window_generation") != self.generation:
             return dict(status="stale")
+        if op == "notes":
+            if not isinstance(r.get("action"), str):
+                return dict(status="invalid")
+            if self.activity.draining and r.get("action") not in {"list", "get"}:
+                return dict(status="busy")
+            from .intake import project_key
+            sid = r.get("sid") or "main"
+            if not isinstance(sid, str):
+                return dict(status="invalid")
+            cwd = self.session_cwd(sid) if sid != "main" else None
+            if sid != "main" and not cwd:
+                return dict(status="missing")
+            project = project_key(Path(cwd)) if cwd else "main"
+            reply = self.control.dispatch("owner", r, project=project)
+            for note in reply.get("notes", []) + ([reply["note"]] if reply.get("note") else []):
+                target = self.session_cwd(note["sid"]) if note.get("sid") else None
+                if not target or project_key(Path(target)) != project:
+                    note["sid"] = note["message"] = ""
+            return reply
         if op == "model_state":
             return self.profiles.model_state(r.get("sid") or "")
         if op == "send":
@@ -492,6 +523,7 @@ async def serve(root,generation):
     from .native import DesktopServer
     runtime = Runtime(root,generation)
     desktop = DesktopServer(runtime)
+    runtime.session_cwd = desktop._canonical_session_cwd
     runtime.review_turn = desktop.review_upstream
     await desktop.start()
     loop = asyncio.get_running_loop()

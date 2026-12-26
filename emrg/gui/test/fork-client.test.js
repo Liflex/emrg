@@ -196,3 +196,16 @@ test('drift under the reservation releases it without replacing the page',async(
   assert.deepEqual(freed,['drift'])
   assert.equal(t.calls.length,0)
 })
+
+test('note mutations require a matching window and preserve the original request',async()=>{
+  const calls=[]
+  const guarded=require('../fork-client').guardWindow(async(op,payload,rid)=>{
+    calls.push({op,payload,rid})
+    return {status:'ok',generation:7}
+  },'v1',async()=>'v1')
+  const data={sid:'one',action:'append',id:5,version:2,text:'Synthetic'}
+  assert.equal((await guarded('notes',data,'r')).status,'reconnecting')
+  await guarded('badge',{},'b')
+  await guarded('notes',data,'r')
+  assert.deepEqual(calls[1],{op:'notes',payload:{...data,desktop:true,window_generation:7},rid:'r'})
+})

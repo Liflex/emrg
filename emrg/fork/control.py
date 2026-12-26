@@ -3,13 +3,19 @@ from .cards import Cards
 
 
 class Control:
-    def __init__(self, db):
+    def __init__(self, db, notes=None):
+        self.notes = notes
         self.cards = Cards(db)
 
-    def dispatch(self, peer, request):
+    def dispatch(self, peer, request, *, project=None):
         if peer != "owner":
             return {"status": "denied"}
         op = request["op"]
+        if op == "notes":
+            if not project or self.notes is None:
+                return {"status": "unavailable"}
+            payload = {k: request[k] for k in ("action", "rid", "id", "version", "text") if k in request}
+            return self.notes.act(project, payload)
         if op == "list":
             return dict(status="ok", cards=self.cards.all())
         cid = request["id"]

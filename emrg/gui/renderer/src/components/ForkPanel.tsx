@@ -1,5 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {initial,useWindowPart,windowRendered,refreshWindow,pending as waiting} from '../lib/windowHandoff'
+import {Initiatives} from './Initiatives'
+import {useI18n} from '../lib/i18n'
 import {ChangesPanel} from './ChangesPanel'
 import {ModulesPanel} from './ModulesPanel'
 import {PickModel,ProvidersPanel} from './ProvidersPanel'
@@ -12,7 +14,9 @@ const jobNames:Record<string,string>={upstream_review:'Разбор оригин
   save_attachment:'Сохранение вложения',write_file:'Запись файла',improve:'Подготовка изменений'}
 const tabs = ['Изменения','Провайдеры','Модули']
 
-export function ForkPanel({sid}:{sid:string|null}){
+export function ForkPanel({sid,onChat}:{sid:string|null;onChat:(id:string,message?:string)=>void}){
+  const {t}=useI18n()
+  const [opened,markOpen]=useState(false)
   const dialog=useRef<HTMLDialogElement>(null)
   const [data,set]=useState<Snapshot>()
   const [saved]=useState(()=>initial('panel',{open:false,tab:0,expanded:false,paths:'',feedback:'',kind:'order',daily:false}))
@@ -67,6 +71,7 @@ export function ForkPanel({sid}:{sid:string|null}){
     finally{if(seq===request.current)pending.current=false}
   }
   function show(index:number){
+    markOpen(true)
     go(index)
     dialog.current?.showModal()
     void refresh(true)
@@ -76,7 +81,7 @@ export function ForkPanel({sid}:{sid:string|null}){
     function changes(){show(0)}
     window.addEventListener('liflex-changes',changes)
     window.addEventListener('liflex-providers',providers)
-    if(saved.open && !dialog.current?.open) dialog.current?.showModal()
+    if(saved.open && !dialog.current?.open){markOpen(true);dialog.current?.showModal()}
     void refresh()
     const timer=setInterval(refresh,2000)
     return ()=>{
@@ -106,9 +111,10 @@ export function ForkPanel({sid}:{sid:string|null}){
       </svg>
       {(changed||!!count)&&<sup>{changed?'!':count}</sup>}<span className="rail-tip" role="tooltip">Изменения</span>
     </button>
-    <dialog className="liflex-panel" ref={dialog} onClose={()=>rollback(undefined)} aria-label="EMRG Liflex">
+    <dialog className="liflex-panel" ref={dialog} onClose={()=>{markOpen(false);rollback(undefined)}} aria-label="EMRG Liflex">
       <div className="line">
         {tabs.map((name,i)=><button key={i} aria-pressed={tab===i} onClick={()=>go(i)}>{name}</button>)}
+        <button aria-pressed={tab===3} onClick={()=>go(3)}>{t('notes.title')}</button>
         <small style={{marginLeft:'auto'}}>Ядро · {active?.bundle.slice(0,9)} {data?.windowVersion&&'· Окно '+data.windowVersion}</small>
         <button aria-label="Закрыть" onClick={()=>dialog.current?.close()}>✕</button>
       </div>
@@ -159,6 +165,10 @@ export function ForkPanel({sid}:{sid:string|null}){
         </div>
         {tab===1&&<>{sid&&<PickModel scope={'chat/'+sid} label="Текущий чат"/>}<ProvidersPanel/></>}
         {tab===2&&<ModulesPanel/>}
+        <div hidden={tab!==3}>
+          <Initiatives key={sid||''} sid={sid} active={opened&&tab===3} send={forkRequest}
+            onChat={(id,message)=>{dialog.current?.close();onChat(id,message)}}/>
+        </div>
       </ForkContext.Provider>}
     </dialog>
   </>

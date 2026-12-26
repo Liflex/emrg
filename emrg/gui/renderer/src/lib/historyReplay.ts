@@ -30,6 +30,7 @@ export interface HistoryMessageRecord {
   record_index?: number;
   /** daemon 给每条记录打的类别（判别字段，两个分支靠它收窄） */
   kind: "message";
+  request_id?: string;
   role?: string;
   content?: string;
   timestamp?: string;
@@ -203,7 +204,7 @@ export function replayHistoryRecords(
       // 用户行的时刻来自记录本身（此前 `timestamp` 类型上有、映射处被丢掉）。
       // meta 与实时那一路同形状：id 一定有，时刻有才写 —— 不塞 `timestamp: undefined`,
       // 否则同一个「还没有时刻」在两路上是两个不同的对象。
-      const meta: { requestId?: string; timestamp?: string; images?: ImageAttach[] } = { requestId: rid };
+      const meta: { requestId?: string; timestamp?: string; images?: ImageAttach[] } = { requestId: r.request_id || rid };
       if (r.timestamp) meta.timestamp = r.timestamp;
       // 图与文本同一条规则：记录里有才写这个键，没有就不塞 `images: undefined` ——
       // 否则「老记录」与「有图的消息」在同一个对象形状上又被混成一种。

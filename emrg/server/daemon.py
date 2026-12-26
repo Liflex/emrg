@@ -2433,6 +2433,7 @@ class EmrgServer:
                             sandbox=req.sandbox,
                             tools=req.tools,
                             input_history=bool(data.get("input_history", True)),
+                            host_input=True,
                             wake=True,
                         )
                     except (
@@ -2654,7 +2655,7 @@ class EmrgServer:
     def _inbox_offer(
         self, session: Session, *, request_id: str, prompt: str, sender: str,
         recipient: str, images=None, sandbox=None, tools=None,
-        input_history: bool = True, wake: bool = False,
+        input_history: bool = True, wake: bool = False, host_input: bool = False,
     ) -> dict:
         """The one place a letter enters an inbox — and, when waking, may start a turn.
 
@@ -2677,6 +2678,8 @@ class EmrgServer:
             "input_history": bool(input_history),
             "touched": bool(wake),
         }
+        if host_input and input_history and getattr(self, "_note_links", False):
+            row["owner_input"] = True
         appended = inbox_store.append_row(path, row)
         if not wake:
             return {"request_id": rid, "row": None, "queued": True, "appended": appended}
@@ -4983,6 +4986,9 @@ class EmrgServer:
                             "content": r.get("content", "") or "",
                             "timestamp": r.get("timestamp", ""),
                         }
+                        if (getattr(self, "_note_links", False) and r.get("role") == "user"
+                                and isinstance(r.get("request_id"), str)):
+                            item["request_id"] = r["request_id"]
                         # The record has carried `images` since attachments existed
                         # (`user_record["images"]` on the write side), but this projection
                         # dropped it, so a reopen replayed a message whose picture the
@@ -5412,6 +5418,10 @@ class EmrgServer:
         except (inbox_store.InboxNotRegular, OSError):
             logger.warning("inbox: could not read %s", path, exc_info=True)
             return 0, False
+        # A scoped local action needs its own request id. Preserve FIFO order.
+        separate = getattr(self, "_separate_turn", None)
+        if separate:
+            rows = rows[:next((i for i, row in enumerate(rows) if separate(row)), len(rows))]
         for row in rows:
             request_id = str(row.get("request_id") or "")
             content = str(row.get("prompt") or "")
@@ -6990,15 +7000,25 @@ class EmrgServer:
                 # not (they `continue` from the stop / Case 3 branches
                 # without incrementing).
                 round_num += 1
-                continue
-
-            # Case 3: Max tokens or other stop — done
-            self._log_llm_exchange(
-                session, [dict(m) for m in messages], tools_openai,
-                full_content, final_finish, final_usage,
-                reasoning=full_reasoning,
-                exchange=exchange,
-            )
+                # A durable local receipt is already the complete answer. The
+                # provider's tool round was logged above, do not bill it twice.
+                take_reply = getattr(self, "_take_local_reply", None)
+                local_reply = take_reply() if take_reply else None
+                if not local_reply:
+                    continue
+                full_content = local_reply
+                await self._broadcast(session.session_id, {
+                    "request_id": req.id, "session_id": session.session_id,
+                    "content": local_reply, "delta": True, "done": False,
+                })
+            else:
+                # Case 3: Max tokens or other stop — done
+                self._log_llm_exchange(
+                    session, [dict(m) for m in messages], tools_openai,
+                    full_content, final_finish, final_usage,
+                    reasoning=full_reasoning,
+                    exchange=exchange,
+                )
 
             # Persisted and framed from one stamp: the live row's time and the
             # time a reopen reads out of the record are the same string, by

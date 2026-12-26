@@ -4,6 +4,8 @@
 | --- | --- | --- |
 | `/chat` | ID | Select a chat / открыть чат |
 | `/model` | PROVIDER MODEL | Select the next turn's model / сменить модель |
+| `/notes` | | List local notes in the selected chat’s project, or unassigned notes in main / список поручений текущего проекта либо без проекта в main |
+| `/note` | `add <text>`, `<id>`, `append <id> <version> <text>`, `now/defer/forbid/cancel/delete <id> <version>` | Save, read or update a deferred request locally / записать, открыть или изменить поручение локально |
 | `/changes` | | List proposals / список предложений |
 | `/decide` | ID REV VERSION ACTION [COMMENT] | Record a decision / решение владельца |
 | `/status` | | Show installation state / состояние установки |
@@ -101,3 +103,11 @@ to retain it across restarts. A new revision has a separate draft. Changing acti
 modules withdraws pending acceptance. Local checks keep the patch and require a
 new decision. After rejecting or cancelling an upstream import, refresh upstream
 to rebuild outstanding comparisons. Reconcile divergent history manually.
+
+## На разбор / For review
+
+Откройте **Изменения → На разбор**. Запишите поручение без модели или скажите в чате «Разбери потом: проверить сохранение черновика». В чате выполняется обычный запрос к выбранной модели. Для локальной записи без отправки модели используйте форму или `/note add Проверить черновик` в терминале. «В начало очереди» меняет приоритет. Фоновая работа пока не запускается.
+
+Для конкретного проекта выберите `/chat <ID сеанса>`, затем `/notes`. Список без выбранного чата доступен через `/chat main`. Например, для записи №17 версии 1 выполните `/note append 17 1 После перезапуска`. После разрыва связи проверьте список до нового ввода. Удаление записи оставляет исходную беседу на месте.
+
+Use **Changes → For review** or `/note add Check draft recovery` without a model. Chat requests use the selected model. Choose a registered session with `/chat <session ID>` or the unassigned list with `/chat main`. Read `/notes` for current numbers and versions. For example, `/note defer 17 1` defers note 17 at version 1. Check the list after reconnecting. Deletion leaves the original conversation intact.

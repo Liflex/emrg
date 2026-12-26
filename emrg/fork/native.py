@@ -15,6 +15,7 @@ from emrg.server.model_scope import ModelChoice
 from emrg.server.tool_types import ToolResult
 from emrg.tools.glob_tool import GlobTool
 from emrg.tools.grep_tool import GrepTool
+from .intake import previous_proposal, standalone
 from .owner import Chat, OwnerTool, Rules, instructions, turn
 from .routes import delegation_pool, resolve
 
@@ -84,6 +85,8 @@ class ProjectTool:
 
 
 class DesktopServer(EmrgServer):
+    _note_links = True
+
     def __init__(self, runtime):
         self.runtime = runtime
         super().__init__(LlmConfig(base_url="http://127.0.0.1:0", model=""),
@@ -269,6 +272,31 @@ class DesktopServer(EmrgServer):
             if client:
                 await client.close()
 
+    def _inbox_offer(self, session, **kwargs):
+        result = super()._inbox_offer(session, **kwargs)
+        row = result.get("row")
+        if row and result["appended"] and row["request_id"] == result["request_id"]:
+            row["immediate_owner_input"] = True
+        return result
+
+    @staticmethod
+    def _separate_turn(row):
+        return standalone(row.get("prompt") or "")
+
+    @staticmethod
+    def _take_local_reply():
+        chat = turn.get()
+        if chat:
+            reply, chat.note_reply = chat.note_reply, ""
+            return reply
+
+    def _req_from_row(self, session, row):
+        req = super()._req_from_row(session, row)
+        req.owner_input = (row.get("owner_input") is True and row.get("input_history") is True
+                           and row.get("sender") == self._host_sender_address())
+        req.immediate_owner_input = bool(row.get("immediate_owner_input"))
+        return req
+
     def _start_turn(self, session, req, ws=None, *, scheduled_route=None):
         # A queued inbox entry is a new turn even when its predecessor wakes it.
         route = scheduled_route or self._route(session.session_id)
@@ -282,9 +310,12 @@ class DesktopServer(EmrgServer):
         scheduled = _scheduled.set(scheduled_route is not None)
         owner = turn.set(None)
         try:
-            if not scheduled_route:
+            if not scheduled_route and getattr(req, "owner_input", True):
+                proposal = (previous_proposal(session)
+                            if getattr(req, "immediate_owner_input", False) and standalone(req.prompt)
+                            else "")
                 turn.set(Chat(session.session_id, Path(session.cwd), req.prompt,
-                              delegation_pool(self.runtime.profiles, route)))
+                              delegation_pool(self.runtime.profiles, route), req.id, proposal))
                 if req.tools is None:
                     req.tools = [*default_tool_names(), "emrg_local"]
             task = super()._start_turn(session, req, ws)
