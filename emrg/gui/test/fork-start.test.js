@@ -68,3 +68,12 @@ test('verified core updates notify once, never on cold start, failed startup or 
   await new Promise(resolve=>setTimeout(resolve,250))
   assert.deepEqual(notices,[2])
 })
+
+test('personal mode refuses the original installer before checking, building or applying',()=>{
+  const main=fs.readFileSync(require.resolve('../main'),'utf8')
+  for(const name of ['checkUpdate','installUpdate','applyUpdate']){
+    const handler=main.split('ipcMain.handle("emrg:'+name+'"')[1]
+    assert.ok(handler,name)
+    assert.match(handler,/^[^\n]+=> \{\s*if \(personal\) return \{ok:false,/)
+  }
+})

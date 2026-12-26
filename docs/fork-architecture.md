@@ -240,3 +240,13 @@ For an unchanged window, a later generation on the same connection triggers
 the check. A native dialog reports only version, short commit and generation.
 Cold starts and rollbacks do not announce an update. Closing the dialog
 performs no action on a proposal.
+
+Session search displays the agent, machine and session names alongside their
+identifiers. The daemon supplies aid and mid when known. A disconnected
+connection marks unfinished steps as interrupted. Concurrent opens of one
+session share one pending operation. The upstream daemon can read images
+under the session or its project, but the Liflex host returns an empty
+mapping for emrg:localizeImages and never requests remote image bytes.
+The original installer can reuse a source checkout. In personal mode
+checkUpdate, installUpdate (including source builds) and applyUpdate
+all return before accessing that workflow. Liflex uses local Git delivery.
