@@ -48,6 +48,40 @@ def eligible(rt, card, epoch):
             and rt.cards.get(card["id"]) == card and rt.cards.current_import(card))
 
 
+class ReviewClient:
+    """Collect only completed responses. A failed continuation is not a report."""
+    def __init__(self, client, current):
+        self.client = client
+        self.current = current
+        self.config = client.config
+        self.config.auto_compact_threshold = 0
+        self.parts = []
+        self.finished = False
+        if client._client is not None:
+            # HTTP transport retries can occur inside a single chat_stream call.
+            client._client.event_hooks["request"].append(self.before_send)
+
+    async def before_send(self, request=None):
+        if not self.current():
+            raise asyncio.CancelledError()
+
+    async def chat_stream(self, messages, tools=None, **kwargs):
+        await self.before_send()
+        if tools or self.finished:
+            raise ValueError("Unexpected review request")
+        finish = None
+        async for part in self.client.chat_stream(messages, tools=[], **kwargs):
+            if part.get("tool_calls"):
+                raise ValueError("Unexpected review action")
+            self.parts.append(part.get("content") or "")
+            finish = part.get("finish_reason") or finish
+            yield part
+        self.finished = finish == "stop"
+
+    async def close(self):
+        await self.client.close()
+
+
 async def review(rt, tip):
     epoch = rt.watch.epoch
     card = next((c for c in upstream_cards(rt.cards)
@@ -74,7 +108,17 @@ async def review(rt, tip):
             rt.upstream_status = "stale"
             return
         async with asyncio.timeout(240):
-            result = (await rt.review_turn(route, data)).strip()
+            task = asyncio.create_task(rt.review_turn(route, data, current))
+            rt.review_task = (task, current)
+            try:
+                result = (await task).strip()
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                rt.upstream_status = "stale"
+                return
+            finally:
+                rt.review_task = None
         if not result:
             raise ValueError("No review")
         with write(rt.db):

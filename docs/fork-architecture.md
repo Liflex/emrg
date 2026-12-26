@@ -191,10 +191,13 @@ The response is advisory plain text on the original card. Compare the card versi
 decisions, watch and model binding again before recording. Never change approval,
 check results or permissions from the answer. Skip completed reports. A failed
 review leaves the comparison intact and may retry on a subsequent due check.
+Revocation cancels the running review. A database trigger ties clearing the
+background choice to revocation even across rollback. Check authorization before
+each model round and HTTP retry. Retain continuations only after a complete answer.
 Protected or conflicted updates still require the separate adaptation and integration
 steps below. No automatic push or merge.
 The UI and owner tool share the same fixed public master fetch and detached comparison.
-A chat request requires a quote and a native confirmation. Local status returns
+A chat check requires an excerpt of the current owner request, with no second confirmation. No check gives permission to apply the result. Local status returns
 bounded commit and file metadata, excluding chat history, comments, profiles and work paths.
 
 Review flags are advisory indicators from filenames and added lines. They cover

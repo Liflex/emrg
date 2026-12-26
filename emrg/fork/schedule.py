@@ -45,6 +45,11 @@ class UpstreamWatch:
         db.execute("CREATE TABLE IF NOT EXISTS upstream_preferences("
                    "id INTEGER PRIMARY KEY REFERENCES upstream_watch(id) ON DELETE CASCADE,"
                    "hours INTEGER NOT NULL, ai INTEGER NOT NULL)")
+        # Remain effective when an older controller clears the selection on rollback.
+        db.execute("""CREATE TRIGGER IF NOT EXISTS revoke_upstream_model AFTER DELETE ON choices
+                      WHEN OLD.scope='background' BEGIN UPDATE upstream_preferences SET ai=0; END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS revoke_upstream_watch AFTER DELETE ON upstream_watch
+                      BEGIN DELETE FROM upstream_preferences; END""")
         self.epoch = 0
 
     def current(self):

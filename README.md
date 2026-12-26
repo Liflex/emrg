@@ -45,7 +45,7 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 ### Обновления оригинала и личные модули
 
-Попросите в чате «Проверь оригинал» или нажмите **Проверить оригинал**. В разделе **Изменения** можно выбрать интервал 3, 6, 12 или 24 часа. По умолчанию автопроверка выключена. Первая сверка пройдёт при ближайшем простое. Следующие выполняются, пока EMRG запущен. Для самой сверки модель не нужна.
+Попросите в чате «Проверь оригинал» или нажмите **Проверить оригинал**. В разделе **Изменения** можно выбрать интервал 3, 6, 12 или 24 часа. По умолчанию автопроверка выключена. Первая сверка пройдёт при ближайшем простое. Следующие выполняются, пока EMRG запущен. Сама сверка не требует модели или дополнительного подтверждения.
 
 Чтобы получить заключение, выберите модель **Самоулучшение** в «Провайдерах» и включите **Разбор обновлений агентом**. Для нового диапазона EMRG откроет отдельный сеанс без инструментов и отправит модели публичные изменения и результаты проверок. Заключение появится в карточке. Переписка, локальные правки и комментарии в запрос не входят. Отключение расписания или фоновой модели сбрасывает разрешение на разбор. Применить обновление можете только вы.
 
@@ -104,7 +104,7 @@ Switch models above the input to change the next turn. Set delegation rules in c
 
 ### Upstream updates and personal modules
 
-Ask the agent to check upstream or select **Проверить оригинал**. Choose a 3, 6, 12 or 24 hour interval in Changes. Automatic checks start disabled. Once enabled, the first check runs at idle and repeats while EMRG is running. Git comparison alone needs no model.
+Ask the agent to check upstream or select **Проверить оригинал**. Choose a 3, 6, 12 or 24 hour interval in Changes. Automatic checks start disabled. Once enabled, the first check runs at idle and repeats while EMRG is running. Git comparison alone needs no model or additional approval.
 
 For an advisory report, select the background model in Providers and enable **Разбор обновлений агентом**. A new range opens a separate tool-free EMRG session with the public patch and check results. No owner chat, local diff or comments are included. Disabling the timer or clearing the background model revokes this opt-in. Applying an update still requires your decision.
 

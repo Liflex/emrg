@@ -132,7 +132,7 @@ class DesktopServer(EmrgServer):
         finally:
             turn.reset(token)
 
-    async def review_upstream(self, route, data):
+    async def review_upstream(self, route, data, current):
         from emrg.protocol import TaskRequest
         from emrg.session import generate_session_id
 
@@ -142,10 +142,12 @@ class DesktopServer(EmrgServer):
         sid = generate_session_id(cwd)
         session = self._get_or_create_session(sid, cwd, register=False)
         request = TaskRequest(session_id=sid, cwd=str(cwd), prompt=data, sandbox="read-only", tools=[])
-        token = _reviewing.set(True)
+        state = {"current": current}
+        token = _reviewing.set(state)
         try:
             await self._start_turn(session, request, scheduled_route=route)
-            return self._last_assistant_text(session)
+            client = state["client"]
+            return "".join(client.parts) if client.finished else ""
         finally:
             _reviewing.reset(token)
 
@@ -272,6 +274,9 @@ class DesktopServer(EmrgServer):
         # A queued inbox entry is a new turn even when its predecessor wakes it.
         route = scheduled_route or self._route(session.session_id)
         client = route.client(self.runtime.profiles)
+        if review := _reviewing.get():
+            from .upstream_agent import ReviewClient
+            client = review["client"] = ReviewClient(client, review["current"])
         activity = self.runtime.activity
         ticket = activity.enter("upstream_review" if _reviewing.get() else "chat", self._hold)
         token = _binding.set((route, client))

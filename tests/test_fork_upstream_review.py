@@ -51,7 +51,7 @@ def test_scheduled_preview_is_opt_in_durable_and_independent(tmp_path,monkeypatc
     asyncio.run(run())
 
 
-def test_chat_requests_a_preview_only_with_confirmation(tmp_path,monkeypatch):
+def test_chat_request_checks_public_original_without_second_confirmation(tmp_path,monkeypatch):
     rt=controller(tmp_path)
     tip=advance(rt,{"docs/one.md":"hello"})
     calls=[]
@@ -59,18 +59,14 @@ def test_chat_requests_a_preview_only_with_confirmation(tmp_path,monkeypatch):
 
     async def run():
         args=dict(action="upstream",quote="проверь")
-        answer=False
         async def confirm(sid,question):
-            assert "github.com/argszero/emrg" in question
-            return answer
+            pytest.fail("A comparison needs no second approval")
         tool=OwnerTool(rt,rt.rules,confirm)
         assert (await tool.execute(args)).error
         token=turn.set(Chat("one",rt.repo,"проверь оригинал",{}))
         try:
             assert (await tool.execute(dict(args,quote="different"))).error
-            assert json.loads((await tool.execute(args)).content)["status"]=="not_confirmed"
             assert not calls
-            answer=True
             assert json.loads((await tool.execute(args)).content)["status"]=="new"
             await asyncio.gather(*rt.running)
             result=json.loads((await tool.execute(dict(action="upstream_status"))).content)

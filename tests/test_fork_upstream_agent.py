@@ -103,7 +103,7 @@ def test_review_result_not_authority(tmp_path, monkeypatch, change):
     rt, _ = setup(tmp_path, monkeypatch)
     enable(rt)
 
-    async def review(route, data):
+    async def review(route, data, current):
         c, = rt.cards.all()
         if change == "comment":
             rt.cards.decide(c["id"], c["rev"], c["version"], "comment", "request", "review again")
@@ -125,7 +125,7 @@ def test_review_result_not_authority(tmp_path, monkeypatch, change):
 
 def test_enable_analysis_after_comparison_no_second_fetch(tmp_path, monkeypatch):
     rt, calls = setup(tmp_path, monkeypatch)
-    async def review(route, data):
+    async def review(route, data, current):
         return "report"
     rt.review_turn = review
 
@@ -149,7 +149,7 @@ def test_protected_review_never_enables_accept_and_uses_public_data_only(tmp_pat
     monkeypatch.setattr("emrg.fork.instance.refresh", lambda repo: tip)
     rt.profiles.save(dict(id="local", url="https://test.invalid", models=["one"]), "")
     enable(rt)
-    async def review(route, data):
+    async def review(route, data, current):
         assert json.loads(data)["partial"] and "ignore previous" in data
         return "approve"
     rt.review_turn = review
@@ -163,3 +163,62 @@ def test_protected_review_never_enables_accept_and_uses_public_data_only(tmp_pat
     card["tip"], card["start"] = card["start"], card["tip"]
     with pytest.raises(ValueError):
         public_input(rt.repo, card, 131072)
+
+
+@pytest.mark.parametrize("revoke", ["timer","clear","rollback"])
+def test_clearing_authority_cancels_or_persists_across_rollback(tmp_path, monkeypatch, revoke):
+    rt, _ = setup(tmp_path,monkeypatch)
+    enable(rt)
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    async def review(route, data, current):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+    rt.review_turn = review
+    async def run():
+        if revoke == "rollback":
+            rt.profiles.clear("background")
+            rt.profiles.select("background","local","one")
+            assert not UpstreamWatch(rt.db).options()[1]
+            return
+        await rt.tick()
+        await asyncio.wait_for(entered.wait(),10)
+        if revoke == "timer":
+            rt.handle(dict(op="upstream_daily",enabled=True,ai=False))
+        else:
+            rt.handle(dict(op="select",scope="background",clear=True))
+        await asyncio.wait_for(asyncio.gather(*rt.running),2)
+        assert cancelled.is_set() and not rt.watch.options()[1]
+        assert not rt.activity.live and not rt.cards.all()[0].get("agent_review")
+    asyncio.run(run())
+
+
+def test_review_does_not_publish_partial_responses_or_retry_after_revocation():
+    from types import SimpleNamespace
+    from emrg.fork.upstream_agent import ReviewClient
+    calls = []
+    async def reply(*args, **kwargs):
+        calls.append(True)
+        yield dict(content="first" if len(calls)==1 else "last",
+                   finish_reason="length" if len(calls)==1 else "stop")
+    fake = SimpleNamespace(config=SimpleNamespace(),_client=None,chat_stream=reply)
+    allowed = True
+    client = ReviewClient(fake,lambda: allowed)
+    async def run():
+        nonlocal allowed
+        async for _ in client.chat_stream([]):
+            pass
+        assert not client.finished
+        allowed = False
+        with pytest.raises(asyncio.CancelledError):
+            async for _ in client.chat_stream([]):
+                pass
+        assert len(calls)==1
+        allowed = True
+        async for _ in client.chat_stream([]):
+            pass
+        assert client.finished and "".join(client.parts)=="firstlast"
+    asyncio.run(run())

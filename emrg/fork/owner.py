@@ -100,7 +100,7 @@ class OwnerTool:
             "list filters tracked paths by substring. read uses a path and optional 1-based line. "
             "propose needs a summary and edits with unique exact old text (empty only for new files). "
             "rule needs scope and text. Supply id to replace a rule or id and empty text to remove. "
-            "upstream requests one owner-confirmed check. upstream_status reads the last comparison. "
+            "upstream checks the fixed public original without extra confirmation. upstream_status reads the last comparison. "
             "upstream_read reads incoming path from card id. upstream_hunks shows exact Git conflicts for id/path. "
             "adapt_upstream requires id, version, "
             "summary, keep (conflicted paths to retain unchanged) and/or edits as for propose. "
@@ -140,10 +140,6 @@ class OwnerTool:
                 raise ValueError("Describe the proposed resolution")
             return await adapt(self.runtime,args)
         if action == "upstream":
-            question = ("Проверить обновления github.com/argszero/emrg и подготовить "
-                        "локальное сравнение без слияния и публикации?")
-            if not self.confirm or await self.confirm(chat.sid, question) is not True:
-                return dict(status="not_confirmed",instruction="Do not retry without a new request")
             activity = self.runtime.activity
             if activity.draining or "upstream" in activity.live.values():
                 return dict(status="busy")

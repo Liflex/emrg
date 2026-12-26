@@ -42,6 +42,7 @@ class Runtime:
         self.upstream_status = ""
         self.last_scheduled_tip = None
         self.review_pending = False
+        self.review_task = None
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules",
                                source=bool(cfg.get("source")))
         self.repo = Path(cfg["repo"])
@@ -227,6 +228,13 @@ class Runtime:
             if self.watch.options()[1]:
                 await review(self, tip)
 
+    def cancel_stale_review(self):
+        active = getattr(self, "review_task", None)
+        if active:
+            task, current = active
+            if not task.done() and not current():
+                task.cancel()
+
     def window_busy(self):
         if self.window_lease and time.monotonic() >= self.window_lease[1]:
             self.window_lease = None
@@ -344,16 +352,20 @@ class Runtime:
             if r["provider"].get("kind") == "codex":
                 if r.get("secret") or self.activity.draining:
                     return dict(status="busy" if self.activity.draining else "error")
-                return self.save_codex(r["provider"])
+                result = self.save_codex(r["provider"])
+                if result["status"] == "ok":
+                    self.cancel_stale_review()
+                return result
             self.profiles.save(r["provider"],r.get("secret"))
+            self.cancel_stale_review()
         elif op == "select":
             if r.get("clear") is True:
                 self.profiles.clear(r["scope"])
-                if r["scope"] == "background" and self.watch.options()[1]:
-                    self.watch.enable(True, time.time(), ai=False)
+                if r["scope"] == "background":
                     self.review_pending = False
             else:
                 self.profiles.select(r["scope"],r["provider"],r["model"])
+            self.cancel_stale_review()
         elif op == "remove_rule":
             with self.db:
                 self.rules.remove(r["id"], r["scope"], r["target"])
@@ -369,6 +381,7 @@ class Runtime:
                     except ValueError:
                         return dict(status="needs_model")
             self.watch.enable(r["enabled"],time.time(),hours=r.get("hours"),ai=r.get("ai"))
+            self.cancel_stale_review()
             if not r["enabled"]:
                 self.last_scheduled_tip = None
                 self.review_pending = False
