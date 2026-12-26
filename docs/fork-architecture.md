@@ -223,3 +223,20 @@ does not run its cross-session timer or register the delivery tools. Its local
 scheduler uses the chosen background route with isolated task context. Editor
 reads use the tab identity. The first edit pins a preview tab. An edit or save invalidates outstanding automatic
 reads, and bulk closes preserve dirty tabs.
+
+## EMRG 0.4.53 desktop integration
+
+The Liflex source host registers only its local origin. The upstream remote
+preview scheme, browser handler, history image fetch and live image lookup
+are inactive in personal mode. Local files continue to use the original
+viewer. In the upstream client an image cache key includes the full session
+identifier (including machine) and path. Legacy path-only entries are ignored.
+
+On a forward update the host compares the active generation and commit with
+Git, checks the loaded source revision and verifies that the previous commit
+is an ancestor. For a replacement window, confirmation follows session
+initialization, rendering and successful release of the matching ticket.
+For an unchanged window, a later generation on the same connection triggers
+the check. A native dialog reports only version, short commit and generation.
+Cold starts and rollbacks do not announce an update. Closing the dialog
+performs no action on a proposal.

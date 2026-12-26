@@ -137,8 +137,8 @@ test("a box is the second gesture, and it is the one that owns the drag", () => 
   // 宿主 2026-12-04T12:03：页面上一块图、一张表、一处错的留白，选字指不清，只有框住才指得清。
   const code = codeOnly(PAGE_PRELOAD);
   // 两种手势并排，一次只开一种——它们是同一次拖拽，不能同时听着。
-  assert.match(code, /textMode\.textContent = "选字"/);
-  assert.match(code, /regionMode\.textContent = "画框"/);
+  assert.match(code, /textMode\.textContent = russian \? "Текст" : "选字"/);
+  assert.match(code, /regionMode\.textContent = russian \? "Область" : "画框"/);
   assert.match(code, /setMode\("text"\)/, "打开页面时是选字");
   assert.match(code, /aria-pressed/, "当前是哪种手势要看得出");
   // 画框靠一层接管拖拽的覆盖层，而且只在画框模式里出现：常驻的话页面上的链接一个都点不动。

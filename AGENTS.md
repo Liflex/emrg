@@ -36,3 +36,6 @@ Russian is the default for the Liflex desktop. Preserve explicit language choice
 - Review the entire public range and the fork's current files. Check new endpoints, task triggers, instructions, dependencies, launch behavior, tool availability and module compatibility. Record what you could actually run.
 - For a requested adaptation use `upstream_read`, `upstream_hunks` and `adapt_upstream`. Keep fork documentation, module decisions, desktop tool isolation and owner review. Resolve every overlapping block explicitly. Preserve clean incoming hunks. Never infer approval from a successful rehearsal.
 - A protected merge still needs separate integration checks and the owner's decision on the tested commit. Keep the desktop's isolated task scheduler. Do not start the original cross-session timer or enable remote delivery implicitly.
+
+- Keep the remote preview scheme, handler and remote image retrieval out of the Liflex host. Verify local startup and session-specific cache separation after browser changes.
+- Announce a forward hot update only after the running generation, Git commit and loaded window match. A replacement window must acknowledge its handoff. Never announce success for a rollback, failed start or stale ticket.

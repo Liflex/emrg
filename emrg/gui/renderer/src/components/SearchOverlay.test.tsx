@@ -48,6 +48,15 @@ function setup(props: Partial<Parameters<typeof SearchOverlay>[0]> = {}) {
 }
 
 describe("SearchOverlay", () => {
+  it("подписывает поля по-русски и сохраняет идентификаторы", () => {
+    render(<I18nProvider lang="ru">
+      <SearchOverlay open hits={[hit({ sid: "remote|m1|s1", aid: "a1", machine: "pc" })]}
+        onClose={vi.fn()} onPick={vi.fn()} />
+    </I18nProvider>);
+    expect(screen.getByTestId("search-hit-fields")).toHaveTextContent(
+      "Агент emrg · ID агента a1 · Компьютер pc · ID компьютера m1 · Сеанс Alpha · ID сеанса s1",
+    );
+  });
   it("open=false → 什么都不渲染", () => {
     setup({ open: false });
     expect(screen.queryByTestId("search-overlay")).not.toBeInTheDocument();

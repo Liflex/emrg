@@ -193,7 +193,8 @@ if (!app.requestSingleInstanceLock()) {
 // 一个真正的方案来承载，`file:` 指不到另一台机器上，所以给远程文件自己的 scheme —— 每个请求
 // 都由主进程向那台机器的 daemon 取字节。这三条特权各有去处：`standard` 让相对地址与同源判断
 // 成立，`secure` 让页面不算「不安全来源」，`supportFetchAPI`+`stream` 让 fetch 与流式都走得通。
-protocol.registerSchemesAsPrivileged([
+// Liflex registers only its local source origin in fork-main.
+if (!personal) protocol.registerSchemesAsPrivileged([
   {
     scheme: REMOTE_SCHEME,
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true },
@@ -1164,7 +1165,7 @@ function main() {
       const frame = await requireConn().sendCommandAndWait("list_history", payload, 5000);
       // 宿主 2026-12-15：远程会话的历史图片记在那台机器上，本机打不开——取回字节写进缓存，
       // 每条的 `images[].path` 换成这台机器的副本路径，渲染层照旧画 `file://` 路径。
-      const messages = await remoteImages.localize({
+      const messages = personal ? (frame.messages || []) : await remoteImages.localize({
         sessionId,
         messages: frame.messages || [],
         sendCommand: (type, body) => requireConn().sendCommandAndWait(type, body, 20000),
@@ -1178,7 +1179,7 @@ function main() {
       // 答复收尾后渲染层把正文里找到的绝对路径递过来，这里取回字节写进本机缓存，答回
       // `{ 远程路径: 本机副本路径 }`；取不回的那条不出现在答案里（渲染层原样留下）。
       if (!validateSessionId(sessionId)) throw new Error("invalid session_id");
-      if (!isRemoteSessionId(sessionId)) return {};
+      if (personal || !isRemoteSessionId(sessionId)) return {};
       const list = (Array.isArray(paths) ? paths : [])
         .filter((p) => typeof p === "string" && p)
         .slice(0, 24);
@@ -1727,7 +1728,7 @@ function main() {
     // 宿主 2026-12-26：远程页面的相对资源（同目录 css/js/图片、子页）。处理装在两处之一：
     // 浏览器自己的分区上，请求按地址第一段的会话键找到那台机器的连接，交给 read_file_bytes 回答。
     // 找不到连接就答 502 —— 不是回落本机的同名文件：两台机器可以有同一个路径，那不是这一份。
-    session.fromPartition(BROWSER_PARTITION).protocol.handle(REMOTE_SCHEME, async (request) => {
+    if (!personal) session.fromPartition(BROWSER_PARTITION).protocol.handle(REMOTE_SCHEME, async (request) => {
       const parsed = parseRemoteUrl(request.url);
       if (!parsed) return new Response("bad remote address", { status: 400 });
       const conn = connManager?.get(parsed.sid);
@@ -3217,7 +3218,7 @@ function main() {
     // 要新窗口的链接在同一个 view 里打开；deny 掉的是「另开一个没有策略的窗口」。
     contents.setWindowOpenHandler(({ url }) => {
       const target = newWindowTarget(url);
-      if (target) void contents.loadURL(target);
+      if (target && !(personal && parseRemoteUrl(target))) void contents.loadURL(target);
       return { action: "deny" };
     });
     // Electron 31 给这个事件的监听器只传**一个** details 对象（`.d.ts` 的
@@ -3225,7 +3226,7 @@ function main() {
     // `(event, url, isInPlace, isMainFrame)` 会让这两个名字都是 undefined，判断恒假，
     // 策略静默失效——所以判断搬进纯函数，这里只负责把对象交给它。
     contents.on("will-frame-navigate", (details) => {
-      if (blocksMainFrameNavigation(details)) details.preventDefault();
+      if ((personal && parseRemoteUrl(details.url)) || blocksMainFrameNavigation(details)) details.preventDefault();
     });
     // 开发者工具：F12 与 ⌥⌘I（其它平台 Ctrl+Alt+I），右键菜单的 Inspect 走 inspectElement。
     contents.on("before-input-event", (event, input) => {
@@ -3354,6 +3355,7 @@ function main() {
    * 面板就白开了。判断在 browser-policy.js 里，这里只把 mtime 交上去。
    */
   async function loadBrowserUrl(target) {
+    if (personal && parseRemoteUrl(target)) return { ok: false, error: "invalid" };
     const view = ensureBrowserView();
     attachBrowserView(view);
     // 屏幕上现在是什么。一次失败的导航以前会留下一个已挂上、空白的视图，把本来能用的页面
@@ -3417,6 +3419,7 @@ function main() {
     } catch {
       return { ok: false, error: "invalid" };
     }
+    if (personal && remoteSid !== null) return { ok: false, error: "invalid" };
     const options = remoteSid === null ? undefined : { remoteSid };
     let target = null;
     if (typeof url === "string" && url.trim()) {

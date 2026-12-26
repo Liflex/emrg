@@ -55,11 +55,11 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 ### Как переключается версия
 
-После завершения активных задач ядро переключается на принятую версию. Изменения React загружаются в открытом окне. При обновлении оболочки Electron окно автоматически открывается заново с прежним чатом, черновиками сообщений, вкладками редактора и комментариями к правкам. Перед переключением закончите работу с вложениями и формами, закройте вкладки терминала. При откате история чатов сохраняется.
+После завершения активных задач ядро переключается на принятую версию. Изменения React загружаются в открытом окне. При обновлении оболочки Electron окно автоматически открывается заново с прежним чатом, черновиками сообщений, вкладками редактора и комментариями к правкам. Перед переключением закончите работу с вложениями и формами, закройте вкладки терминала. При откате история чатов сохраняется. После успешного перехода на более новый коммит окно подтверждает готовность ядра и интерфейса и показывает версию EMRG, коммит и номер запуска.
 
 Если вы меняли исходники вручную, создайте локальный коммит и нажмите **Изменения → Перечитать исходники**. Проверяйте код перед применением, поскольку он выполняется с правами вашей учётной записи.
 
-Это версия для разработки. Задачи выполняет изолированный локальный планировщик. Таймер и пересылка сообщений между чатами из EMRG 0.4.47 в этом профиле отключены.
+Это версия для разработки. Задачи выполняет изолированный локальный планировщик. Таймер и пересылка сообщений между чатами из EMRG 0.4.53 в этом профиле отключены. Оболочка Liflex не загружает страницы и изображения с других машин через EMRG.
 
 [Команды и ограничения](docs/fork-reference.md) · [Проверки](docs/fork-acceptance.md) · [Архитектура](docs/fork-architecture.md)
 
@@ -114,10 +114,10 @@ Review the commits and compatibility notes. Ask the agent to adapt a conflicting
 
 ### Switching versions
 
-The core switches to the approved version after active work finishes. React changes load in the open window. Electron host changes reopen the window automatically with your chat, message drafts, editor tabs and pending review comments. Finish attachments and forms and close terminal tabs before switching. Rollback preserves chat history.
+The core switches to the approved version after active work finishes. React changes load in the open window. Electron host changes reopen the window automatically with your chat, message drafts, editor tabs and pending review comments. Finish attachments and forms and close terminal tabs before switching. Rollback preserves chat history. After a successful update to a newer commit, the window confirms that the core and interface are ready and shows the EMRG version, commit and generation.
 
 For manual edits, commit locally and choose **Изменения → Перечитать исходники**. Review code before applying it as it runs with your account permissions.
 
-This is a development version. An isolated local scheduler runs desktop tasks. The EMRG 0.4.47 cross-session delivery tools and timer are disabled in this profile.
+This is a development version. An isolated local scheduler runs desktop tasks. The EMRG 0.4.53 cross-session delivery tools and timer are disabled in this profile. The Liflex shell does not fetch remote pages or images through other EMRG machines.
 
 [Commands and limits](docs/fork-reference.md) · [Verification](docs/fork-acceptance.md) · [Architecture](docs/fork-architecture.md)

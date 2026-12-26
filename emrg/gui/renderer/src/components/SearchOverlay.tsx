@@ -30,7 +30,7 @@ export interface SearchOverlayProps {
 }
 
 export function SearchOverlay({ open, hits, onClose, onPick, nowMs }: SearchOverlayProps) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   // Host, 2026-12-18: the native browser view in the right column is painted above the DOM
   // and would cover this overlay — it steps aside while this is open.
   useOverlay(open);
@@ -64,7 +64,7 @@ export function SearchOverlay({ open, hits, onClose, onPick, nowMs }: SearchOver
       onClick={() => onPick(h.sid)}
     >
       <span className="search-hit-title">{h.title || sessionIdPart(h.sid)}</span>
-      <span className="search-hit-meta" data-testid="search-hit-fields">{sessionFieldLine(h)}</span>
+      <span className="search-hit-meta" data-testid="search-hit-fields">{sessionFieldLine(h, lang)}</span>
     </button>
   );
 

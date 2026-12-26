@@ -50,8 +50,8 @@ function extensionFor(remotePath) {
 }
 
 /** 一条远程路径在本机缓存里的位置：路径定名，同一张图只有一个副本。 */
-function cachedPathFor(cacheRoot, remotePath) {
-  const hash = crypto.createHash("sha256").update(String(remotePath)).digest("hex").slice(0, 16);
+function cachedPathFor(cacheRoot, remotePath, sessionId) {
+  const hash = crypto.createHash("sha256").update(JSON.stringify([sessionId, remotePath])).digest("hex").slice(0, 16);
   return path.join(cacheRoot, `${hash}.${extensionFor(remotePath)}`);
 }
 
@@ -133,7 +133,7 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
     if (!frame || typeof frame.path !== "string" || !frame.path) {
       throw new Error((frame && frame.error) || "remote session returned no image path");
     }
-    const local = cachedPathFor(cacheRoot, frame.path);
+    const local = cachedPathFor(cacheRoot, frame.path, sessionId);
     // 那台机器存下的就是这份字节，客户端手里本来就有——不必再取一趟。
     if (!exists(local)) writeCache(local, data);
     mark(local, frame.path);
@@ -148,7 +148,7 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
   /** 同一张图只取一次；取不回来的记一行告警，返回 false。 */
   function ensureFor(sessionId, sendCommand, attempts) {
     return (remotePath) => {
-      const local = cachedPathFor(cacheRoot, remotePath);
+      const local = cachedPathFor(cacheRoot, remotePath, sessionId);
       if (exists(local)) {
         mark(local, remotePath);
         return Promise.resolve(true);
@@ -188,7 +188,7 @@ function createRemoteImages({ cacheRoot, exists = fs.existsSync, logger = consol
     const wanted = [...new Set(paths.filter((p) => isAbsoluteHostPath(p) && !isCachedPath(p)))];
     await Promise.all(
       wanted.map(async (p) => {
-        if (await ensure(p)) copied[p] = cachedPathFor(cacheRoot, p);
+        if (await ensure(p)) copied[p] = cachedPathFor(cacheRoot, p, sessionId);
       }),
     );
     return copied;

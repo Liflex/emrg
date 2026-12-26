@@ -317,6 +317,18 @@ describe("Русский интерфейс", () => {
     expect(detectLocale("rue")).toBe("en");
   });
 
+  it("перечисляет все шесть полей поиска сеанса", () => {
+    expect(t("search.placeholder", undefined, "ru")).toBe(
+      "Агент или aid, имя компьютера или mid, название сеанса или sid",
+    );
+  });
+
+  it("сообщает о неизвестном результате шага при обрыве связи", () => {
+    expect(t("tool.interruptedText", undefined, "ru")).toBe(
+      "Связь прервалась. Результат шага неизвестен",
+    );
+  });
+
   it("содержит все подписи и сохраняет переменные исходного словаря", () => {
     const placeholders=(s:string)=>s.match(/\{[a-zA-Z0-9_]+\}/g)?.sort()??[];
     expect(Object.keys(RU_DICT).sort()).toEqual(Object.keys(EN_DICT).sort());

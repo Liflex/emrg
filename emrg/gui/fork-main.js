@@ -134,7 +134,19 @@ if (!rootArg) {
       let panel
       try {
         panel=cfg.source ? await require('./fork-source-window').sourceWindow({
-          app,safeStorage,persist,repo:cfg.repo,dir:windowDir,getWindow,request,build:sourceRenderer,serve
+          app,safeStorage,persist,repo:cfg.repo,dir:windowDir,getWindow,request,build:sourceRenderer,serve,
+          notifyUpdate(win,{bundle,generation}){
+            const ru=isRussian()
+            const version=require('./package.json').version
+            const revision=bundle.slice(0,12)
+            return dialog.showMessageBox(win,{
+              type:'info',title:'EMRG Liflex',
+              message:ru ? 'EMRG обновлён до '+version : 'EMRG updated to '+version,
+              detail:ru ? 'Ядро и интерфейс готовы. Можно продолжать работу.\nВерсия кода '+revision+' · Запуск №'+generation :
+                'Core and interface are ready. You can continue working.\nRevision '+revision+' · Generation '+generation,
+              buttons:[ru?'Понятно':'OK']
+            })
+          }
         }) : guardWindow(request,null)
       } catch(e) {dialog.showErrorBox('EMRG','Не удалось открыть интерфейс. Проверьте исходники и зависимости.\n'+e.message);app.quit();throw e}
       module.exports.canSend = async sid=>{

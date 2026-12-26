@@ -6,10 +6,10 @@ const {windowRevision,guardWindow}=require('./fork-client')
 const {createWindowUpdate}=require('./fork-window-update')
 
 // Only the verified top-level Liflex frame may talk to this object.
-async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,build,serve}) {
+async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,build,serve,notifyUpdate}) {
   const file=path.join(dir,'window-handoff.bin')
+  const git=(...args)=>exec('git',args,{cwd:repo,windowsHide:true,timeout:10000})
   async function verifiedRevision(bundle){
-    const git=(...args)=>exec('git',args,{cwd:repo,windowsHide:true,timeout:10000})
     if((await git('rev-parse','HEAD')).stdout.trim()!==bundle ||
        (await git('status','--porcelain','--','emrg/gui')).stdout) throw Error('Uncommitted UI')
     return windowRevision(__dirname)
@@ -53,6 +53,22 @@ async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,
     }
   }
 
+  // The host (not the page) verifies the live commit. Never report success
+  // on a cold open, recovery to old assets, rollback or expired reservation.
+  let seenGeneration
+  async function confirmUpdate(generation,id,bundle){
+    const snapshot=async()=> (await request('snapshot',{desktop:true})).active
+    const active=await snapshot()
+    if(!active || active.generation!==generation || active.phase!=='running' ||
+       (bundle && active.bundle!==bundle) || id!==loaded || !active.previous ||
+       active.previous===active.bundle || ![active.previous,active.bundle].every(v=>/^[a-f0-9]{40}$/.test(v))) return
+    await git('merge-base','--is-ancestor',active.previous,active.bundle)
+    if(await verifiedRevision(active.bundle)!==id) return
+    const latest=await snapshot()
+    const win=getWindow()
+    if(latest?.generation===generation && latest.bundle===active.bundle && latest.phase==='running' &&
+       !transfer && !restarting && id===loaded && win && !win.isDestroyed()) await notifyUpdate(win,active)
+  }
   async function acknowledge(ticket){
     if(!transfer || !ticket || ticket!==transfer.ticket) return {status:'stale'}
     const saved=transfer
@@ -62,6 +78,8 @@ async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,
     transfer=null
     previous=null
     if(fs.existsSync(file)) fs.unlinkSync(file)
+    seenGeneration=saved.generation
+    void confirmUpdate(saved.generation,saved.id,saved.bundle).catch(()=>{})
     return {status:'ok'}
   }
   function recover(){
@@ -141,7 +159,13 @@ async function sourceWindow({app,safeStorage,persist,repo,dir,getWindow,request,
     if(!read && (transfer || restarting)) return {status:'busy'}
     const reply=await guard(op,payload,rid)
     if(read && reply.status==='ok'){
-      changedGeneration=reply.sourceChanged?(reply.active?.generation??reply.generation):null
+      const generation=reply.active?.generation??reply.generation
+      changedGeneration=reply.sourceChanged?generation:null
+      if(!transfer && !restarting && !reply.sourceChanged && Number.isInteger(generation)){
+        if(seenGeneration!==undefined && generation>seenGeneration)
+          void confirmUpdate(generation,loaded).catch(()=>{})
+        seenGeneration=generation
+      }
     }
     return reply
   }

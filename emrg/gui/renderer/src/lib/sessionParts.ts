@@ -61,9 +61,12 @@ export function sessionFields(src: SessionPartsSource): SessionField[] {
 }
 
 /** One row's second line: `agent emrg · aid a_… · machine mbp · mid m_… · session … · sid …`. */
-export function sessionFieldLine(src: SessionPartsSource): string {
+const russianFields: Record<SessionField["key"], string> = {
+  agent: "Агент", aid: "ID агента", machine: "Компьютер", mid: "ID компьютера", session: "Сеанс", sid: "ID сеанса",
+};
+export function sessionFieldLine(src: SessionPartsSource, lang?: string): string {
   return sessionFields(src)
-    .map((f) => `${f.key} ${f.value || "—"}`)
+    .map((f) => `${lang === "ru" ? russianFields[f.key] : f.key} ${f.value || "—"}`)
     .join(" · ");
 }
 

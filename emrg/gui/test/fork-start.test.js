@@ -25,3 +25,46 @@ test('launcher strips incompatible Node runtime options',()=>{
   assert.match(text,/NODE_OPTIONS/)
   assert.match(text,/ELECTRON_RUN_AS_NODE/)
 })
+
+test('only the original desktop registers the remote resource protocol and retrieves remote images',()=>{
+  const main=fs.readFileSync(require.resolve('../main'),'utf8')
+  assert.match(main,/if \(!personal\) protocol\.registerSchemesAsPrivileged/)
+  assert.match(main,/if \(!personal\) session\.fromPartition\(BROWSER_PARTITION\)\.protocol\.handle\(REMOTE_SCHEME/)
+  assert.match(main,/personal \|\| !isRemoteSessionId\(sessionId\)\) return \{\}/)
+  assert.match(main,/personal \? \(frame.messages \|\| \[\]\) : await remoteImages\.localize/)
+  assert.match(main,/if \(personal && remoteSid !== null\) return/)
+})
+
+test('verified core updates notify once, never on cold start, failed startup or rollback',async t=>{
+  const {sourceWindow}=require('../fork-source-window')
+  const path=require('node:path')
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'emrg-notice-'))
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const git=(...args)=>require('node:child_process').execFileSync('git',args,{cwd:dir,windowsHide:true,encoding:'utf8'}).trim()
+  git('init','-q')
+  function commit(){
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','--allow-empty','-qm','fixture')
+    return git('rev-parse','HEAD')
+  }
+  const first=commit(), second=commit()
+  const notices=[]
+  let active={generation:1,bundle:first,previous:null,phase:'running'}
+  const panel=await sourceWindow({
+    dir,repo:dir,getWindow:()=>({isDestroyed:()=>false}),build:async()=>({}),serve:()=>{},
+    request:async()=>({status:'ok',active}),
+    notifyUpdate:(_,value)=>notices.push(value.generation)
+  })
+  await panel('snapshot')
+  active={generation:2,bundle:second,previous:first,phase:'running'}
+  await panel('snapshot')
+  await panel('snapshot')
+  for(let i=0;i<100&&!notices.length;i++) await new Promise(resolve=>setTimeout(resolve,30))
+  assert.deepEqual(notices,[2])
+  active={...active,generation:3,phase:'restoring'}
+  await panel('snapshot')
+  git('switch','--detach','-q',first)
+  active={generation:4,bundle:first,previous:second,phase:'running'}
+  await panel('snapshot')
+  await new Promise(resolve=>setTimeout(resolve,250))
+  assert.deepEqual(notices,[2])
+})
