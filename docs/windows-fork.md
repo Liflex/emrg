@@ -60,11 +60,11 @@ $OwnerClient = Join-Path $Install 'owner_client.py'
 
 Для записи решения по существующему запросу выполните `& $InstallPython -I -B -S $OwnerClient confirm $ReviewId`, подставив идентификатор из `pending`, и проверьте данные в системном диалоге. Само подтверждение ещё не устанавливает редакцию. Возобновляйте работу командой `& $InstallPython -I -B -S $OwnerClient resume` после проверки показанных причин и разрешённых маршрутов. Независимая остановка отзывает прежние допуски и сохраняет расход. После неё может понадобиться свежая проверка и новое решение.
 
-При обычной смене дождитесь совпадения версии ядра, поколения и окна в «Изменениях». Если новый запуск сорвался, дождитесь восстановления предыдущей редакции. После обрыва связи проверьте карточку, прежде чем отправить новое решение. Откат не возвращает отозванные разрешения. Штатный загрузчик блокирует защищённую активацию, пока нет проверенной границы ОС между кандидатом и полномочиями на запуск и восстановление. Согласие в системном диалоге или успешный опыт в лаборатории эту границу не заменяет. Испытывайте смену и отказ в одноразовой установке по [матрице](fork-acceptance.md#initiative-acceptance).
+При обычной смене, в том числе для проверенного обновления upstream, дождитесь совпадения версии ядра, поколения и окна в «Изменениях». При неудачном старте загрузчик пытается восстановить предыдущую ревизию в новом поколении. После повторного сбоя проверьте состояние установки. После обрыва связи откройте текущую карточку или дождитесь нового запроса подтверждения. Прежнее решение через новое подключение не отправляется. Откат не возвращает отозванные разрешения. Штатный загрузчик блокирует защищённую активацию, пока нет проверенной границы ОС между кандидатом и полномочиями на запуск и восстановление. Согласие в системном диалоге и успешный лабораторный опыт имеют собственную область действия. Испытывайте смену и отказ в одноразовой установке. [Матрица приёмки](fork-acceptance.md#initiative-acceptance).
 
 Загрузчик сверяет фактический коммит до загрузки кода. Ручной переход на зарегистрированный коммит инициативы без решения для текущего поколения остановит запуск и сохранит исходники. Для обычной работы вернитесь к своей ранее выбранной версии. Ручные правки в исходном режиме по-прежнему доступны на незарегистрированных версиях.
 
-Настройки **Личность** и **Знания** находятся в исходном диалоге ⇄. Проверьте получателя перед включением и повторно при смене модели или проекта. Частный контекст и незаконченная правка центра не передаются при смене окна. **Журнал функций** в «Изменениях» показывает локальные этапы доставки и позволяет составить список для обсуждения. Подробные действия приведены в [справке](fork-reference.md#persona-reference).
+Настройки **Личность** и **Знания** находятся в исходном диалоге ⇄. Проверьте получателя перед включением и повторно после смены модели или проекта. После перезапуска контроллера повторно разрешите поиск для модели. При смене окна остаётся обычная история с сообщениями владельца и служебными отметками о личных ответах. Черновики самого центра держатся в текущем окне. **Журнал функций** в «Изменениях» показывает каталог активного коммита и локальные этапы доставки. Подготовленный в нём черновик можно скопировать локально. [Действия в окне](fork-reference.md#persona-reference).
 
 ## English
 
@@ -80,7 +80,9 @@ switches this clean checkout to a new local branch. Rollback preserves the curre
 chat database. The previous branch remains available. Settings, keys, review trees
 and drafts stay in the local Windows profile. Keep the checkout and profile paths stable.
 
-For a closed or unresponsive window, use the [installed owner client](#owner-controls). Its independent stop survives a queue resume. The stock launcher blocks protected activation until a qualified OS boundary is available. The [operator reference](fork-reference.md#initiative-reference) covers initiative, persona and journal controls.
+For a closed or unresponsive window, use the installed owner client. Its independent stop survives a queue resume. The launcher can recover an ordinary failed source switch to the prior commit in a new generation. Protected activation requires a qualified OS boundary and is blocked by the stock launcher. [Windows controls](#owner-controls).
+
+Use the ⇄ dialog to authorize the selected persona recipient and set a separate knowledge grant. Reauthorize retrieval after a controller restart. Use Changes to inspect the active catalog, review local proposals and make local community drafts. [Operator reference](fork-reference.md#persona-reference).
 
 ## Prepared variant / Дополнительный вариант
 

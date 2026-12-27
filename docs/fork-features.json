@@ -8,17 +8,17 @@
       "text": {
         "ru": {
           "title": "Журнал функций",
-          "summary": "В «Изменениях» видны возможности текущей версии, состояние локальных правок и отдельный список идей для сообщества.",
+          "summary": "В «Изменениях» видны возможности активной версии, состояние локальных правок и список для подготовки местных черновиков для сообщества.",
           "verify": "Откройте «Изменения», отметьте функцию, закройте и снова откройте журнал. Проверьте пометку и предпросмотр черновика."
         },
         "en": {
           "title": "Feature journal",
-          "summary": "Changes shows the features in this version, the state of local changes and a separate shortlist of community ideas.",
+          "summary": "Changes shows features from the active revision, the state of local changes and a shortlist for local community drafts.",
           "verify": "Open Changes and shortlist a feature. Close and reopen the journal, then check the selection and preview the draft."
         },
         "zh": {
           "title": "功能日志",
-          "summary": "在“变更”中可查看当前版本的功能、本地变更状态和单独的社区提案候选清单。",
+          "summary": "在“变更”中可查看运行版本的功能、本地变更状态和用于准备本地社区草稿的候选清单。",
           "verify": "打开“变更”并将一项功能加入候选清单。关闭并重新打开日志，检查标记并预览草稿。"
         }
       }
@@ -31,17 +31,17 @@
       "text": {
         "ru": {
           "title": "Поручения на разбор",
-          "summary": "Поручение можно сохранить локально из чата, окна или терминала. Запись переживает перезапуск, а её приоритет меняет только очередь.",
+          "summary": "Поручение можно сохранить локально из чата, окна или терминала. Запись переживает перезапуск. В автоматическом режиме повышение приоритета может поставить в очередь поддерживаемую диагностическую задачу.",
           "verify": "В тестовой установке добавьте вымышленное поручение в «На разбор» без модели. Перезапустите приложение и сверьте номер и статус записи."
         },
         "en": {
           "title": "Deferred requests",
-          "summary": "Save a request locally from chat, the desktop or the terminal. The record survives a restart and its priority only changes the queue.",
+          "summary": "Save a request locally from chat, the desktop or the terminal. The record survives a restart. In automatic mode, prioritizing it can queue a supported diagnostic objective.",
           "verify": "In a test installation, add a synthetic request under Deferred without a model. Restart and check its number and status."
         },
         "zh": {
           "title": "待处理请求",
-          "summary": "可从聊天、桌面或终端在本地保存请求。重启后保留记录，优先级仅影响队列。",
+          "summary": "可从聊天、桌面或终端在本地保存请求，重启后仍保留记录。在自动模式下，提高优先级可将受支持的诊断目标加入队列。",
           "verify": "在测试安装中，不使用模型，在“待处理”中添加一条虚构请求。重启后检查编号和状态。"
         }
       }
@@ -76,17 +76,17 @@
         "ru": {
           "title": "Локальные знания",
           "summary": "Владелец управляет записями, отдельно меняет локальное хранилище и способ поиска и при необходимости разрешает подбор для личных ходов.",
-          "verify": "На вымышленных данных смените JSON на SQLite и способ подбора. Исправьте, затем удалите запись и проверьте выдачу после повторного открытия."
+          "verify": "На вымышленных данных смените JSON на SQLite и способ подбора. Исправьте, затем удалите запись. После перезапуска контроллера повторно разрешите поиск для модели и проверьте выдачу."
         },
         "en": {
           "title": "Local knowledge",
           "summary": "The owner manages records, independently chooses local storage and search, and can authorize retrieval for private turns.",
-          "verify": "Using synthetic records, switch from JSON to SQLite and change the retriever. Correct and delete a record, then verify retrieval after reopening."
+          "verify": "Using synthetic records, switch from JSON to SQLite and change the retriever. Correct and delete a record. Restart the controller, reauthorize model retrieval and check the results."
         },
         "zh": {
           "title": "本地知识",
           "summary": "所有者管理记录，可分别选择本地存储和检索方式，也可为私密轮次授权检索。",
-          "verify": "使用虚构记录，从 JSON 切换到 SQLite 并更换检索方式。更正后删除一条记录，重开后检查检索结果。"
+          "verify": "使用虚构记录，从 JSON 切换到 SQLite 并更换检索方式。更正后删除一条记录。重启控制器，重新授权模型检索后检查结果。"
         }
       }
     },
