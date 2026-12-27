@@ -1,5 +1,6 @@
 """One controller owns SQLite, model activity, proposal jobs and generation changes."""
 import asyncio
+from contextlib import nullcontext
 import json
 from multiprocessing.connection import Listener
 from pathlib import Path
@@ -10,6 +11,7 @@ import time
 from .schedule import Schedule, UpstreamWatch
 from .upstream_agent import review
 
+from bootstrap.authority import Authority
 from bootstrap.launch import address, settings
 
 from .activity import Activity
@@ -18,14 +20,25 @@ from .cards import can_recheck
 from .bundles import verify_bundle
 from .delivery import Delivery
 from .evolution import cycle, inspect_change
+from .feature_log import handle_feature_log
 from .imports import build_preview, record_preview, refresh, upstream_cards
+from .initiative_runtime import InitiativeRuntime
+from .initiative_switch import read_switch
 from .modules import Modules
 from .owner import Rules
+from .persona_context import PersonaCenter, READ_ACTIONS
 from .notes import Notes
+from . import observations
 from .profiles import Profiles
 from .routes import resolve
 from .secrets import Vault
 from .state import open_state,component
+
+
+def _persona_revocation(request):
+    return (request.get("action") == "configure" and request.get("enabled") is False
+            and request.get("topic", "persona") in ("persona", "knowledge")
+            and "retriever" not in request and "store" not in request)
 
 
 class Runtime:
@@ -46,6 +59,7 @@ class Runtime:
         self.control = Control(self.db, self.notes)
         self.cards = self.control.cards
         self.profiles = Profiles(self.db,Vault(root/"keys"))
+        self.persona = PersonaCenter(self)
         self.codex = None
         self.rules = Rules(self.db)
         self.activity = Activity()
@@ -78,11 +92,40 @@ class Runtime:
                 self.delivery.reload_source(generation)
                 self.generation = generation+1
         for c in self.cards.all():
-            if c["state"] in ("editing","checking","rechecking"):
+            if c["state"] in ("editing","checking","rechecking") and not (
+                c["source"] == "initiative" and c["state"] == "rechecking"
+            ):
                 with self.db:
                     reasons = ["modules_changed"] if c["state"] == "rechecking" else ["interrupted"]
                     c.update(state="review",checks={},blockers=reasons)
                     self.cards.save(c,"interrupted")
+        self.observation_revision = self.journal.current()["bundle"]
+        self.initiative_runtime = InitiativeRuntime(self)
+        self.initiatives = self.initiative_runtime.queue
+        self.delivery.initiative = None
+        try:
+            self.initiative_runtime.cards_layer()
+        except ImportError:
+            # Chat and local Notes do not require the initiative review layer.
+            pass
+
+    def initiative_current(self, job, *, route=None):
+        return self.initiative_runtime.current(job, route=route)
+
+    def ready(self):
+        active = self.journal.current()
+        marker = read_switch(self.db, self.generation)
+        guard = nullcontext()
+        if active["phase"] == "restoring" and marker and marker["kind"] == "forward":
+            guard = Authority(self.root).activate(marker.get("authority_revision"))
+        with guard:
+            self.delivery.ready(self.generation)
+
+    def observe(self, component, operation, outcome, **metrics):
+        if not self.initiative_runtime.observing:
+            return False
+        return observations.emit(self.root, dict(component=component, operation=operation,
+                                                  outcome=outcome, version=self.observation_revision, **metrics))
 
     def history(self):
         rows = self.db.execute("SELECT rid,sid,body,state,result FROM messages LEFT JOIN jobs "
@@ -90,6 +133,7 @@ class Runtime:
         return [dict(row,partial=self.partial.get(row["rid"],"")) for row in rows]
 
     def snapshot(self, *, desktop=False):
+        self.initiative_runtime.refresh()
         cards = [dict({k:v for k,v in c.items() if k not in ("bundle","work","changes","hunks")},can_recheck=can_recheck(c))
                  for c in self.cards.all()]
         active = self.modules.active()
@@ -102,7 +146,7 @@ class Runtime:
                     providers=self.profiles.list_public(),choices=self.profiles.choices(),
                     modules=list(self.modules.status(active)),
                     jobs=list(self.activity.live.values()),draining=self.activity.draining,
-                    errors=self.errors[-4:])
+                    errors=self.errors[-4:],initiative=self.initiative_runtime.status())
 
     async def turn(self,rid,sid,body):
         if not self.journal.start(rid,self.generation):
@@ -129,6 +173,8 @@ class Runtime:
             finally:
                 await client.close()
         except Exception as exc:
+            if not isinstance(exc, ValueError):
+                self.observe("provider", "request", "timeout" if isinstance(exc, TimeoutError) else "error")
             self.journal.finish(rid,self.generation,type(exc).__name__,"failed")
         finally:
             self.partial.pop(rid,None)
@@ -143,11 +189,11 @@ class Runtime:
                     self.upstream_status = "failed"
                 else:
                     self.errors.append(kind+" / "+type(exc).__name__)
-            finally:
-                self.activity.leave(token)
         task = asyncio.create_task(run())
         self.running.add(task)
         task.add_done_callback(self.running.discard)
+        task.add_done_callback(lambda _: self.activity.leave(token))
+        return task
 
     def context(self):
         return dict(repo=self.repo,root=self.root/"trees",base=self.journal.current()["bundle"],
@@ -180,6 +226,9 @@ class Runtime:
     def change_modules(self, request):
         waiting = [card["id"] for card in self.cards.all() if card["state"] == "waiting"]
         status = self.modules.set_enabled(request["id"],request["enabled"],request["grants"])
+        if status == "changed":
+            self.initiative_runtime.refresh(busy=True)
+            self.initiative_runtime.invalidate_cards("modules_changed")
         if status == "changed" and waiting and not self.pending_switch:
             # Release admission only if changing the active set cancelled the switch.
             cards = [self.cards.get(cid) for cid in waiting]
@@ -240,6 +289,7 @@ class Runtime:
                 await review(self, tip)
 
     def cancel_stale_review(self):
+        self.initiative_runtime.refresh()
         active = getattr(self, "review_task", None)
         if active:
             task, current = active
@@ -350,14 +400,51 @@ class Runtime:
             return self.snapshot(desktop=r.get("desktop") is True)
         if op in ("window_reserve", "window_release", "window_validate"):
             return self.window_transition(r)
-        if self.window_busy():
-            return dict(status="busy")
         if r.get("desktop") and r.get("window_generation") != self.generation:
             return dict(status="stale")
-        if op == "notes":
-            if not isinstance(r.get("action"), str):
+        if op == "feature_log":
+            return handle_feature_log(self, r)
+        if op == "persona":
+            def window_current():
+                active = self.journal.current()
+                return (r.get("desktop") is True
+                        and type(r.get("window_generation")) is int
+                        and r["window_generation"] == self.generation == active["generation"]
+                        and active["phase"] == "running" and not self.quit)
+
+            if r.get("desktop") is not True:
+                return dict(status="denied")
+            if not window_current():
+                return dict(status="stale")
+            action = r.get("action")
+            if not isinstance(action, str):
                 return dict(status="invalid")
-            if self.activity.draining and r.get("action") not in {"list", "get"}:
+            if action not in READ_ACTIONS and not _persona_revocation(r):
+                if type(r.get("decision_generation")) is not int or r["decision_generation"] != self.generation:
+                    return dict(status="stale")
+                if self.window_busy() or self.activity.draining:
+                    return dict(status="busy")
+            if action == "search":
+                return self.persona.search(r, window_current)
+            return self.persona.handle(r)
+        if op == "initiative":
+            active = self.journal.current()
+            if r.get("desktop") and (type(r.get("window_generation")) is not int
+                                     or active["generation"] != self.generation
+                                     or active["phase"] != "running"):
+                return dict(status="stale")
+            action = r.get("action")
+            if action not in ("status", "stop") and (self.window_busy() or self.activity.draining):
+                return dict(status="busy")
+            return self.initiative_runtime.handle(r)
+        note_action = r.get("action") if op == "notes" else None
+        revokes_basis = note_action in ("delete", "cancel", "forbid", "defer")
+        if self.window_busy() and not revokes_basis:
+            return dict(status="busy")
+        if op == "notes":
+            if not isinstance(note_action, str):
+                return dict(status="invalid")
+            if self.activity.draining and not revokes_basis and note_action not in ("list", "get"):
                 return dict(status="busy")
             from .intake import project_key
             sid = r.get("sid") or "main"
@@ -368,6 +455,7 @@ class Runtime:
                 return dict(status="missing")
             project = project_key(Path(cwd)) if cwd else "main"
             reply = self.control.dispatch("owner", r, project=project)
+            self.initiative_runtime.note_action(r, reply, project)
             for note in reply.get("notes", []) + ([reply["note"]] if reply.get("note") else []):
                 target = self.session_cwd(note["sid"]) if note.get("sid") else None
                 if not target or project_key(Path(target)) != project:
@@ -379,6 +467,7 @@ class Runtime:
             if not r["body"].strip():
                 raise ValueError("Empty")
             self.journal.enqueue(component(r["rid"]),component(r["sid"]),r["body"])
+            self.initiative_runtime.refresh()
         elif op == "codex_check":
             return self.check_codex(r.get("ticket"))
         elif op == "provider":
@@ -449,24 +538,31 @@ class Runtime:
                         "generation", "bundle", "previous")):
                     return dict(status="stale")
                 self.pending_switch = active["previous"]
+            self.initiative_runtime.refresh()
         elif op == "shutdown":
             if self.activity.blockers():
                 return dict(status="busy")
             self.quit = True
         else:
             action = r.get("action") if op == "decide" else None
+            initiative = (op in ("decide", "comment")
+                          and self.cards.get(r["id"])["source"] == "initiative")
+            if initiative:
+                self.initiative_runtime.refresh()
+                if action in ("accept", "condition", "revise", "recheck") and not self.initiative_runtime.review_allowed():
+                    return dict(status="blocked")
             if action in ("revise","condition","recheck") and self.activity.draining:
                 return dict(status="busy")
-            if action == "revise" or (action == "condition" and not r.get("scope")):
+            if not initiative and (action == "revise" or (action == "condition" and not r.get("scope"))):
                 if not self.db.execute("SELECT 1 FROM decisions WHERE rid=?",(r["rid"],)).fetchone():
                     try:
                         resolve(self.profiles,"background")
                     except ValueError:
                         return dict(status="needs_model")
             reply = self.control.dispatch("owner",r)
-            if reply["status"] == "rechecking" and self.journal.slot("revision",r["rid"]):
+            if not initiative and reply["status"] == "rechecking" and self.journal.slot("revision",r["rid"]):
                 self.spawn("recheck",lambda:self.recheck(reply["card"]))
-            if reply["status"] in ("editing","checking") and self.journal.slot("revision",r["rid"]):
+            if not initiative and reply["status"] in ("editing","checking") and self.journal.slot("revision",r["rid"]):
                 c = reply["card"]
                 kind = "revise" if c["state"] == "editing" else "condition"
                 self.spawn(kind,lambda:self.improve(dict(kind=kind,paths=c.get("requested",c["paths"]),
@@ -478,7 +574,9 @@ class Runtime:
 
     async def tick(self):
         if self.window_busy():
+            self.initiative_runtime.refresh(busy=True)
             return "draining"
+        self.initiative_runtime.refresh()
         waiting = next((c for c in self.cards.all() if c["state"]=="waiting"),None)
         if self.pending_switch:
             if self.pending_switch == "reload_source":
@@ -489,9 +587,23 @@ class Runtime:
                 self.errors.append("Переключение остановлено. Проверьте исходники и совместимость.")
             if result != "draining":
                 self.pending_switch = None
+            self.initiative_runtime.refresh(busy=True)
             return result
         if waiting:
-            return await self.delivery.transition(waiting["id"],self.generation)
+            self.initiative_runtime.refresh(busy=True)
+            if waiting["source"] == "initiative":
+                if self.activity.drain():
+                    return "draining"
+                allowed = self.initiative_runtime.review_allowed()
+                checked = self.initiative_runtime.cards_layer().revalidate(waiting["id"]) if allowed else "blocked"
+                if checked != "ok":
+                    if self.cards.get(waiting["id"])["state"] == "waiting":
+                        self.initiative_runtime.invalidate_cards("initiative_unavailable")
+                    self.activity.resume()
+                    return checked
+            result = await self.delivery.transition(waiting["id"],self.generation)
+            self.initiative_runtime.refresh(busy=True)
+            return result
         self.activity.resume()
         if not self.activity.live and self.watch.claim(time.time()):
             self.spawn("upstream",lambda:self.upstream(scheduled=True))
@@ -517,6 +629,7 @@ class Runtime:
                 self.journal.receive(row["rid"],self.generation)
             self.spawn("chat",lambda r=row:self.turn(r["rid"],r["sid"],r["body"]))
             busy.add(row["sid"])
+        self.initiative_runtime.tick()
 
 
 async def serve(root,generation):
@@ -532,20 +645,25 @@ async def serve(root,generation):
 
     def listen():
         while not runtime.quit:
+            conn = None
             try:
                 conn = server.accept()
-                if not conn.poll(5):
-                    conn.close()
-                    continue
-                request = json.loads(conn.recv_bytes(2_000_000))
-                loop.call_soon_threadsafe(queue.put_nowait,(conn,request))
+                if conn.poll(5):
+                    request = json.loads(conn.recv_bytes(2_000_000))
+                    if not runtime.quit:
+                        loop.call_soon_threadsafe(queue.put_nowait,(conn,request))
+                        conn = None
             except Exception:
                 if loop.is_closed():
                     return
+            finally:
+                if conn is not None:
+                    conn.close()
 
-    runtime.delivery.ready(runtime.generation)
-    threading.Thread(target=listen,daemon=True).start()
     try:
+        runtime.ready()
+        runtime.observe("launcher", "start", "success")
+        threading.Thread(target=listen,daemon=True).start()
         while not runtime.quit:
             try:
                 conn,request = await asyncio.wait_for(queue.get(),timeout=.15)
@@ -555,7 +673,11 @@ async def serve(root,generation):
                 with conn:
                     try:
                         reply = runtime.handle(request)
+                        if asyncio.iscoroutine(reply):
+                            reply = await reply
                     except Exception as exc:
+                        if not isinstance(exc, (ValueError, KeyError, TypeError)):
+                            runtime.observe("controller", "request", "error")
                         reply = dict(status="error",error=type(exc).__name__)
                     try:
                         conn.send_bytes(json.dumps(reply,ensure_ascii=False).encode())
@@ -567,8 +689,13 @@ async def serve(root,generation):
                 return 42
         return 0
     finally:
+        runtime.quit = True
         server.close()
+        await runtime.initiative_runtime.close()
         await desktop.stop()
+        while not queue.empty():
+            conn, _ = queue.get_nowait()
+            conn.close()
         runtime.db.close()
 
 

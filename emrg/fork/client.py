@@ -9,9 +9,12 @@ from uuid import uuid4
 def command(line,sid):
     tokens = line.strip().split(maxsplit=1)
     if tokens and tokens[0].casefold() == "/notes":
-        if len(tokens) != 1:
-            raise ValueError("Invalid notes command")
-        return dict(op="notes", action="list", sid=sid)
+        if len(tokens) == 1:
+            return dict(op="notes", action="list", sid=sid)
+        action = tokens[1].casefold()
+        if action in ("stop", "resume", "status"):
+            return dict(op="initiative", action=action)
+        raise ValueError("Invalid notes command")
     if tokens and tokens[0].casefold() == "/note":
         args = tokens[1] if len(tokens) == 2 else ""
         add = args.split(maxsplit=1)
@@ -67,6 +70,7 @@ def cli(send):
     sid = "main"
     print("/chat <сеанс>   /model <провайдер> <модель>   /changes   /decide <номер> <редакция> <версия> <действие>   /status   /quit")
     print("/notes   /note <номер>   /note add <текст>   /note append|now|defer|forbid|cancel|delete <номер> <версия> [текст]")
+    print("/notes status   /notes stop   /notes resume")
     uncertain = {}
     while True:
         try:

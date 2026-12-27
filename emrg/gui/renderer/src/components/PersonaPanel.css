@@ -1,0 +1,102 @@
+dialog.liflex-panel {
+  box-sizing: border-box;
+}
+
+.liflex-panel .liflex-fork-tabs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(7.5rem, 100%), 1fr));
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.liflex-panel .liflex-fork-tabs button {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.liflex-persona {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.liflex-persona h2,
+.liflex-persona h3 {
+  margin: 0;
+}
+
+.liflex-persona h3 {
+  font-size: 15px;
+  color: #e3e5e9;
+}
+
+.liflex-panel .liflex-persona [role="alert"] {
+  color: #ffaaa4;
+}
+
+.liflex-persona :is(input, select, textarea) {
+  box-sizing: border-box;
+}
+
+.liflex-persona .persona-consent {
+  border-color: #3c5852;
+  background: #1d2727;
+}
+
+.liflex-persona .persona-toolbar,
+.liflex-persona .persona-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.liflex-persona .persona-toolbar {
+  justify-content: space-between;
+}
+
+.liflex-persona .persona-adapters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  margin-top: 12px;
+  gap: 8px;
+}
+
+.liflex-persona :is(form, details) {
+  margin-top: 10px;
+}
+
+.liflex-persona details {
+  border-top: 1px solid #41454c;
+}
+
+.liflex-persona .persona-history {
+  display: grid;
+  gap: 10px;
+  padding-inline-start: 1.4rem;
+}
+
+.liflex-persona .persona-history button {
+  margin-top: 5px;
+}
+
+.liflex-persona .persona-actions button {
+  max-width: 100%;
+}
+
+.liflex-persona form fieldset {
+  border: 0;
+  padding: 0;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 430px) {
+  .liflex-panel .liflex-fork-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .liflex-panel .liflex-fork-tabs button {
+    padding-inline: 5px;
+  }
+}

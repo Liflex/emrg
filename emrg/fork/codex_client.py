@@ -132,7 +132,7 @@ class CodexClient(LlmClient):
                                    context_window=route.context_window, vision=False))
         self.route = route
 
-    async def chat_stream(self, messages, tools=None, exchange=None, max_tokens=None):
+    async def chat_stream(self, messages, tools=None, exchange=None, max_tokens=None, *, send_guard=None):
         schema, instructions, prompt = _request(messages, tools)
         if max_tokens:
             instructions += f"\nKeep the visible answer within {int(max_tokens)} tokens."
@@ -140,15 +140,21 @@ class CodexClient(LlmClient):
         async with connect() as server, asyncio.timeout(600):
             if await server.identity() != route.account:
                 raise CodexError("codex_account")
+            if send_guard is not None:
+                send_guard()
             tid = await server.start(route.model, _BASE, instructions)
             if await server.identity() != route.account:
                 raise CodexError("codex_account")
             opts = {} if route.effort == "default" else {"effort": route.effort}
+            if send_guard is not None:
+                send_guard()
             result = await server.rpc("turn/start", threadId=tid, input=[dict(type="text", text=prompt)],
                                       outputSchema=schema, **opts)
             turn = result["turn"]["id"]
             final, usage = await _complete(server, tid, turn)
             decision = _decision(final, schema["properties"]["action"]["enum"])
+        if send_guard is not None:
+            send_guard()
         yield dict(content=decision["content"] or "", tool_calls=decision.get("tool_calls"),
                    finish_reason="tool_calls" if "tool_calls" in decision else "stop", usage=usage)
 

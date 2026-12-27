@@ -1,0 +1,298 @@
+{
+  "version": 1,
+  "features": [
+    {
+      "id": "feature-journal",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Журнал функций",
+          "summary": "В «Изменениях» видны возможности текущей версии, состояние локальных правок и отдельный список идей для сообщества.",
+          "verify": "Откройте «Изменения», отметьте функцию, закройте и снова откройте журнал. Проверьте пометку и предпросмотр черновика."
+        },
+        "en": {
+          "title": "Feature journal",
+          "summary": "Changes shows the features in this version, the state of local changes and a separate shortlist of community ideas.",
+          "verify": "Open Changes and shortlist a feature. Close and reopen the journal, then check the selection and preview the draft."
+        },
+        "zh": {
+          "title": "功能日志",
+          "summary": "在“变更”中可查看当前版本的功能、本地变更状态和单独的社区提案候选清单。",
+          "verify": "打开“变更”并将一项功能加入候选清单。关闭并重新打开日志，检查标记并预览草稿。"
+        }
+      }
+    },
+    {
+      "id": "deferred-requests",
+      "origin": "fork",
+      "area": "core",
+      "revision": "5736c790",
+      "text": {
+        "ru": {
+          "title": "Поручения на разбор",
+          "summary": "Поручение можно сохранить локально из чата, окна или терминала. Запись переживает перезапуск, а её приоритет меняет только очередь.",
+          "verify": "В тестовой установке добавьте вымышленное поручение в «На разбор» без модели. Перезапустите приложение и сверьте номер и статус записи."
+        },
+        "en": {
+          "title": "Deferred requests",
+          "summary": "Save a request locally from chat, the desktop or the terminal. The record survives a restart and its priority only changes the queue.",
+          "verify": "In a test installation, add a synthetic request under Deferred without a model. Restart and check its number and status."
+        },
+        "zh": {
+          "title": "待处理请求",
+          "summary": "可从聊天、桌面或终端在本地保存请求。重启后保留记录，优先级仅影响队列。",
+          "verify": "在测试安装中，不使用模型，在“待处理”中添加一条虚构请求。重启后检查编号和状态。"
+        }
+      }
+    },
+    {
+      "id": "persona-center",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Центр личности",
+          "summary": "Версионируемые документы и компактный контекст для явно допущенной модели. Проектные сведения требуют отдельного согласия.",
+          "verify": "В тестовой установке выберите получателя, измените вымышленную запись, восстановите редакцию и выключите центр. Проверьте другой проект и получателя."
+        },
+        "en": {
+          "title": "Persona center",
+          "summary": "Versioned documents and compact context for an explicitly authorized model. Project context requires separate consent.",
+          "verify": "On a test installation, authorize a recipient, edit a synthetic entry, restore a revision and disable the center. Check another project and recipient."
+        },
+        "zh": {
+          "title": "个性中心",
+          "summary": "为明确获准的模型提供有版本记录的文档和精简上下文。项目上下文需要单独同意。",
+          "verify": "在测试安装中授权接收方，编辑虚构条目、恢复版本并关闭中心。随后检查其他项目和接收方。"
+        }
+      }
+    },
+    {
+      "id": "local-knowledge",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Локальные знания",
+          "summary": "Владелец управляет записями, отдельно меняет локальное хранилище и способ поиска и при необходимости разрешает подбор для личных ходов.",
+          "verify": "На вымышленных данных смените JSON на SQLite и способ подбора. Исправьте, затем удалите запись и проверьте выдачу после повторного открытия."
+        },
+        "en": {
+          "title": "Local knowledge",
+          "summary": "The owner manages records, independently chooses local storage and search, and can authorize retrieval for private turns.",
+          "verify": "Using synthetic records, switch from JSON to SQLite and change the retriever. Correct and delete a record, then verify retrieval after reopening."
+        },
+        "zh": {
+          "title": "本地知识",
+          "summary": "所有者管理记录，可分别选择本地存储和检索方式，也可为私密轮次授权检索。",
+          "verify": "使用虚构记录，从 JSON 切换到 SQLite 并更换检索方式。更正后删除一条记录，重开后检查检索结果。"
+        }
+      }
+    },
+    {
+      "id": "initiative-scheduling",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Очередь инициатив",
+          "summary": "Локальные сводки и добровольное фоновое исследование с разрешёнными маршрутами, лимитом расхода и паузой. Автоматический Codex ожидает подтверждённого лимита.",
+          "verify": "В тестовой установке проверьте выключенный и локальный режим, затем разрешите синтетический маршрут. Сверьте /notes status, /notes stop и /notes resume."
+        },
+        "en": {
+          "title": "Initiative queue",
+          "summary": "Local summaries and opt-in background investigation with allowed routes, spending limits and pause controls. Automatic Codex waits for a verified bound.",
+          "verify": "Check off and local modes in a test installation, then allow a synthetic route. Check /notes status, /notes stop and /notes resume."
+        },
+        "zh": {
+          "title": "主动研究队列",
+          "summary": "提供本地诊断汇总和自愿开启的后台研究，支持允许的路由、预算与暂停。Codex 自动调用须等待经验证的上限。",
+          "verify": "在测试安装中检查关闭和仅本地模式，然后允许合成路由。检查 /notes status、/notes stop 和 /notes resume。"
+        }
+      }
+    },
+    {
+      "id": "initiative-investigation",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Исследование и проверка инициатив",
+          "summary": "EMRG исследует поддерживаемые диагностические задачи в отдельной копии и сверяет исходы независимым наблюдателем. Консилиум требует три модели, проверка исправления поручений — две свежие рецензии.",
+          "verify": "На синтетическом примере поручения сравните ошибочную и исправную базы. Убедитесь, что неполный комплект проверок удерживает предложение."
+        },
+        "en": {
+          "title": "Initiative investigation and review",
+          "summary": "EMRG investigates supported diagnostic tasks in a separate copy with an independent observer. The research council needs three model IDs, and a note repair needs two fresh reviews.",
+          "verify": "Compare a faulty and a healthy baseline with synthetic notes. Check that incomplete review evidence prevents issuing a proposal."
+        },
+        "zh": {
+          "title": "主动研究与评审",
+          "summary": "EMRG 在独立副本中研究受支持的诊断任务，并由独立观察器检查结果。研究会审需要三个模型标识，委托修复需要两份新的评审。",
+          "verify": "用虚构委托比较有故障和健康的基线，检查评审证据不全时是否会阻止生成提案。"
+        }
+      }
+    },
+    {
+      "id": "initiative-source-switch",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Локальная смена версии для инициатив",
+          "summary": "Обычная проверенная редакция инициативы может использовать штатную смену исходников после точного согласия и завершения работы. Защищённое применение штатным загрузчиком блокируется.",
+          "verify": "В одноразовой установке примите проверенную обычную правку, сверьте окно, коммит и поколение. Испытайте отзыв при ожидании и отказ запуска отдельно."
+        },
+        "en": {
+          "title": "Local source switch for initiatives",
+          "summary": "An ordinary checked initiative can use the source switch after exact approval and drain. The stock launcher blocks protected activation.",
+          "verify": "On a disposable installation, approve an ordinary verified change and check the window, commit and generation. Exercise revocation during drain and failed startup separately."
+        },
+        "zh": {
+          "title": "主动研究的本地源码切换",
+          "summary": "普通主动研究变更经核验和明确批准后，可在当前工作结束时使用现有源码切换流程。默认启动器会阻止受保护的启用。",
+          "verify": "在一次性测试安装中批准经过核验的普通变更，检查窗口、提交和运行代次。分别测试等待期间撤销批准以及启动失败。"
+        }
+      }
+    },
+    {
+      "id": "model-routing",
+      "origin": "fork",
+      "area": "core",
+      "revision": "90aa4a41",
+      "text": {
+        "ru": {
+          "title": "Выбор моделей по назначению",
+          "summary": "Новые чаты, отдельный разговор и фоновые задачи используют самостоятельные настройки. Уровень рассуждения выбирается из проверенного каталога модели.",
+          "verify": "В тестовой установке измените модель одного чата и сверьте модель нового чата и отдельную фоновую настройку."
+        },
+        "en": {
+          "title": "Model choices by scope",
+          "summary": "New chats, an individual conversation and background tasks have separate settings. Reasoning levels come from the verified model catalog.",
+          "verify": "In a test installation, change the model for one chat, then check the new-chat default and the separate background setting."
+        },
+        "zh": {
+          "title": "按范围选择模型",
+          "summary": "新聊天、单个会话和后台任务各有独立设置。推理级别取自已验证的模型目录。",
+          "verify": "在测试安装中更改一个会话的模型，然后检查新会话默认值及独立的后台设置。"
+        }
+      }
+    },
+    {
+      "id": "managed-codex",
+      "origin": "fork",
+      "area": "core",
+      "revision": "309aed62",
+      "text": {
+        "ru": {
+          "title": "Управляемый Codex",
+          "summary": "Владелец отдельно подключает текстовый Codex через проверенный локальный клиент. Полномочия и решение о применении остаются в EMRG.",
+          "verify": "На одноразовой установке с разрешённым тестовым аккаунтом проверьте подключение, один текстовый ответ и локальный отзыв доступа."
+        },
+        "en": {
+          "title": "Managed Codex",
+          "summary": "The owner opts in to text-only Codex through a verified local client. EMRG retains permissions and the decision to apply changes.",
+          "verify": "On a disposable installation with an authorized test account, check the connection, one text reply and local revocation."
+        },
+        "zh": {
+          "title": "受控 Codex",
+          "summary": "所有者可通过已验证的本地客户端启用纯文本 Codex。权限及应用变更的决定由 EMRG 保留。",
+          "verify": "在一次性测试安装中使用获授权的测试账户，验证连接、一条文本回复及本地撤销。"
+        }
+      }
+    },
+    {
+      "id": "verified-source-updates",
+      "origin": "fork",
+      "area": "core",
+      "revision": "388a266a",
+      "text": {
+        "ru": {
+          "title": "Проверенная смена версии",
+          "summary": "Исходный интерфейс обновляется после завершения активной работы. Сообщение об успехе зависит от совпадения запуска, версии и окна.",
+          "verify": "В одноразовой установке сохраните вымышленный черновик, примените проверенную правку интерфейса и сверьте черновик и активную версию."
+        },
+        "en": {
+          "title": "Verified source updates",
+          "summary": "The source interface refreshes after active work drains. Success is shown when the running generation, revision and window agree.",
+          "verify": "In a disposable installation, keep a synthetic draft open, apply a verified UI change and check the draft and active revision."
+        },
+        "zh": {
+          "title": "经过验证的源码更新",
+          "summary": "当前工作结束后刷新源码界面。只有运行代次、代码版本和窗口一致时才显示更新成功。",
+          "verify": "在一次性测试安装中保留一份虚构草稿，应用经过验证的界面变更，然后检查草稿和当前版本。"
+        }
+      }
+    },
+    {
+      "id": "upstream-review",
+      "origin": "fork",
+      "area": "core",
+      "revision": "5f94aacc",
+      "text": {
+        "ru": {
+          "title": "Проверка обновлений оригинала",
+          "summary": "По запросу владельца EMRG готовит сравнение публичных изменений. Решение о переносе принимается отдельно в окне.",
+          "verify": "На тестовой установке запросите сравнение подготовленных версий оригинала. Проверьте карточку «Изменений» и сверьте активную версию до и после проверки."
+        },
+        "en": {
+          "title": "Upstream update review",
+          "summary": "At the owner's request, EMRG prepares a comparison of public changes. The desktop asks for a separate decision before integration.",
+          "verify": "In a test installation, request a comparison of fixture upstream revisions. Check the Changes card and compare the active revision before and after the review."
+        },
+        "zh": {
+          "title": "上游更新评审",
+          "summary": "按所有者请求，EMRG 会比较公开变更。是否集成由桌面窗口另行确认。",
+          "verify": "在测试安装中请求比较预设的上游版本。检查“变更”卡片并比对评审前后的当前版本。"
+        }
+      }
+    },
+    {
+      "id": "version-summary",
+      "origin": "fork",
+      "area": "module",
+      "revision": "a2c7034c",
+      "text": {
+        "ru": {
+          "title": "Модуль «Активная версия»",
+          "summary": "Дополнительная панель показывает редакцию кода и поколение запуска при явном подключении модуля.",
+          "verify": "Подключите панель в тестовой установке, сверьте редакцию и поколение, затем отключите её через «Модули»."
+        },
+        "en": {
+          "title": "Active version module",
+          "summary": "This optional panel shows the revision and running generation when the module is enabled.",
+          "verify": "Enable the panel in a test installation, check the revision and generation, then disable it from Modules."
+        },
+        "zh": {
+          "title": "当前版本模块",
+          "summary": "启用该可选模块后，面板会显示代码版本和运行代次。",
+          "verify": "在测试安装中启用面板，检查代码版本和运行代次，然后在“模块”中停用。"
+        }
+      }
+    },
+    {
+      "id": "session-address-search",
+      "origin": "upstream",
+      "area": "core",
+      "revision": "f1cc8b74",
+      "text": {
+        "ru": {
+          "title": "Поиск по адресу сеанса",
+          "summary": "В поиске сеансов видны именованные части адреса. По ним можно найти нужный сеанс даже при одинаковых заголовках.",
+          "verify": "Создайте тестовые сеансы с одинаковыми заголовками, найдите один по известной части его адреса и откройте результат."
+        },
+        "en": {
+          "title": "Session address search",
+          "summary": "Session search shows the named address parts and can use them to find the right session when titles match.",
+          "verify": "Create test sessions with identical titles, search by a known address part and open the matching result."
+        },
+        "zh": {
+          "title": "按会话地址搜索",
+          "summary": "会话搜索会显示地址各部分的名称；即使标题相同，也能按地址找到所需会话。",
+          "verify": "创建标题相同的测试会话，按已知的地址部分搜索并打开匹配结果。"
+        }
+      }
+    }
+  ]
+}

@@ -1525,6 +1525,7 @@ class EmrgServer:
         # EMRG had no approval channel at all, so a confined session's only exit
         # from a refusal was to give up on the command).
         self._pending_approvals: dict[str, tuple[asyncio.Future, str]] = {}
+        self._private_approval_targets: dict[str, tuple] = {}
         self._session_task_cwds: dict[str, str] = {}     # session_id → 运行中任务的 cwd
         #: Chunks of an attachment being uploaded by a client (host, 2026-12-16), by the client's upload id.
         self._attachment_uploads: dict[str, list[str]] = {}
@@ -2325,7 +2326,7 @@ class EmrgServer:
                     # else can consume the frame: the answer resolves the future
                     # the asking turn is blocked on, and a turn blocked on an
                     # approval is not reading its own inbox.
-                    self._resolve_approval(data)
+                    self._resolve_approval(data, ws)
                     continue
                 if data.get("type") == "cancel":
                     # A cancel names a session, not a connection (rant 2026-09-20T12:50:13).
@@ -2448,6 +2449,8 @@ class EmrgServer:
                         continue
                     if data.get("input_history", True):
                         session.append_input_history(req.prompt)
+                        if offer.get("appended"):
+                            self._remember_owner_connection(session, offer["request_id"], ws)
                     if offer["queued"]:
                         # Busy: the letter is marked and waits; the whole queue goes out.
                         await self._broadcast_inbox(session)
@@ -2464,7 +2467,7 @@ class EmrgServer:
                     try:
                         logger.info(
                             'task received: session=%s prompt="%s" → routing via LLM',
-                            session_id, redact_prefix(req.prompt, 60),
+                            session_id, self._prompt_log_preview(req),
                         )
                         _tool_task = self._start_turn(session, req, ws)
                         _cancel_event = self._session_cancel.get(session_id)
@@ -2708,6 +2711,18 @@ class EmrgServer:
         req.sandbox = resolve_client_tier(session, req.sandbox)
         return req
 
+    def _remember_owner_connection(self, session, request_id, ws):
+        """A local desktop may bind sensitive replies to the initiating connection."""
+
+    def _prompt_log_preview(self, req):
+        return redact_prefix(req.prompt, 60)
+
+    def _turn_history(self, session):
+        return session.get_messages_for_llm()
+
+    def _tools_for_history(self, calls):
+        return calls
+
     def _start_turn(self, session: Session, req: TaskRequest, ws=None) -> asyncio.Task:
         """The one function that starts a turn: it sets busy and registers both handles."""
         session_id = session.session_id
@@ -2808,6 +2823,7 @@ class EmrgServer:
 
     async def request_approval(
         self, session_id: str, question: str, parts: dict | None = None,
+        *, target=None, current=None,
     ) -> bool | None:
         """Ask this session's clients a yes/no question and wait for an answer.
 
@@ -2845,7 +2861,7 @@ class EmrgServer:
             came back (the caller maps all three to "do not widen").
         """
         subs = self._session_subscribers.get(session_id, {})
-        if not subs:
+        if not subs or target is not None and (target not in subs or not current()):
             logger.warning(
                 "approval requested for session %s with no client subscribed — "
                 "refusing (fail closed)", session_id,
@@ -2855,6 +2871,8 @@ class EmrgServer:
         request_id = f"appr-{secrets.token_hex(8)}"
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending_approvals[request_id] = (future, session_id)
+        if target is not None:
+            self._private_approval_targets[request_id] = (target, current)
         # Whether a resolution frame has already gone out. It exists because the
         # cancellation handler below covers the *whole* body, including the
         # broadcast of the question itself: an ending that has already been
@@ -2884,7 +2902,10 @@ class EmrgServer:
             # else sends exactly the frame it sent before.
             if parts is not None:
                 frame["parts"] = parts
-            await self._broadcast(session_id, frame)
+            if target is None:
+                await self._broadcast(session_id, frame)
+            elif not await self._send(target, frame):
+                return None
             try:
                 answer = await asyncio.wait_for(
                     future, timeout=escalation.APPROVAL_TIMEOUT_SECONDS,
@@ -2928,6 +2949,8 @@ class EmrgServer:
             raise
         finally:
             self._pending_approvals.pop(request_id, None)
+            if target is not None:
+                self._private_approval_targets.pop(request_id, None)
 
     async def _announce_approval_outcome(
         self, session_id: str, request_id: str, outcome: str,
@@ -2953,7 +2976,7 @@ class EmrgServer:
                 request_id, outcome, exc,
             )
 
-    def _resolve_approval(self, data: dict) -> bool:
+    def _resolve_approval(self, data: dict, ws=None) -> bool:
         """Route a client's answer to the question that is waiting for it.
 
         :returns: whether a live question was answered. An answer naming a
@@ -2969,6 +2992,15 @@ class EmrgServer:
             )
             return False
         future, _session_id = pending
+        private = self._private_approval_targets.get(request_id)
+        if private is not None:
+            target, current = private
+            if ws is not target or data.get("session_id") != _session_id:
+                return False
+            if not current():
+                if not future.done():
+                    future.set_result(False)
+                return False
         if future.done():
             logger.info(
                 "approval answer for %s arrived after the first — ignored", request_id,
@@ -3366,11 +3398,14 @@ class EmrgServer:
                 return name
         return shell_tool_name()
 
-    def _build_system_prompt(self, session: Session | None = None) -> str:
+    def _build_system_prompt(self, session: Session | None = None, *, persona: bool = False) -> str:
         """Build the system prompt via Jinja2 template.
 
         Data collection here; rendering delegated to prompts/system.j2.
         """
+        if persona:
+            # Do not collect legacy project/memory data or write a prompt dump.
+            return _get_jinja_env().get_template("system.j2").render(persona=True)
         ctx: dict[str, Any] = {}
 
         # ── Environment ──
@@ -6104,7 +6139,7 @@ class EmrgServer:
             return
 
         system_prompt = self._build_system_prompt(session)
-        history_messages = session.get_messages_for_llm()
+        history_messages = self._turn_history(session)
 
         # Build this turn's dynamic context once, persist it, then send those
         # same bytes. It is stored *before* the user record because that is the
@@ -6859,7 +6894,7 @@ class EmrgServer:
             # Case 2: LLM wants to call tools
             local_reply = None
             if tc_by_index or final_finish == "tool_calls":
-                tool_calls = [tc_by_index[i] for i in sorted(tc_by_index.keys())]
+                tool_calls = self._tools_for_history([tc_by_index[i] for i in sorted(tc_by_index.keys())])
 
                 # Log LLM request/response for this tool-call round
                 self._log_llm_exchange(
@@ -12434,7 +12469,7 @@ class EmrgServer:
                 for _round in range(max_rounds):
                     msg = await self.llm.chat(messages, tools=tools)
                     content = msg.get("content", "")
-                    tool_calls = msg.get("tool_calls")
+                    tool_calls = self._tools_for_history(msg.get("tool_calls") or [])
 
                     if not tool_calls:
                         # The rule before the window, and one name rather than an order

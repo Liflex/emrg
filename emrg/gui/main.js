@@ -14,7 +14,7 @@ const { pathToFileURL, fileURLToPath } = require("url");
 const { spawn } = require("child_process");
 const crypto = require("crypto");
 const { parse: parseToml } = require("smol-toml");
-const { generateSessionId, isSessionId, pickSessionCwd, installedPython, installedPythonPath } = require("./daemon_client");
+const { ApprovalRoute, generateSessionId, isSessionId, pickSessionCwd, installedPython, installedPythonPath } = require("./daemon_client");
 // 升级里不碰 Electron 的那一半（宿主 2026-12-15 / 12-23）：挑哪个资产、校验哪个摘要、
 // 替换脚本长什么样都住在纯模块里（test/updater.test.js 真执行它）；这里只做下载、校验、
 // 启动那个脚本。
@@ -226,6 +226,7 @@ function main() {
     return saved;
   }
   let win = null;
+  const approvals = new ApprovalRoute();
   let connManager = null; // P2（rant 15:07:19）：连接管理器 = daemon 生命周期唯一 owner
   // Rant 2026-08-20T16:03:31：GUI"工作目录"概念已删除——无项目上下文时的兜底 cwd 固定为 home。
   const DEFAULT_CWD = personal?.repo || os.homedir();
@@ -370,6 +371,7 @@ function main() {
   }
 
   function createWindow() {
+    approvals.clear();
     win = new BrowserWindow({
       width: personal ? 1320 : 1000,
       height: personal ? 860 : 700,
@@ -395,6 +397,7 @@ function main() {
     win.on("close", () => saveWindowBounds(win));
     // G101：renderer 崩溃恢复
     win.webContents.on("render-process-gone", () => {
+      approvals.clear();
       logger.warn("[gui] renderer gone — reloading");
       if (personal) win.loadURL(personal.page);
       else win.loadFile(path.join(__dirname, "renderer", "dist", "index.html"));
@@ -1129,20 +1132,11 @@ function main() {
       };
     });
 
-    ipcMain.handle("emrg:respondApproval", async (_e, { sessionId, requestId, approved } = {}) => {
-      // The GUI's half of the approval channel (rant
-      // 2026-09-29T15:52:38.987951+08:00, requirement 1). Written through the
-      // session's own connection so the answer reaches the daemon on the
-      // session whose call is waiting; a bare boolean is sent, because the
-      // daemon's reader treats anything it cannot map as a refusal.
-      if (!validateSessionId(sessionId)) throw new Error(desktopMessage("invalid session_id"));
-      if (!requestId) throw new Error(desktopMessage("invalid request_id"));
-      await requireConn().sendCommand("approval_response", {
-        session_id: sessionId,
-        request_id: String(requestId),
-        approved: approved === true,
-      });
-      return { ok: true };
+    ipcMain.handle("emrg:respondApproval", async (event, payload) => {
+      const contents = win && !win.isDestroyed() && win.webContents;
+      if (!contents || event.sender !== contents || !event.senderFrame
+          || event.senderFrame !== contents.mainFrame || !payload) return { ok: false };
+      return { ok: await approvals.respond(event.senderFrame, payload) };
     });
 
     ipcMain.handle("emrg:listHistory", async (_e, { sessionId, limit, offset, includeAssistant, includeRecords, beforeIndex } = {}) => {
@@ -2689,6 +2683,20 @@ function main() {
           // 主动关闭（切走/删除）不触发断线横幅——真断连/daemon 重启照常转发
           if (type === "disconnected" && conn._intentionalClose) return;
           if (personal && type === "disconnected") scheduleReconnect();
+          if (type === "approval_request" || type === "approval_resolved") {
+            const target = win;
+            const frame = target.webContents.mainFrame;
+            const publish = (name, body) => {
+              if (win === target && !target.isDestroyed() && target.webContents.mainFrame === frame) {
+                target.webContents.send("emrg:event", { type: name, data: body, sid: body.session_id });
+              }
+            };
+            const deliveryId = type === "approval_request"
+              ? approvals.receive(conn, frame, data, lost => publish("approval_resolved", lost))
+              : approvals.resolve(frame, data);
+            if (deliveryId !== undefined) publish(type, { ...data, delivery_id: deliveryId });
+            return;
+          }
           // 这一帧落在哪个会话下：帧自报的 `session_id` 胜过连接的（rant
           // 2026-11-24T14:29:19，规则与它的取舍在 `frame-route.js`）。`sid` 是这条
           // **连接**为哪个会话开的，无条件盖上去会让一条别人的帧和这个会话自己的帧

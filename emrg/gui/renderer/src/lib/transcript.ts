@@ -110,6 +110,7 @@ export interface AssistantEntry {
    */
   id: string;
   segments: AssistantSegment[];
+  privateReceipt?: string;
   /**
    * 这条回复的时刻 —— **daemon 记下的那一个**，取自收尾帧的 `timestamp`
    * （rant 2026-10-17T10:03:08）。只有该 rid 的**最后**一个助手段带它：一轮回复被工具
@@ -223,6 +224,8 @@ export interface DoneData {
   request_id?: string;
   timeout?: boolean;
   content?: string;
+  private_reply?: boolean;
+  private_receipt?: string;
   /**
    * 这条回复的时刻，与落盘记录里的是**同一个字符串**（`daemon.py` 收尾帧）。
    * 缺席 = 这一轮没有回复落盘（取消 / 超轮次 / 出错），行上就该没有时间。
@@ -283,6 +286,7 @@ export interface TranscriptStore {
   getPrepends(sid?: string | null): number;
   handleDelta(chunks: DeltaChunk[], sid?: string | null): void;
   handleDone(data: DoneData, sid?: string | null): void;
+  clearPrivateReplies(sid?: string | null): void;
   handleToolStart(data: ToolStartData, sid?: string | null): void;
   handleToolEnd(data: ToolEndData, sid?: string | null): void;
   clearTyping(sid?: string | null): void;
@@ -619,27 +623,50 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
       const s = st(sid);
       const rid = data.request_id;
       if (rid) {
+        if (data.private_reply === true && s.doneRids.has(rid)) return;
         s.doneRids.add(rid);
         if (s.doneRids.size > 500) s.doneRids.clear(); // UUID 不复用，超限即清
         const entryIndex = s.groupIndex.get(rid);
-        if (entryIndex !== undefined) {
-          const entry = s.entries[entryIndex];
-          if (entry && entry.kind === "assistant") {
-            for (const seg of entry.segments) seg.typing = false;
-            // 收尾帧带来的时刻写到**这一段回复的行**上 —— groupIndex[rid] 指的正是该 rid
-            // 最后一个助手条目，工具把一轮回复切成多段时，时刻属于消息而非每段。
-            // 帧不带时刻（取消/超轮次/出错，本就没有回复落盘）→ 行上留空。
-            if (data.timestamp) entry.timestamp = data.timestamp;
-            // 收尾同样只改这一条：封口（typing=false）+ 时刻
-            touchEntry(entry);
-          }
-          s.groupIndex.delete(rid); // 渲染完成 → 移除映射（chat.js groupNodes.delete）
+        let entry = entryIndex === undefined ? undefined : s.entries[entryIndex];
+        if (data.private_reply === true && data.content && typeof data.private_receipt === "string") {
+          // Mount the private reply without carrying over the receipt's streaming DOM.
+          entry = {
+            kind: "assistant", id: nextEntryId(), rid, privateReceipt: data.private_receipt,
+            segments: [{ text: data.content, hasText: true, sealed: true, typing: false }],
+          };
+          if (entryIndex === undefined) s.entries.push(entry);
+          else s.entries[entryIndex] = entry;
+          structural();
         }
+        if (entry?.kind === "assistant") {
+          for (const seg of entry.segments) seg.typing = false;
+          // 时刻属于这一轮的最后一个助手条目，缺席时不显示时间。
+          if (data.timestamp) entry.timestamp = data.timestamp;
+          touchEntry(entry);
+        }
+        s.groupIndex.delete(rid);
       }
       // 工具调用次数上限中断（跨项目教训：截断的工作不提示 = 用户拿半成品）
-      if (data.content && /exceeded/i.test(data.content) && /max|limit|round/i.test(data.content)) {
+      if (!data.private_reply && data.content && /exceeded/i.test(data.content) && /max|limit|round/i.test(data.content)) {
         s.entries.push({ kind: "system", id: nextEntryId(), text: t("chat.maxRoundsHint") });
         structural();
+      }
+    });
+  }
+
+  function clearPrivateReplies(sid?: string | null): void {
+    mutate(() => {
+      for (const session of sid ? [st(sid)] : sessions.values()) {
+        for (const [index, entry] of session.entries.entries()) {
+          if (entry.kind !== "assistant" || entry.privateReceipt === undefined) continue;
+          const { privateReceipt: text, ...receipt } = entry;
+          // Remount so an in-flight markdown render cannot keep the private DOM visible.
+          session.entries[index] = {
+            ...receipt, id: nextEntryId(),
+            segments: [{ text, hasText: Boolean(text), sealed: true, typing: false }],
+          };
+          structural();
+        }
       }
     });
   }
@@ -869,6 +896,7 @@ export function createTranscriptStore(opts: { t?: TranslateFn } = {}): Transcrip
     getComposerDraft: (sid) => st(sid).draft,
     handleDelta,
     handleDone,
+    clearPrivateReplies,
     handleToolStart,
     handleToolEnd,
     clearTyping,

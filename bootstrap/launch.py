@@ -1,6 +1,8 @@
 """Stable Windows launcher. This copy lives beside install.json, outside Git."""
 from contextlib import contextmanager, closing
 from hashlib import sha256
+from functools import lru_cache
+import importlib.util
 import json
 from multiprocessing.connection import Client
 import os
@@ -67,6 +69,66 @@ def fingerprint(record):
     return sha256(json.dumps(record,sort_keys=True,separators=(",",":")).encode()).hexdigest()
 
 
+def protection_paths(paths):
+    return stable_authority().protection_paths(paths)
+
+
+@lru_cache(maxsize=1)
+def stable_authority():
+    # -I omits the script directory; resolve only the installed sibling.
+    path = Path(__file__).resolve().with_name("authority.py")
+    if not path.is_file() or path.is_symlink() or path.resolve() != path:
+        raise PermissionError("Installed authority unavailable")
+    spec = importlib.util.spec_from_file_location("_emrg_stable_authority", path)
+    if spec is None or spec.loader is None:
+        raise PermissionError("Installed authority unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def initiative_marker(db, generation):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='initiative_launch'").fetchone():
+        row = db.execute("SELECT body FROM initiative_launch WHERE generation=?", (generation,)).fetchone()
+        if row:
+            marker = json.loads(row[0])
+            if (not isinstance(marker, dict) or marker.get("kind") not in ("forward", "rollback", "recovery")
+                    or any(not isinstance(marker.get(key), str) for key in ("previous", "target", "branch"))):
+                raise PermissionError("Invalid initiative source selection")
+            return marker
+    return None
+
+
+def initiative_source_preflight(root, repo, generation, phase, previous, target, marker):
+    authority = stable_authority()
+    protected = False
+    if marker:
+        if (marker["target"] != target or marker["previous"] != previous
+                or marker["kind"] not in {"forward", "rollback", "recovery"}):
+            raise PermissionError("Stale initiative source selection")
+        head, clean = authority._source_identity(repo)
+        # A refused launch can recover with the prior clean tree still in place.
+        if marker["kind"] != "recovery" or head != target:
+            base, candidate = (previous, target) if marker["kind"] == "forward" else (target, previous)
+            protected = authority.protected_transition(repo, base, candidate, initiative=True)
+    authority.preflight_source(root, repo, generation, target=target, previous=previous,
+                               protected=protected, boundary=None)
+    if marker:
+        if phase == "restoring" and marker["kind"] == "forward":
+            authority.Authority(root).require_current(marker.get("authority_revision"))
+        branch = authority._git(repo, "rev-parse", "--abbrev-ref", "HEAD").strip().decode("utf-8")
+        if (not clean or head not in (previous, target)
+                or phase == "running" and head != target
+                or phase == "restoring" and head == previous and marker["branch"] not in ("", branch)
+                or head == target and marker["kind"] == "forward"
+                and branch != initiative_branch(generation, target)):
+            raise PermissionError("Initiative source checkout changed")
+
+
+def initiative_branch(generation, target):
+    return f"liflex/run-{generation}-{target[:8]}-initiative"
+
+
 def seal(root,cfg):
     gui = Path(cfg["gui"])
     return fingerprint([manifest(Path(cfg["repo"]),prepared=True),
@@ -75,7 +137,9 @@ def seal(root,cfg):
 
 def verify_installation(root,cfg):
     if cfg.get("source"):
-        if Path(cfg["repo"]).resolve()!=Path(__file__).resolve().parents[1]:
+        launcher = Path(__file__).resolve()
+        stable = launcher == root.resolve() / "launch.py"
+        if not stable and Path(cfg["repo"]).resolve() != launcher.parents[1]:
             raise ValueError("Unexpected source checkout")
         return
     if cfg.get("seal") != seal(root,cfg):
@@ -117,6 +181,28 @@ def request(root,data):
         return json.loads(pipe.recv_bytes(32_000_000))
 
 
+def record_launch_failure(root):
+    local = root.resolve() / "local"
+    observed, control = local / "observations.sqlite3", local / "control.sqlite3"
+    try:
+        if any(not path.is_file() or path.resolve() != path for path in (observed, control)):
+            return
+        with closing(sqlite3.connect(observed.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            mode = db.execute("SELECT mode FROM settings WHERE id=1").fetchone()
+        if mode not in [("local",), ("auto",)]:
+            return
+        with closing(sqlite3.connect(control.as_uri() + "?mode=rw", uri=True, timeout=1)) as db, db:
+            version, = db.execute("SELECT bundle FROM active WHERE id=1").fetchone() or ("unknown",)
+            db.execute("CREATE TABLE IF NOT EXISTS launcher_failures ("
+                       "id TEXT PRIMARY KEY, version TEXT NOT NULL, recorded INTEGER NOT NULL)")
+            db.execute("INSERT INTO launcher_failures VALUES (?,?,?)", (uuid4().hex, version, int(time.time())))
+            db.execute("DELETE FROM launcher_failures WHERE rowid NOT IN ("
+                       "SELECT rowid FROM launcher_failures ORDER BY rowid DESC LIMIT 128)")
+    except (OSError, sqlite3.Error, ValueError):
+        # Diagnostics must not prevent recovery even if local storage is unavailable.
+        pass
+
+
 def restore(root):
     with closing(sqlite3.connect(root/"local"/"control.sqlite3")) as db,db:
         db.execute("BEGIN IMMEDIATE")
@@ -124,6 +210,19 @@ def restore(root):
         # empty after recovery so another startup failure cannot toggle versions.
         db.execute("CREATE TABLE IF NOT EXISTS recovery_source("
                    "generation INTEGER PRIMARY KEY, failed TEXT NOT NULL)")
+        row = db.execute("SELECT generation,bundle,previous FROM active "
+                         "WHERE phase='restoring' AND previous IS NOT NULL").fetchone()
+        if row:
+            generation, failed, previous = row
+            if (root / "authority" / "decisions.sqlite3").exists():
+                authority = stable_authority().Authority(root)
+                if authority.launch_binding(generation):
+                    authority.bind_recovery(generation)
+            if initiative_marker(db, generation):
+                recovery = dict(kind="recovery", previous=failed, target=previous, branch="",
+                                card=None, digest=None)
+                db.execute("INSERT INTO initiative_launch VALUES (?,?)",
+                           (generation + 1, json.dumps(recovery)))
         db.execute("INSERT OR REPLACE INTO recovery_source SELECT generation+1,bundle "
                    "FROM active WHERE phase='restoring' AND previous IS NOT NULL")
         changed = db.execute("UPDATE active SET bundle=previous,previous=NULL,"
@@ -131,9 +230,11 @@ def restore(root):
         return bool(changed.rowcount)
 
 
-def source_checkout(repo, previous, target, generation):
+def source_checkout(repo, previous, target, generation, *, initiative=False):
     """Only switch the explicit source folder, after an owner decision and drain."""
     def git(*args):
+        if initiative:
+            return stable_authority()._git(repo, *args).decode("utf-8").strip()
         try:
             return subprocess.check_output(
                 ["git","-c","core.hooksPath=NUL",*args],cwd=repo,stderr=subprocess.PIPE,
@@ -146,60 +247,152 @@ def source_checkout(repo, previous, target, generation):
         return
     if current != previous or git("status","--porcelain"):
         raise ValueError("Source folder has changed. Preserve local edits.")
-    branch = f"liflex/run-{generation}-{target[:8]}-{uuid4().hex[:6]}"
+    branch = (initiative_branch(generation, target) if initiative
+              else f"liflex/run-{generation}-{target[:8]}-{uuid4().hex[:6]}")
     git("switch","--no-overwrite-ignore","-c",branch,target)
     if git("rev-parse","HEAD") != target:
         raise ValueError("Source switch failed")
 
 
-def select_source(root,cfg,generation):
-    repo = Path(cfg["repo"])
+def _select_source(root, repo, generation, db, *, checkout):
+    authority = stable_authority()
+    head = authority.source_head(repo)
+    tables = ({name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+              if db is not None else set())
+
+    def known(commit):
+        return ("initiative_commits" in tables and db.execute(
+            "SELECT 1 FROM initiative_commits WHERE sha=?", (commit,)).fetchone() is not None)
+
+    row = (db.execute("SELECT phase,previous,bundle,generation FROM active WHERE id=1").fetchone()
+           if "active" in tables else None)
+    if row is None:
+        if known(head):
+            raise PermissionError("Initiative source has no committed selection")
+        initiative_source_preflight(root, repo, generation, "running", None, None, None)
+        return
+
+    phase, previous, target, active_generation = row
+    if active_generation != generation:
+        raise ValueError("Stale source generation")
+    if phase not in ("running", "restoring"):
+        raise PermissionError("Invalid source generation phase")
+    recovery = None
+    if phase == "restoring" and previous is None and "recovery_source" in tables:
+        recovery = db.execute("SELECT failed FROM recovery_source WHERE generation=?", (generation,)).fetchone()
+        if recovery:
+            previous = recovery[0]
+    marker = initiative_marker(db, generation)
+    version = (db.execute("SELECT body FROM versions WHERE sha=?", (target,)).fetchone()
+               if "versions" in tables else None)
+    bundle = json.loads(version[0]) if version else {}
+    if not marker:
+        leaving_known_head = checkout and phase == "restoring" and head == previous and head != target
+        if (bundle.get("policy", {}).get("initiative") or known(target)
+                or (known(head) and not leaving_known_head)):
+            raise PermissionError("Initiative source has no committed selection")
+        manual = (bundle.get("manual") is True and bundle.get("root") == str(repo)
+                  and bundle.get("commit") == head == target)
+        if (phase == "restoring" and previous and previous != target and not manual
+                and authority.protected_transition(repo, previous, target)):
+            if not (recovery and head == target and authority._source_identity(repo) == (target, True)):
+                raise PermissionError("Protected source has no stable activation binding")
+    elif marker["kind"] == "forward" and (not bundle.get("digest") or marker.get("digest") != bundle["digest"]):
+        raise PermissionError("Initiative bundle changed")
+    elif marker["kind"] == "recovery" and phase == "running":
+        previous = marker["previous"]
+
+    initiative_source_preflight(root, repo, generation, phase, previous, target, marker)
+    if phase != "restoring":
+        return
+    if checkout:
+        source_checkout(repo, previous, target, generation, initiative=bool(marker))
+        if marker:
+            initiative_source_preflight(root, repo, generation, phase, previous, target, marker)
+    elif head != target:
+        raise PermissionError("Source checkout has not reached the selected revision")
+
+
+def select_source(root, cfg, generation, *, checkout=True):
+    repo = Path(cfg["repo"]).resolve()
     dbfile = root/"local"/"control.sqlite3"
     if dbfile.exists():
-        with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro",uri=True)) as db:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name='active'").fetchone():
-                row = db.execute("SELECT phase,previous,bundle,generation FROM active").fetchone()
-                if row and row[0]=="restoring":
-                    if row[3] != generation:
-                        raise ValueError("Stale source generation")
-                    previous = row[1]
-                    if previous is None and db.execute(
-                            "SELECT 1 FROM sqlite_master WHERE name='recovery_source'").fetchone():
-                        recovery = db.execute("SELECT failed FROM recovery_source WHERE generation=?",
-                                              (generation,)).fetchone()
-                        previous = recovery[0] if recovery else None
-                    source_checkout(repo,previous,row[2],generation)
+        with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            _select_source(root, repo, generation, db, checkout=checkout)
+    else:
+        _select_source(root, repo, generation, None, checkout=checkout)
     return str(repo)
+
+
+def run_source(root, repo, generation):
+    """The fresh Python process checks the checkout again before putting it on sys.path."""
+    import runpy
+    import site
+
+    cfg = settings(root)
+    if not cfg.get("source") or select_source(root, cfg, generation, checkout=False) != repo:
+        raise PermissionError("Source launch selection changed")
+    site.main()  # Source children start with -S, including before any .pth processing.
+    sys.argv[:] = [sys.argv[0], str(root), str(generation)]
+    sys.path.insert(0, repo)
+    runpy.run_module("emrg.fork", run_name="__main__")
 
 
 def supervise(root,cfg):
     try:
         with exclusive(root):
+            if (root / "authority" / "decisions.sqlite3").exists():
+                stable_authority().Authority(root).prepare()
             failures = 0
             while True:
-                verify_installation(root,cfg)
+                try:
+                    verify_installation(root,cfg)
+                except (ValueError,OSError):
+                    record_launch_failure(root)
+                    raise
                 try:
                     repo,gen = selected(root,cfg)
                     if cfg.get('source'):
                         repo = select_source(root,cfg,gen)
-                except (ValueError,OSError):
+                except (ValueError,OSError) as exc:
+                    if not isinstance(exc, PermissionError):
+                        record_launch_failure(root)
                     if restore(root):
                         continue
                     raise
-                cmd = [cfg["python"],"-I","-B","-X","pycache_prefix="+str(root/uuid4().hex),
-                       "-c","import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
-                       "runpy.run_module('emrg.fork',run_name='__main__')",repo,str(root),str(gen)]
-                rc = subprocess.call(cmd,cwd=root,env=dict(os.environ,EMRG_FORK_HOME=str(root/"local")))
+                cmd = [cfg["python"],"-I","-B"]
+                if cfg.get("source"):
+                    cmd.append("-S")
+                cmd.extend(["-X","pycache_prefix="+str(root/uuid4().hex),"-c"])
+                if cfg.get("source"):
+                    cmd.extend(["import runpy,sys; from pathlib import Path; "
+                                "runpy.run_path(sys.argv[1])['run_source'](Path(sys.argv[2]),sys.argv[3],int(sys.argv[4]))",
+                                str(Path(__file__).resolve()), str(root), repo, str(gen)])
+                else:
+                    cmd.extend(["import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
+                                "runpy.run_module('emrg.fork',run_name='__main__')",repo,str(root),str(gen)])
+                try:
+                    rc = subprocess.call(cmd,cwd=root,env=dict(os.environ,EMRG_FORK_HOME=str(root/"local")))
+                except OSError:
+                    record_launch_failure(root)
+                    try:
+                        if restore(root):
+                            continue
+                    except (sqlite3.Error, OSError):
+                        pass
+                    return 2
                 if rc == 42:
                     continue
                 if not rc:
                     return 0
+                record_launch_failure(root)
                 failures += 1
                 if failures > 3:
                     return rc
                 try:
                     restore(root)
-                except sqlite3.Error:
+                except (sqlite3.Error, OSError):
                     return rc
                 time.sleep(.4)
     except OSError:
@@ -211,7 +404,7 @@ def ensure(root,cfg):
         return request(root,{"op":"ping"})
     except (OSError, EOFError):
         launcher = cfg.get("launcher",str(root/"launch.py"))
-        subprocess.Popen([cfg["python"],"-I","-B",launcher,"serve",str(root)],
+        subprocess.Popen([cfg["python"],"-I","-B","-S",launcher,"serve",str(root)],
                          cwd=root,creationflags=subprocess.CREATE_NO_WINDOW,
                          stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     for _ in range(400):
@@ -247,15 +440,21 @@ def launch(root,client):
         return 0
     ensure(root,cfg)
     verify_installation(root,cfg)
+    source_repo = None
+    if cfg.get("source") and client in ("gui", "cli"):
+        _, generation = selected(root, cfg)
+        source_repo = select_source(root, cfg, generation, checkout=False)
     if client == "gui":
-        gui = Path(cfg["gui"])
+        gui = Path(cfg["gui"]).resolve()
+        if source_repo is not None and gui != Path(source_repo)/"emrg"/"gui":
+            raise PermissionError("Desktop path differs from selected source")
         env = {k:v for k,v in os.environ.items()
                if k not in ("NODE_OPTIONS","ELECTRON_RUN_AS_NODE","NODE_PATH")}
         subprocess.Popen([str(gui/"node_modules/electron/dist/electron.exe"),
                           str(gui/"fork-main.js"),str(root)],cwd=gui,env=env)
         return 0
     if client == "cli":
-        sys.path.insert(0,cfg["repo"])
+        sys.path.insert(0,source_repo or cfg["repo"])
         from emrg.fork.client import cli
         return cli(lambda data:request(root,data))
     raise ValueError("Unknown client")

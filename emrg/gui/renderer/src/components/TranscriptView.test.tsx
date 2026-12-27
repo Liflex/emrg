@@ -8,6 +8,7 @@ import { act } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TOOL_GROUP_TICK_MS, TranscriptView, summaryLine } from "./TranscriptView";
 import { createTranscriptStore, type ToolGroup, type TranscriptStore } from "../lib/transcript";
+import { createDaemonBridge, type DaemonEventFrame } from "../lib/daemonBridge";
 import { I18nProvider, t as translate } from "../lib/i18n";
 import {
   createMarkdownRenderer,
@@ -134,6 +135,45 @@ function setup(
     </I18nProvider>,
   );
 }
+
+it.each([false, true])("shows a private terminal reply once and clears it at a connection boundary (receipt delta %s)", async (receiptDelta) => {
+  const store = createTranscriptStore();
+  let emit: (frame: DaemonEventFrame) => void = () => {};
+  const bridge = createDaemonBridge({
+    transcript: store,
+    emrg: { sendMessage: async () => ({}) },
+    onEvent: (handler) => { emit = handler; return () => {}; },
+  });
+  const reply = {
+    request_id: "private-turn",
+    private_reply: true,
+    private_receipt: "Private reply receipt",
+    content: receiptDelta ? "Private reply receipt\n\nSynthetic private answer" : "Synthetic private answer",
+    timestamp: "2026-12-27T03:00:00",
+  };
+  setup(store, "s1");
+  act(() => {
+    if (receiptDelta) {
+      emit({ type: "message_delta", sid: "s1", data: { request_id: reply.request_id, content: reply.private_receipt } });
+    }
+    emit({ type: "done", data: reply, sid: "s1" });
+    emit({ type: "done", data: reply, sid: "s1" });
+  });
+  expect(await screen.findAllByText(/Synthetic private answer/)).toHaveLength(1);
+  expect(store.getEntries("s1")).toHaveLength(1);
+  expect(store.getEntries("other-chat")).toHaveLength(0);
+  const privateNode = screen.getByText(/Synthetic private answer/);
+  act(() => {
+    if (receiptDelta) emit({ type: "command_result", data: { type: "resume_result", session_id: "s1" }, sid: "s1" });
+    else emit({ type: "disconnected", data: {}, sid: "s1" });
+  });
+  expect(privateNode).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByText(reply.private_receipt)).toBeInTheDocument());
+  expect(screen.queryByText(/Synthetic private answer/)).toBeNull();
+  act(() => emit({ type: "done", data: reply, sid: "s1" }));
+  expect(screen.queryByText(/Synthetic private answer/)).toBeNull();
+  bridge.dispose();
+});
 
 /**
  * 批注入口（issue #3296）：按钮长在哪条回复上，是这件事的全部难点——长在所有回复上就分不清

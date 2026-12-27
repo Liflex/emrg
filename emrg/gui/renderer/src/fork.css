@@ -4,6 +4,7 @@ dialog.liflex-panel{margin:auto;width:min(940px,94vw);height:min(710px,92vh);pad
 .liflex-panel .line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px}
 .liflex-panel :is(button,input,textarea,select){color:inherit;background:#26292e;border:1px solid #41454c;border-radius:8px;font:inherit;padding:7px 12px}
 .liflex-panel :is(button,summary,select){cursor:pointer}
+.liflex-panel :is(button,input,textarea,select,summary,pre):focus-visible{outline:2px solid #8fddc2;outline-offset:3px}
 .liflex-panel button:hover,.liflex-panel button[aria-pressed=true],.liflex-panel button.primary{background:#204b43;border-color:#388372;color:#a6f2d5}
 .liflex-panel button:disabled{opacity:.55;cursor:default}
 .liflex-panel :is(label,summary,p){display:block;margin:10px 0}
@@ -25,4 +26,26 @@ dialog.liflex-panel{margin:auto;width:min(940px,94vw);height:min(710px,92vh);pad
 .liflex-notes .pass{margin-inline-start:12px}
 .liflex-notes article textarea{margin-block:14px}
 .liflex-notes h2{margin:0 auto 0 0}
-@media(max-width:700px){.liflex-panel .liflex-notes .changes{grid-template-columns:1fr}}
+.liflex-panel .liflex-initiative{margin-bottom:20px;overflow-wrap:anywhere}
+.liflex-initiative .initiative-summary{display:flex;flex-wrap:wrap;gap:4px 16px}
+.liflex-initiative .initiative-summary p{margin:0}
+.liflex-initiative .initiative-summary [role=status]{flex-basis:100%;color:#e3e5e9;font-weight:600}
+.liflex-initiative .initiative-settings{margin-block:12px;padding:12px}
+.liflex-initiative .initiative-settings select{width:auto;max-width:100%}
+.liflex-initiative .initiative-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:10px;margin-bottom:12px}
+.liflex-panel fieldset{min-width:0;border:1px solid #41454c;border-radius:8px;margin:0;padding:4px 10px 8px}
+.liflex-panel label input[type=checkbox]{margin-inline-end:7px}
+.liflex-initiative .initiative-observations{max-height:16rem;overflow:auto;padding-inline-start:24px}
+.liflex-initiative .initiative-observations li+li{margin-top:8px}
+.liflex-initiative .initiative-buttons{margin-top:12px}
+.liflex-panel .initiative-evidence .initiative-assessment{white-space:pre-wrap}
+.liflex-panel .initiative-evidence dl{display:grid;gap:4px}
+.liflex-panel .initiative-evidence dl>div{display:flex;gap:10px;flex-wrap:wrap}
+.liflex-panel .initiative-evidence dd{margin:0;color:#adb3bc}
+@media(max-width:700px){
+  dialog.liflex-panel{padding:12px}
+  .liflex-panel .changes{grid-template-columns:1fr;gap:10px}
+  .liflex-panel .changes .queue{display:flex;gap:6px;overflow-x:auto;padding:3px}
+  .liflex-panel .changes .queue button{width:auto;min-width:8rem;margin:0;padding:5px 8px}
+  .liflex-panel :is(article,form){padding:12px}
+}

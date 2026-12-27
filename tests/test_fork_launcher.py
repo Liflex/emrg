@@ -1,6 +1,6 @@
 import json
 import pytest
-from bootstrap.launch import settings, exclusive, address, selected
+from bootstrap.launch import settings, exclusive, address, protection_paths, selected
 
 
 def test_unknown_format(tmp_path):
@@ -39,3 +39,21 @@ def test_seal_detects_early_changes(tmp_path):
         with pytest.raises(ValueError):
             verify_installation(tmp_path,cfg)
         f.write_text("before")
+
+
+def test_investigator_and_local_data_policy_are_protected():
+    paths = ("investigate", "initiative_cases", "initiative_models", "initiative_research",
+             "initiative_archive", "persona", "persona_files", "knowledge", "knowledge_adapters")
+    assert all(protection_paths([f"emrg/fork/{name}.py"]) for name in paths)
+    assert protection_paths(["emrg/fork/notes.py"])  # No path-only exception.
+
+
+def test_decision_paths_and_new_runtime_paths_are_protected():
+    for path in (
+        "emrg/config.py", "EMRG/SERVER/inbox.py", "emrg/gui/nav-policy.js",
+        "emrg/gui/renderer/src/components/ApprovalDialog.tsx", "emrg/fork/new_service.py",
+        "bootstrap./owner_client.py", "EMRG\\gui\\main.js", "script.ps1:payload",
+        "EMRG~1/launcher.py", "docs/new-config.toml", "requirements-dev.txt", "docs/aux.md",
+    ):
+        assert protection_paths([path]), path
+    assert not protection_paths(["docs/example.md"])

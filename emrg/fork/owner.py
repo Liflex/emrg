@@ -11,6 +11,7 @@ from uuid import uuid4
 from emrg.server.tool_types import ToolDefinition, ToolResult
 from .evolution import cycle
 from .journal import write
+from .persona_context import private_turn
 from .trees import commit_id, file_at, git
 
 turn = ContextVar("owner_chat", default=None)
@@ -117,10 +118,30 @@ class OwnerTool:
 
     def definition(self):
         string = {"type":"string"}
+        if private := private_turn.get():
+            knowledge = (" Search local knowledge by query. To propose a fact, use persona_remember with subject, "
+                         "value and reason. Existing facts need id and expected_revision."
+                         if private.knowledge_enabled else " Optional knowledge is disabled for this turn.")
+            return ToolDefinition(
+                "emrg_local",
+                "Read the current persona catalog or a named document, inspect an available function, "
+                "or propose a revisioned edit or revert. MEMORY is a navigation document. "
+                "Edits require document, exact expected_revision and expected_snapshot from the view, "
+                "reason and complete replacement text. Reverts use target_revision instead of text. "
+                "For USER or factual knowledge include the complete current owner instruction as quote. "
+                "Use the status from the tool to report success. A stale turn requires a new owner message." + knowledge,
+                {"type": "object", "required": ["action"], "properties": {
+                    "action": {"type": "string", "enum": private.model_actions()},
+                    "document": {"type": "string", "enum": list(private.view.get("documents", ()))},
+                    **{name: string for name in ("query", "name", "expected_snapshot",
+                                                "target_revision", "text", "reason", "quote", "id", "subject")},
+                    "expected_revision": {"anyOf": [string, {"type": "integer"}]},
+                    "value": {}, "effective_at": {"type": "number"}, "expires_at": {"type": "number"},
+                }},
+            )
         return ToolDefinition("emrg_local",
             "Manage the owner's delegation preferences or prepare EMRG source changes. "
             "note records an explicit deferred owner instruction (quote the whole line). "
-            "observe records an agent hypothesis only when observations are enabled. "
             "list filters tracked paths by substring. read uses a path and optional 1-based line. "
             "propose needs a summary and edits with unique exact old text (empty only for new files). "
             "rule needs scope and text. Supply id to replace a rule or id and empty text to remove. "
@@ -132,7 +153,7 @@ class OwnerTool:
             "Otherwise edits to conflicted paths start from local HEAD. Other paths start from the Git merge. "
             "For upstream, adapt_upstream, rule and propose include quote from this owner's current request.",
             {"type":"object", "required":["action"], "properties":{
-                "action":{"type":"string","enum":["note","observe","list","read","propose","rule","upstream","upstream_status","upstream_read","upstream_hunks","adapt_upstream"]},
+                "action":{"type":"string","enum":["note","list","read","propose","rule","upstream","upstream_status","upstream_read","upstream_hunks","adapt_upstream"]},
                 "scope":{"type":"string","enum":["chat","project","global"]},
                 "quote":string,"text":string,"id":string,"path":string,"summary":string,
                 "line":{"type":"integer","minimum":1},"version":{"type":"integer","minimum":1},
@@ -153,11 +174,22 @@ class OwnerTool:
             return ToolResult(name="emrg_local",content=reason[:300],error=True)
 
     async def run(self, chat, args):
+        private = private_turn.get()
+        if private is not None:
+            if chat is not private.chat:
+                return dict(status="denied")
+            return await private.execute(args.get("ref"), self.confirm)
         action = args["action"]
-        if action in ("note", "observe"):
+        if isinstance(action, str) and action.startswith("persona_"):
+            return dict(status="denied")
+        if action == "observe":
+            # Diagnostic events come from local instrumentation. Model text
+            # cannot become evidence or an owner work order.
+            return dict(status="disabled")
+        if action == "note":
             from .intake import record_note, standalone
             result = record_note(self.runtime.notes, chat, args, "off")
-            if action == "note" and standalone(chat.prompt):
+            if standalone(chat.prompt):
                 chat.note_reply = result.get("message") or (
                     "Уточните, что записать на разбор." if result["status"] == "clarify"
                     else "Не удалось подтвердить запись. Проверьте раздел «На разбор».")

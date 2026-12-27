@@ -79,6 +79,8 @@ class Cards:
             c = self.get(cid)
             if c["version"] != version or c["state"] not in ("editing", "checking"):
                 raise ValueError("Stale revision")
+            if c["source"] == "initiative":
+                raise ValueError("Initiative review requires independent evidence")
             if c["diff"]:
                 if c["source"] == "upstream" and "paths" in fields:
                     fields["excluded"] = sorted((set(c.get("excluded", [])) | set(c["paths"]))
@@ -93,12 +95,14 @@ class Cards:
         if not rid:
             raise ValueError("Missing request ID")
         with write(self.db):
+            c = self.get(cid)
+            if c["source"] == "initiative":
+                return "unchecked"
             row = self.db.execute("SELECT * FROM decisions WHERE rid=?", (rid,)).fetchone()
             if row:
                 if row["payload"] != payload:
                     raise ValueError("Request ID conflict")
                 return row["result"]
-            c = self.get(cid)
             state = c["state"]
             if (rev, version) != (c["rev"], c["version"]):
                 result = "stale"

@@ -1,6 +1,8 @@
-import {cleanup, render, screen, fireEvent, waitFor} from '@testing-library/react'
+import {cleanup, render, screen, fireEvent, waitFor, within} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import {afterEach, beforeEach, it, expect, vi} from 'vitest'
 import {Initiatives} from './Initiatives'
+import type {InitiativeStatus} from '../lib/forkProtocol'
 
 const note = {id:17,version:1,text:'Сбой окна',source:'owner',state:'open',sid:'s1',message:'m1',history:[]}
 beforeEach(()=>localStorage.setItem('emrg.locale','ru'))
@@ -61,4 +63,86 @@ it('keeps the original revision on manual retry after a lost reply', async()=>{
   const writes=send.mock.calls.filter(c=>c[1].action==='append')
   expect(writes[1]).toEqual(writes[0])
   expect(writes[1][1].version).toBe(1)
+})
+
+const initiative:InitiativeStatus = {
+  mode:'off', directions:[], routes:[], available:['fixture / alpha','fixture / beta'],
+  route_snapshot:'shown',
+  background:'fixture / alpha', calls:2, tokens:1200, paused:false, reason:'off',
+  jobs:{waiting:1}, limits:{calls:20,tokens:100000,idle_seconds:300,interval_seconds:21600,
+    variant_seconds:900,variants:2,candidates:1}, observations:[],
+}
+
+it('discloses limits and sends only explicitly selected directions and allowed routes',async()=>{
+  const user=userEvent.setup()
+  const send=vi.fn().mockResolvedValue({status:'ok',notes:[],initiative})
+  render(<Initiatives sid={null} send={send} onChat={vi.fn()} initiative={initiative}/>)
+  const panel=within(screen.getByRole('region',{name:'Инициативы'}))
+  const save=panel.getByRole('button',{name:'Сохранить настройки инициатив'})
+  expect(panel.getByRole('combobox',{name:'Режим инициатив'})).toHaveValue('off')
+  expect(panel.getByText('Вызовы сегодня · 2 / 20')).toBeInTheDocument()
+  expect(panel.getByText('Фоновая модель · fixture / alpha')).toBeInTheDocument()
+  expect(send.mock.calls.map(call=>call[0])).toEqual(['notes'])
+  await user.selectOptions(panel.getByRole('combobox',{name:'Режим инициатив'}),'auto')
+  expect(save).toBeDisabled()
+  await user.click(panel.getByRole('checkbox',{name:'Дефекты'}))
+  expect(save).toBeDisabled()
+  await user.click(panel.getByRole('checkbox',{name:'fixture / beta'}))
+  save.focus()
+  await user.keyboard('{Enter}')
+  expect(send).toHaveBeenCalledWith('initiative',{
+    action:'configure',mode:'auto',directions:['defect'],routes:['fixture / beta'],route_snapshot:'shown',
+  },expect.any(String))
+})
+
+it('requires a new route selection when the recipient changes under the same label',()=>{
+  const send=vi.fn().mockResolvedValue({status:'ok',notes:[]})
+  const configured:InitiativeStatus={...initiative,mode:'auto',directions:['defect'],
+    routes:['fixture / alpha'],routes_confirmed:true}
+  const panel=(status:InitiativeStatus)=><Initiatives sid={null} active={false} send={send}
+    onChat={vi.fn()} initiative={status}/>
+  const view=render(panel(configured))
+  const route=()=>screen.getByRole('checkbox',{name:'fixture / alpha'})
+  expect(route()).toBeChecked()
+  view.rerender(panel({...configured,reason:'profile',route_snapshot:'replacement',routes_confirmed:false}))
+  expect(route()).not.toBeChecked()
+  expect(screen.getByRole('button',{name:'Сохранить настройки инициатив'})).toBeDisabled()
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('shows a budget wait and local observation gaps, with Stop, resume and explicit disable',async()=>{
+  const running:InitiativeStatus={...initiative,mode:'auto',directions:['defect'],routes:['fixture / alpha'],
+    paused:true,reason:'budget',observations:[{id:'sample',source:'gui',component:'window',operation:'restore',
+      outcome:'error',version:'abcdef0',episodes:2,repeats:5,operations:3,gap:true}]}
+  const send=vi.fn().mockResolvedValue({status:'ok',notes:[],initiative:running})
+  const renderPanel=(status:InitiativeStatus)=>
+    <Initiatives sid={null} send={send} onChat={vi.fn()} initiative={status}/>
+  const view=render(renderPanel(running))
+  expect(screen.getByText('Дневной лимит исчерпан')).toBeInTheDocument()
+  expect(screen.getByText('Эпизоды: 2 · Повторы: 5 · Операции: 3')).toBeInTheDocument()
+  expect(screen.getByText('Есть пробел в данных')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button',{name:'Стоп'}))
+  await waitFor(()=>expect(send).toHaveBeenCalledWith('initiative',{action:'stop'},expect.any(String)))
+  view.rerender(renderPanel({...running,reason:'authority_stopped'}))
+  expect(screen.getByRole('button',{name:'Возобновить'})).toBeDisabled()
+  view.rerender(renderPanel({...running,reason:'stopped'}))
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Возобновить'})).toBeEnabled())
+  fireEvent.click(screen.getByRole('button',{name:'Возобновить'}))
+  await waitFor(()=>expect(send).toHaveBeenCalledWith('initiative',{action:'resume'},expect.any(String)))
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Выключить инициативы'})).toBeEnabled())
+  fireEvent.click(screen.getByRole('button',{name:'Выключить инициативы'}))
+  expect(send).toHaveBeenCalledWith('initiative',{
+    action:'configure',mode:'off',directions:[],routes:[],
+  },expect.any(String))
+})
+
+it.each([
+  ['en','Initiatives','Initiative mode','Off','Refresh status'],
+  ['zh','自主研究','自主研究模式','关闭','刷新状态'],
+])('localizes accessible controls in %s',(locale,title,mode,off,refresh)=>{
+  localStorage.setItem('emrg.locale',locale)
+  render(<Initiatives sid={null} active={false} send={vi.fn()} onChat={vi.fn()} initiative={initiative}/>)
+  const panel=within(screen.getByRole('region',{name:title}))
+  expect(panel.getByRole('combobox',{name:mode})).toHaveDisplayValue(off)
+  expect(panel.getByRole('button',{name:refresh})).toBeEnabled()
 })

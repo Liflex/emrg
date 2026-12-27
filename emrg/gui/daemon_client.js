@@ -339,6 +339,65 @@ function pickSessionCwd(frame, fallbackCwd = null) {
   return cwd;
 }
 
+// One visible approval, bound to the exact renderer frame and wire that received it.
+class ApprovalRoute {
+  constructor() {
+    this.pending = null;
+    this.sequence = 0;
+  }
+
+  clear() {
+    const pending = this.pending;
+    this.pending = null;
+    if (pending) pending.socket.off("close", pending.onClose);
+  }
+
+  receive(connection, frame, question, onLost) {
+    const { session_id: sessionId, request_id: requestId, timeout_seconds: timeout } = question;
+    const socket = connection.ws;
+    if (!frame || !isSessionId(sessionId) || typeof requestId !== "string" || !requestId
+        || !connection.connected || socket?.readyState !== WebSocket.OPEN) return undefined;
+    const previous = this.pending;
+    if (previous?.sessionId === sessionId && previous.requestId === requestId) return undefined;
+    this.clear();
+    const deliveryId = ++this.sequence;
+    const deadline = Number.isFinite(timeout) && timeout > 0 ? performance.now() + timeout * 1000 : Infinity;
+    const onClose = () => {
+      if (this.pending?.deliveryId !== deliveryId) return;
+      this.clear();
+      onLost({ session_id: sessionId, request_id: requestId, delivery_id: deliveryId, outcome: "connection_lost" });
+    };
+    this.pending = { frame, connection, socket, sessionId, requestId, deliveryId, deadline, onClose };
+    socket.once("close", onClose);
+    return deliveryId;
+  }
+
+  resolve(frame, { session_id: sessionId, request_id: requestId }) {
+    const pending = this.pending;
+    if (!pending || pending.frame !== frame || pending.sessionId !== sessionId || pending.requestId !== requestId) {
+      return undefined;
+    }
+    this.clear();
+    return pending.deliveryId;
+  }
+
+  async respond(frame, { sessionId, requestId, deliveryId, approved }) {
+    const pending = this.pending;
+    if (!pending || pending.frame !== frame || pending.sessionId !== sessionId || pending.requestId !== requestId
+        || pending.deliveryId !== deliveryId || typeof approved !== "boolean") return false;
+    this.clear();
+    const { connection, socket, deadline } = pending;
+    if (!connection.connected || connection.ws !== socket || socket.readyState !== WebSocket.OPEN
+        || performance.now() >= deadline) return false;
+    const payload = { type: "approval_response", session_id: sessionId, request_id: requestId, approved };
+    try {
+      return await new Promise(resolve => socket.send(JSON.stringify(payload), error => resolve(!error)));
+    } catch {
+      return false;
+    }
+  }
+}
+
 class DaemonClient {
   constructor({ logger = console, authTimeoutMs = AUTH_TIMEOUT_MS, isPackaged = false, deltaBatchMs = 0 } = {}) {
     this.logger = logger;
@@ -958,9 +1017,14 @@ class DaemonClient {
     );
 
     // 5. 注册 message/close 监听 → 事件流分发
-    this.ws.on("message", (data) => this._onFrame(data));
-    this.ws.on("close", () => this._onClose());
-    this.ws.on("error", (e) => this.logger.warn(`[gui] ws error: ${e.message}`));
+    const socket = this.ws;
+    socket.on("message", (data) => {
+      if (this.ws === socket) this._onFrame(data);
+    });
+    socket.on("close", () => {
+      if (!this.ws || this.ws === socket) this._onClose();
+    });
+    socket.on("error", (e) => this.logger.warn(`[gui] ws error: ${e.message}`));
 
     // 连接成功后发一次 ping（G19：拿 server_id/model/evolution_count，不做轮询）
     this.sendCommand("ping");
@@ -1615,7 +1679,7 @@ function generateSessionId(seed) {
 }
 
 module.exports = {
-  DaemonClient, generateSessionId, isSessionId, pickSessionCwd,
+  ApprovalRoute, DaemonClient, generateSessionId, isSessionId, pickSessionCwd,
   TOKEN_FILE, MAX_PAYLOAD, EMRGD_PORT, EMRGD_START_ERR,
   installedPrefix, installedPython, installedPythonPath,
 };

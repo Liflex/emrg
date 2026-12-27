@@ -7,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from emrg.fork import codex_client, codex_rpc
-from emrg.fork.activity import Activity
 from emrg.fork.codex_rpc import CodexError
 from emrg.fork.instance import Runtime
 from emrg.fork.profiles import Profiles
@@ -26,18 +25,18 @@ def provider(**opts):
 
 def test_check_save_and_route(tmp_path, monkeypatch):
     async def exercise():
-        rt = Runtime.__new__(Runtime)
-        db = open_state(tmp_path, "app")
-        p = Profiles(db, Vault(tmp_path / "keys"))
-        rt.__dict__.update(quit=False, window_lease=None, codex=None, activity=Activity(), running=set(),
-                           errors=[], profiles=p, generation=3)
+        (tmp_path / "install.json").write_text(json.dumps({
+            "format": 1, "repo": str(tmp_path), "initial": "1" * 40, "source": False,
+        }), encoding="utf-8")
+        rt = Runtime(tmp_path, 1)
+        p = rt.profiles
         async def discover():
             return "private-binding", CATALOG
         monkeypatch.setattr(codex_rpc, "discover", discover)
         def op(name, **args):
-            return rt.handle(dict(op=name, desktop=True, window_generation=3, **args))
+            return rt.handle(dict(op=name, desktop=True, window_generation=1, **args))
 
-        assert rt.handle(dict(op="codex_check", desktop=True, window_generation=2))["status"] == "stale"
+        assert rt.handle(dict(op="codex_check", desktop=True, window_generation=0))["status"] == "stale"
         assert op("provider", provider=provider())["status"] == "stale"
         ticket = op("codex_check")["ticket"]
         assert op("codex_check")["status"] == "busy"
@@ -91,7 +90,7 @@ def test_check_save_and_route(tmp_path, monkeypatch):
         assert resolve(p, "default").account == pinned.account
         assert pinned.effort == "low"
         assert resolve(p, "chat/http") == parent
-        db.close()
+        rt.db.close()
     asyncio.run(exercise())
 
 

@@ -919,6 +919,8 @@ class LlmClient:
         tools: Optional[list[dict]] = None,
         exchange: Optional[dict] = None,
         max_tokens: Optional[int] = None,
+        *,
+        send_guard=None,
     ) -> AsyncIterator[dict]:
         """Streaming chat with optional tool calling.
 
@@ -949,6 +951,9 @@ class LlmClient:
         Retries on transient HTTP errors (429, 5xx) with exponential backoff,
         same as chat().
         """
+        if send_guard is not None:
+            # Private turns never make a diagnostic copy or report provider text.
+            exchange = None
         client = await self._get_client()
         url = f"{self.config.base_url}/chat/completions"
         payload = self._make_payload(messages, tools, stream=True, max_tokens=max_tokens)
@@ -991,7 +996,16 @@ class LlmClient:
             yielded_delta = False
 
             try:
+                if send_guard is not None:
+                    send_guard()
                 async with client.stream("POST", url, headers=headers, json=payload) as resp:
+                    if send_guard is not None:
+                        send_guard()
+                        if resp.status_code != 200:
+                            if resp.status_code in RETRYABLE_STATUSES and attempt < MAX_RETRIES:
+                                await asyncio.sleep(RETRY_BASE_DELAY * (2 ** attempt))
+                                continue
+                            raise RuntimeError(f"Private request failed (HTTP {resp.status_code})")
                     if resp.status_code != 200:
                         text = await resp.aread()
                         # Content-filter refusal: the same one-shot-per-rung ladder
@@ -1082,7 +1096,8 @@ class LlmClient:
                             # The rule before the window, the module's own stated convention
                             # (see `_redact_text`): `json_str` is raw text off the wire, so the
                             # window must not be the only thing that happens to it.
-                            logger.debug("SSE parse skip: %s", _redact_text(json_str)[:80])
+                            if send_guard is None:
+                                logger.debug("SSE parse skip: %s", _redact_text(json_str)[:80])
                             continue
 
                         # A provider may report usage on a chunk that carries no
@@ -1184,6 +1199,8 @@ class LlmClient:
                             return
 
                     if blocked:
+                        if send_guard is not None:
+                            raise RuntimeError("Private request was filtered")
                         content_risk_stage = self._advance_content_filter_ladder(
                             payload, original_messages, content_risk_stage,
                             streaming=True,

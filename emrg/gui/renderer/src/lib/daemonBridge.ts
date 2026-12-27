@@ -20,6 +20,7 @@ import type { ImageAttach } from "./composer";
 import type { TreeEntry } from "./fileTree";
 import type { UsageGroup } from "./usageRanking";
 import { logLine } from "./log";
+import { getLocale } from "./i18n";
 import {
   extractImagePaths,
   imageAttachmentPaths,
@@ -386,6 +387,7 @@ export interface DaemonAppState {
 /** `approval_request` 帧的载荷（daemon `request_approval`）。 */
 export interface PendingApproval {
   requestId: string;
+  deliveryId?: number;
   question: string;
   /**
    * 提问的各部分（rant 2026-11-30T20:44:24）：要执行什么、放开哪一档、为什么。
@@ -928,6 +930,7 @@ export interface DaemonBridgeDeps {
     respondApproval?(p: {
       sessionId: string;
       requestId: string;
+      deliveryId?: number;
       approved: boolean;
     }): Promise<{ ok?: boolean }>;
     /**
@@ -1353,6 +1356,15 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     }
   }
 
+  function reportApprovalLoss(sid: string | null): void {
+    const message = {
+      ru: "Не удалось отправить решение. Подтверждение больше недоступно.",
+      en: "The decision could not be sent. This approval is no longer available.",
+      zh: "无法发送决定。此确认请求已失效。",
+    };
+    transcript.addSystemMessage(message[getLocale()], sid);
+  }
+
   function armApprovalBound(requestId: string, timeoutSeconds: unknown): void {
     clearApprovalBound();
     const seconds =
@@ -1560,6 +1572,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // 这正是 TUI 那一半已经做过的事（`emrg/client/app.py`，stage「requirement 3 TUI half」）。
         const resume = data as ResumeResultData;
         if (resume?.type !== "resume_result") break;
+        transcript.clearPrivateReplies(resume.session_id ?? sid);
         const k = KEY(resume.session_id ?? sid);
         const startedMs = resumeTurnInstantMs(resume.meta);
         const { [k]: _drop, ...rest } = store.get().turnStartBySid;
@@ -1985,6 +1998,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // （`done` / `tool_end`），不在这里停下它们，屏幕会一直说「正在跑」——
         // 而这一帧正是「那边不再跑了」的唯一陈述（issue #3492）。
         transcript.clearTyping(sid);
+        transcript.clearPrivateReplies(sid);
         transcript.interruptRunningTools(sid);
         // 队列留在 daemon 那边（收件箱文件），断连时这里不清标记：它们说的是那边的事实，
         // 重连时 `resume_result.meta.queue` 会把整条队列再报一遍。
@@ -1999,9 +2013,9 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // is a refusal. The frame carries the question, so it is stored whole —
         // and `sid` is kept beside it because the answer has to travel back on the
         // same session's connection.
-        const ap = data as { request_id?: string; question?: string; timeout_seconds?: number };
+        const ap = data as { request_id?: string; question?: string; timeout_seconds?: number; delivery_id?: number };
         const requestId = String(ap?.request_id || "");
-        if (requestId) {
+        if (requestId && sid) {
           store.update((s) => ({
             ...s,
             pendingApproval: {
@@ -2009,6 +2023,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
               question: String(ap?.question || ""),
               parts: readApprovalParts(data),
               sessionId: sid,
+              ...(ap.delivery_id === undefined ? {} : { deliveryId: ap.delivery_id }),
             },
           }));
           // The daemon declares how long it will wait; this dialog is bounded by
@@ -2025,15 +2040,17 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // accepted, while i18n already promised "a timeout counts as a denial".
         // Only a frame naming the question on screen closes it: a resolved
         // request from another session must not dismiss this one.
-        const ar = data as { request_id?: string };
+        const ar = data as { request_id?: string; delivery_id?: number; outcome?: string };
         const resolvedId = String(ar?.request_id || "");
         const current = store.get().pendingApproval;
-        if (current && resolvedId && current.requestId === resolvedId) {
+        if (current && current.sessionId === sid && current.requestId === resolvedId
+            && current.deliveryId === ar.delivery_id) {
           // The frame closed it first, so its timer must not fire later: it is
           // armed for a request id this store no longer holds, but a timer that
           // outlives its question is a leak with a state write attached.
           clearApprovalBound();
           store.update((s) => ({ ...s, pendingApproval: null }));
+          if (ar.outcome === "connection_lost") reportApprovalLoss(sid);
         }
         break;
       }
@@ -2176,7 +2193,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     if (typeof ask !== "function" || !isRemoteSessionId(sid)) return;
     const paths: string[] = [];
     for (const e of transcript.getEntries(sid)) {
-      if (e.kind !== "assistant") continue;
+      if (e.kind !== "assistant" || e.privateReceipt !== undefined) continue;
       if (rid && e.rid !== rid) continue;
       for (const seg of e.segments) paths.push(...extractImagePaths(seg.text));
     }
@@ -2275,22 +2292,22 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
     // armed for a question that no longer exists (issue #1757).
     clearApprovalBound();
     store.update((s) => ({ ...s, pendingApproval: null }));
-    if (!pending) return false;
+    if (!pending?.sessionId) return false;
     const responder = emrg.respondApproval;
     if (!responder) return false;
     try {
-      await responder({
-        sessionId: pending.sessionId || "",
+      const { ok } = await responder({
+        sessionId: pending.sessionId,
         requestId: pending.requestId,
+        ...(pending.deliveryId === undefined ? {} : { deliveryId: pending.deliveryId }),
         approved,
       });
+      if (ok === true) return true;
     } catch {
-      // The answer did not reach the daemon. It is not retried: the daemon's
-      // channel is fail-closed and its timeout is the fallback, so a silent
-      // command is reported by the daemon, not guessed at here.
-      return false;
+      // Transport failures retire the decision just like a closed route.
     }
-    return true;
+    reportApprovalLoss(pending.sessionId);
+    return false;
   }
 
   /**

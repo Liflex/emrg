@@ -24,7 +24,8 @@ npm.cmd --prefix emrg/gui/renderer ci
 для новых чатов и отдельно для самоулучшения. Для терминала из той же папки
 
 ```powershell
-& .\.venv\Scripts\python.exe -I -B .\bootstrap\launch.py cli "$env:LOCALAPPDATA\EMRG Liflex"
+$Install = Join-Path $env:LOCALAPPDATA 'EMRG Liflex'
+& .\.venv\Scripts\python.exe -I -B -S (Join-Path $Install 'launch.py') cli $Install
 ```
 
 ### Правки и обновления
@@ -42,6 +43,29 @@ npm.cmd --prefix emrg/gui/renderer ci
 - Закрытие окна оставляет контроллер доступным терминалу и расписанию. Для диагностики
   используйте команду терминала выше. Не перезаписывайте профиль при ошибке запуска.
 
+<a id="owner-controls"></a>
+### Пауза, подтверждение и восстановление
+
+В **Изменения → На разбор → Инициативы** видны режим, бюджет, состояние очереди и причина ожидания. «Стоп» ставит инициативы на паузу. В терминале доступны `/notes status`, `/notes stop` и `/notes resume`. Для полной остановки сбора диагностических признаков установите режим «Выключено».
+
+Оба способа установки сохраняют `launch.py`, `authority.py` и `owner_client.py` рядом с `install.json`. Если окно зависло или закрыто, используйте установленный клиент из локального сеанса Windows владельца. В примере для исходного режима команды выполняются из папки исходников. Для подготовленной установки возьмите Python из `venv\Scripts\python.exe` внутри её корня.
+
+```powershell
+$Install = Join-Path $env:LOCALAPPDATA 'EMRG Liflex'
+$InstallPython = '.\.venv\Scripts\python.exe'
+$OwnerClient = Join-Path $Install 'owner_client.py'
+& $InstallPython -I -B -S $OwnerClient stop
+& $InstallPython -I -B -S $OwnerClient pending
+```
+
+Для записи решения по существующему запросу выполните `& $InstallPython -I -B -S $OwnerClient confirm $ReviewId`, подставив идентификатор из `pending`, и проверьте данные в системном диалоге. Само подтверждение ещё не устанавливает редакцию. Возобновляйте работу командой `& $InstallPython -I -B -S $OwnerClient resume` после проверки показанных причин и разрешённых маршрутов. Независимая остановка отзывает прежние допуски и сохраняет расход. После неё может понадобиться свежая проверка и новое решение.
+
+При обычной смене дождитесь совпадения версии ядра, поколения и окна в «Изменениях». Если новый запуск сорвался, дождитесь восстановления предыдущей редакции. После обрыва связи проверьте карточку, прежде чем отправить новое решение. Откат не возвращает отозванные разрешения. Штатный загрузчик блокирует защищённую активацию, пока нет проверенной границы ОС между кандидатом и полномочиями на запуск и восстановление. Согласие в системном диалоге или успешный опыт в лаборатории эту границу не заменяет. Испытывайте смену и отказ в одноразовой установке по [матрице](fork-acceptance.md#initiative-acceptance).
+
+Загрузчик сверяет фактический коммит до загрузки кода. Ручной переход на зарегистрированный коммит инициативы без решения для текущего поколения остановит запуск и сохранит исходники. Для обычной работы вернитесь к своей ранее выбранной версии. Ручные правки в исходном режиме по-прежнему доступны на незарегистрированных версиях.
+
+Настройки **Личность** и **Знания** находятся в исходном диалоге ⇄. Проверьте получателя перед включением и повторно при смене модели или проекта. Частный контекст и незаконченная правка центра не передаются при смене окна. **Журнал функций** в «Изменениях» показывает локальные этапы доставки и позволяет составить список для обсуждения. Подробные действия приведены в [справке](fork-reference.md#persona-reference).
+
 ## English
 
 The default desktop shortcut starts Python and Electron from one Git checkout.
@@ -55,6 +79,8 @@ Commit manual UI edits before reloading. The renderer refreshes in place. Electr
 switches this clean checkout to a new local branch. Rollback preserves the current
 chat database. The previous branch remains available. Settings, keys, review trees
 and drafts stay in the local Windows profile. Keep the checkout and profile paths stable.
+
+For a closed or unresponsive window, use the [installed owner client](#owner-controls). Its independent stop survives a queue resume. The stock launcher blocks protected activation until a qualified OS boundary is available. The [operator reference](fork-reference.md#initiative-reference) covers initiative, persona and journal controls.
 
 ## Prepared variant / Дополнительный вариант
 

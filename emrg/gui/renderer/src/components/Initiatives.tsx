@@ -1,16 +1,22 @@
-import {useEffect, useRef, useState} from 'react'
+import {useEffect, useId, useRef, useState} from 'react'
 import {useI18n} from '../lib/i18n'
 import {useWindowPart} from '../lib/windowHandoff'
-import type {Data, Note, Reply} from '../lib/forkProtocol'
+import {initiativeDirections, initiativeModes} from '../lib/forkProtocol'
+import type {Data, InitiativeMode, InitiativeStatus, Note, Reply} from '../lib/forkProtocol'
 
 type Props = {
   sid: string | null
   active?: boolean
+  initiative?: InitiativeStatus
+  operate?: (payload: Data) => Promise<Reply>
+  generation?: number
+  disconnected?: boolean
+  draining?: boolean
   send: (op: string, payload: Data, rid: string) => Promise<Reply>
   onChat: (id: string, message?: string) => void
 }
 
-export function Initiatives({sid, active=true, send, onChat}: Props) {
+export function Initiatives({sid, active=true, send, onChat, initiative, operate, generation, disconnected, draining}: Props) {
   const {t} = useI18n()
   const [general, setGeneral] = useState(false)
   const scope = general ? null : sid
@@ -89,7 +95,11 @@ export function Initiatives({sid, active=true, send, onChat}: Props) {
     finally {setBusy(false)}
   }
 
-  return <section className="liflex-notes" aria-label={label('title')}>
+  return <>
+    {(initiative||operate)&&<InitiativeControls status={initiative} generation={generation}
+      disconnected={disconnected} draining={draining}
+      operate={operate??(payload=>send('initiative',payload,crypto.randomUUID()))}/>}
+    <section className="liflex-notes" aria-label={label('title')}>
     <div className="line">
       {sid?<select aria-label={label('title')} disabled={busy||!!draft||!!addition} value={general?'main':'project'}
         onChange={e=>{setGeneral(e.target.value==='main');setRows(undefined);setLost([]);select(undefined);receipt(undefined)}}>
@@ -143,5 +153,141 @@ export function Initiatives({sid, active=true, send, onChat}: Props) {
         </div>:<button disabled={busy||!!addition} onClick={()=>confirm(key!)}>{label('delete')}</button>}
       </article>}
     </div>}
+    </section>
+  </>
+}
+
+const reasons = new Set(['off','local','stopped','authority_stopped','unavailable','direction','route',
+  'profile','chat','budget','unbounded','review','reconcile','sources','expired','crash','crashes','clock','waiting'])
+const initiativeErrors = new Set(['needs_model','invalid','unavailable','stale','reopen','offline','reconnecting','busy'])
+
+function InitiativeControls({status,generation,disconnected,draining,operate}:{
+  status?:InitiativeStatus; generation?:number; disconnected?:boolean; draining?:boolean
+  operate:(payload:Data)=>Promise<Reply>
+}) {
+  const {t}=useI18n()
+  const heading=useId()
+  const [busy,setBusy]=useState(false)
+  const [notice,setNotice]=useState('')
+  const [unconfirmed,setUnconfirmed]=useState(false)
+  const message=(key:string,params?:Data)=>t('initiative.'+key,params)
+  async function submit(payload:Data) {
+    if(busy||disconnected)return
+    setBusy(true)
+    setNotice('')
+    try {
+      const {status:reply}=await operate(payload)
+      if(reply==='ok'){
+        setUnconfirmed(false)
+        if(payload.action!=='status')setNotice('saved')
+      }else{
+        if(['stale','reopen','offline','reconnecting'].includes(reply))setUnconfirmed(true)
+        setNotice('error.'+(initiativeErrors.has(reply)?reply:'failed'))
+      }
+    }catch{
+      setUnconfirmed(true)
+      setNotice('error.offline')
+    }finally{setBusy(false)}
+  }
+  const unavailable=busy||disconnected||status?.reason==='unavailable'
+  const locked=unavailable||unconfirmed||draining
+  const configKey=JSON.stringify([generation,status?.mode,status?.directions,status?.routes,
+    status?.available,status?.route_snapshot,status?.routes_confirmed])
+  const reason=status?.reason
+  return <section className="liflex-initiative" aria-labelledby={heading}>
+    <h2 id={heading}>{message('title')}</h2>
+    {!status ? <p>{message('reason.unavailable')}</p> : <>
+      <p>{message('policy')}</p>
+      <div className="initiative-summary">
+        <p role="status">{message('reason.'+(reason&&reasons.has(reason)?reason:
+          reason?'waiting':status.jobs.running?'running':'idle'))}</p>
+        <p>{message('currentMode',{mode:message('mode.'+status.mode)})}</p>
+        <p>{message('background',{model:status.background||message('none')})}</p>
+        <p>{message('calls',{used:status.calls,limit:status.limits.calls??'—'})}</p>
+        <p>{message('tokens',{used:status.tokens,limit:status.limits.tokens??'—'})}</p>
+      </div>
+      <details>
+        <summary>{message('limits')}</summary>
+        <ul>{(['idle_seconds','interval_seconds','variant_seconds','variants','candidates'] as const).map(key=>
+          status.limits[key]!==undefined&&<li key={key}>{message('limit.'+key,{value:status.limits[key]})}</li>)}
+          <li>{message('single')}</li>
+        </ul>
+        <p>{message('jobs',{queued:status.jobs.queued??0,running:status.jobs.running??0,
+          waiting:status.jobs.waiting??0,finished:status.jobs.finished??0})}</p>
+      </details>
+      <InitiativeSettings key={configKey} status={status} locked={!!locked} submit={submit}/>
+      {!!status.observations.length&&<details>
+        <summary>{message('observations',{count:status.observations.length})}</summary>
+        <p>{message('retention')}</p>
+        <ul className="initiative-observations">{status.observations.map(row=><li key={row.id}>
+          <strong>{[row.component,row.operation,row.outcome,row.version].map(value=>{
+            const key='initiative.event.'+value
+            const translated=t(key)
+            return translated===key?value:translated
+          }).join(' · ')}</strong>
+          <div>{message('counts',{episodes:row.episodes,repeats:row.repeats,operations:row.operations})}</div>
+          {row.gap&&<small className="fail">{message('gap')}</small>}
+        </li>)}</ul>
+      </details>}
+    </>}
+    <div className="line initiative-buttons">
+      {status&&status.mode!=='off'&&<button type="button" disabled={unavailable||reason==='stopped'||reason==='authority_stopped'}
+        onClick={()=>void submit({action:'stop'})}>{message('stop')}</button>}
+      {status&&<button type="button" disabled={locked||!['stopped','crashes','clock'].includes(reason??'')}
+        onClick={()=>void submit({action:'resume'})}>{message('resume')}</button>}
+      {status&&status.mode!=='off'&&<button type="button" disabled={locked}
+        onClick={()=>void submit({action:'configure',mode:'off',directions:[],routes:[]})}>{message('disable')}</button>}
+      <button type="button" disabled={busy||disconnected}
+        onClick={()=>void submit({action:'status'})}>{message('refresh')}</button>
+    </div>
+    {notice&&<p role={notice==='saved'?'status':'alert'} className={notice==='saved'?'pass':'fail'}>{message(notice)}</p>}
   </section>
+}
+
+function InitiativeSettings({status,locked,submit}:{
+  status:InitiativeStatus; locked:boolean; submit:(payload:Data)=>Promise<void>
+}) {
+  const {t}=useI18n()
+  const [mode,setMode]=useState(status.mode)
+  const [directions,setDirections]=useState(status.directions)
+  const [routes,setRoutes]=useState(status.routes_confirmed===false?[]:status.routes)
+  const selectedRoutes=status.available.filter(route=>routes.includes(route))
+  const allowed=mode!=='auto'||(!!status.route_snapshot&&!!status.background&&!!directions.length&&!!selectedRoutes.length)
+  const pendingMode=mode!==status.mode
+  return <form className="initiative-settings" onSubmit={event=>{
+    event.preventDefault()
+    if(locked||!allowed)return
+    void submit({action:'configure',mode,directions:mode==='auto'?directions:[],
+      routes:mode==='auto'?selectedRoutes:[],...(mode==='auto'?{route_snapshot:status.route_snapshot}:{})})
+  }}>
+    <label>{t('initiative.mode')}
+      <select value={mode} disabled={locked} onChange={event=>setMode(event.target.value as InitiativeMode)}>
+        {initiativeModes.map(value=><option key={value} value={value}>{t('initiative.mode.'+value)}</option>)}
+      </select>
+    </label>
+    {mode==='auto'&&<div className="initiative-choices">
+      <fieldset disabled={locked}>
+        <legend>{t('initiative.directions')}</legend>
+        {initiativeDirections.map(direction=><label key={direction}>
+          <input type="checkbox" checked={directions.includes(direction)} onChange={event=>
+            setDirections(event.target.checked?[...directions,direction]:directions.filter(value=>value!==direction))}/>
+          {t('initiative.direction.'+direction)}
+        </label>)}
+      </fieldset>
+      <fieldset disabled={locked}>
+        <legend>{t('initiative.routes')}</legend>
+        {!status.available.length&&<p>{t('initiative.error.needs_model')}</p>}
+        {status.available.map(route=><label key={route}>
+          <input type="checkbox" checked={routes.includes(route)} onChange={event=>
+            setRoutes(event.target.checked?[...routes,route]:routes.filter(value=>value!==route))}/>
+          {route}
+        </label>)}
+        {!!status.routes.length&&(status.routes_confirmed===false||
+          status.routes.some(route=>!status.available.includes(route)))&&<p className="fail">{t('initiative.revoked')}</p>}
+      </fieldset>
+    </div>}
+    <button className="primary" disabled={locked||!allowed||(!pendingMode&&mode!=='auto')}>
+      {t('initiative.save')}
+    </button>
+  </form>
 }

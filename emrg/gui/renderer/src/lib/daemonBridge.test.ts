@@ -21,6 +21,7 @@ function setup() {
   const transcript = createTranscriptStore({ t });
   const sendMessage = vi.fn().mockResolvedValue({ requestId: "req-1" });
   const setSandbox = vi.fn().mockResolvedValue({ ok: true });
+  const respondApproval = vi.fn().mockResolvedValue({ ok: true });
   const setSandboxRoots = vi.fn().mockResolvedValue({ ok: true });
   const setModel = vi.fn().mockResolvedValue({ ok: true, scope: "session" });
   const listModels = vi.fn().mockResolvedValue({
@@ -43,13 +44,13 @@ function setup() {
   });
   const bridge = createDaemonBridge({
     onEvent,
-    emrg: { sendMessage, setSandbox, setSandboxRoots, setModel, listModels, usageWindow, localizeImages },
+    emrg: { sendMessage, respondApproval, setSandbox, setSandboxRoots, setModel, listModels, usageWindow, localizeImages },
     transcript,
     t,
   });
   return {
     bridge, transcript, t, sendMessage, setSandbox, setSandboxRoots, setModel, listModels,
-    usageWindow, localizeImages, onEvent, disposeCb,
+    usageWindow, localizeImages, onEvent, disposeCb, respondApproval,
     emit: (f: DaemonEventFrame) => cb?.(f),
   };
 }
@@ -872,6 +873,50 @@ describe("createDaemonBridge", () => {
     emit({ type: "approval_request", data: { request_id: "appr-2", question: "widen?" }, sid: "s1" });
     emit({ type: "approval_resolved", data: { request_id: "appr-2", outcome: "timed_out" }, sid: "s1" });
     expect(bridge.store.get().pendingApproval).toBeNull();
+  });
+
+  it("keeps the original approval session and delivery after switching conversations", async () => {
+    const { emit, bridge, respondApproval } = setup();
+    emit({ type: "approval_request", data: {
+      request_id: "appr-12", session_id: "s1", question: "Approve?", delivery_id: 17,
+    }, sid: "s1" });
+    emit({ type: "open_sessions", data: { activeSid: "s2" } });
+    emit({ type: "approval_resolved", data: { request_id: "appr-12", outcome: "cancelled" }, sid: "s2" });
+    expect(await bridge.respondApproval(true)).toBe(true);
+    expect(respondApproval).toHaveBeenCalledExactlyOnceWith({
+      sessionId: "s1", requestId: "appr-12", approved: true, deliveryId: 17,
+    });
+  });
+
+  it("keeps another session's disconnect separate and reports losing the approval route", async () => {
+    const { emit, bridge, transcript, respondApproval } = setup();
+    respondApproval.mockResolvedValue({ ok: false });
+    emit({ type: "approval_request", data: {
+      request_id: "appr-13", question: "Approve?", delivery_id: 18,
+    }, sid: "s1" });
+    emit({ type: "disconnected", data: {}, sid: "s2" });
+    expect(bridge.store.get().pendingApproval?.requestId).toBe("appr-13");
+    expect(await bridge.respondApproval(true)).toBe(false);
+    expect(await bridge.respondApproval(true)).toBe(false);
+    expect(entriesText(transcript, "s1")).toHaveLength(1);
+    expect(entriesText(transcript, "s2")).toEqual([]);
+    expect(respondApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it("dismisses a lost connection only for the matching approval delivery", () => {
+    const { emit, bridge, transcript } = setup();
+    emit({ type: "approval_request", data: {
+      request_id: "appr-14", question: "Approve?", delivery_id: 19,
+    }, sid: "s1" });
+    emit({ type: "approval_resolved", data: {
+      request_id: "appr-14", delivery_id: 18, outcome: "connection_lost",
+    }, sid: "s1" });
+    expect(bridge.store.get().pendingApproval?.requestId).toBe("appr-14");
+    emit({ type: "approval_resolved", data: {
+      request_id: "appr-14", delivery_id: 19, outcome: "connection_lost",
+    }, sid: "s1" });
+    expect(bridge.store.get().pendingApproval).toBeNull();
+    expect(entriesText(transcript, "s1")).toHaveLength(1);
   });
 
   it("approval_resolved 只关掉它命名的那一问（别问的解析帧不得关本窗）", () => {

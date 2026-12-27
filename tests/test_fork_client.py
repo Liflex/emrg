@@ -8,6 +8,11 @@ def test_client():
                                                       action="accept",comment="")
 
 
+def test_initiative_commands_stay_on_local_transport():
+    for action in ("stop", "resume", "status"):
+        assert command("/notes " + action, "s") == dict(op="initiative", action=action)
+
+
 def test_local_notes_no_model(tmp_path):
     from tests.test_fork_source import controller
     runtime = controller(tmp_path)
