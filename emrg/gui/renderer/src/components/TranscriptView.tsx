@@ -787,7 +787,7 @@ function annotatableReplyId(entries: readonly TranscriptEntry[]): string | null 
   for (let i = entries.length - 1; i >= 0; i--) {
     const e = entries[i];
     if (e.kind !== "assistant") continue;
-    return e.segments.some((s) => s.typing) ? null : e.id;
+    return e.privateReceipt !== undefined || e.segments.some((s) => s.typing) ? null : e.id;
   }
   return null;
 }

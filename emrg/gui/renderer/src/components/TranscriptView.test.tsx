@@ -9,6 +9,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { TOOL_GROUP_TICK_MS, TranscriptView, summaryLine } from "./TranscriptView";
 import { createTranscriptStore, type ToolGroup, type TranscriptStore } from "../lib/transcript";
 import { createDaemonBridge, type DaemonEventFrame } from "../lib/daemonBridge";
+import { ANNOTATION_STORAGE_PREFIX, offsetsToRange, plainTextOf } from "../lib/annotation";
 import { I18nProvider, t as translate } from "../lib/i18n";
 import {
   createMarkdownRenderer,
@@ -136,7 +137,7 @@ function setup(
   );
 }
 
-it.each([false, true])("shows a private terminal reply once and clears it at a connection boundary (receipt delta %s)", async (receiptDelta) => {
+it.each([false, true])("keeps private replies out of annotation storage and composer handoff (receipt delta %s)", async (receiptDelta) => {
   const store = createTranscriptStore();
   let emit: (frame: DaemonEventFrame) => void = () => {};
   const bridge = createDaemonBridge({
@@ -144,35 +145,61 @@ it.each([false, true])("shows a private terminal reply once and clears it at a c
     emrg: { sendMessage: async () => ({}) },
     onEvent: (handler) => { emit = handler; return () => {}; },
   });
+  const sid = `private-annotation-${receiptDelta}`;
+  const storageKey = ANNOTATION_STORAGE_PREFIX + sid;
+  const sentinel = "SYNTHETIC_PRIVATE_NEIGHBOR";
+  const privateText = `Harmless ${sentinel}`;
   const reply = {
     request_id: "private-turn",
     private_reply: true,
     private_receipt: "Private reply receipt",
-    content: receiptDelta ? "Private reply receipt\n\nSynthetic private answer" : "Synthetic private answer",
+    content: receiptDelta ? `Private reply receipt\n\n${privateText}` : privateText,
     timestamp: "2026-12-27T03:00:00",
   };
-  setup(store, "s1");
+  const composerHandoff = vi.fn();
+  setup(store, sid, undefined, undefined, composerHandoff);
   act(() => {
     if (receiptDelta) {
-      emit({ type: "message_delta", sid: "s1", data: { request_id: reply.request_id, content: reply.private_receipt } });
+      emit({ type: "message_delta", sid, data: { request_id: reply.request_id, content: reply.private_receipt } });
     }
-    emit({ type: "done", data: reply, sid: "s1" });
-    emit({ type: "done", data: reply, sid: "s1" });
+    emit({ type: "done", data: reply, sid });
+    emit({ type: "done", data: reply, sid });
   });
-  expect(await screen.findAllByText(/Synthetic private answer/)).toHaveLength(1);
-  expect(store.getEntries("s1")).toHaveLength(1);
+  const privateNodes = await screen.findAllByText(privateText, { exact: false });
+  expect(privateNodes).toHaveLength(1);
+  expect(store.getEntries(sid)).toHaveLength(1);
   expect(store.getEntries("other-chat")).toHaveLength(0);
-  const privateNode = screen.getByText(/Synthetic private answer/);
+  const [privateNode] = privateNodes;
+  const entryPoint = screen.queryByTestId("anno-open");
+  let stored = localStorage.getItem(storageKey);
+  if (entryPoint) {
+    fireEvent.click(entryPoint);
+    const body = await screen.findByText(privateText, { exact: false });
+    const root = body.closest(".msg-anno-root")!;
+    const start = plainTextOf(root).indexOf("Harmless");
+    const range = offsetsToRange(root, start, start + "Harmless".length)!;
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent.mouseUp(root);
+    selection.removeAllRanges();
+    fireEvent.change(await screen.findByTestId("anno-body"), { target: { value: "Synthetic comment" } });
+    await waitFor(() => { stored = localStorage.getItem(storageKey); expect(stored).toContain(sentinel); });
+    fireEvent.click(screen.getByTestId("anno-send"));
+  }
   act(() => {
-    if (receiptDelta) emit({ type: "command_result", data: { type: "resume_result", session_id: "s1" }, sid: "s1" });
-    else emit({ type: "disconnected", data: {}, sid: "s1" });
+    if (receiptDelta) emit({ type: "command_result", data: { type: "resume_result", session_id: sid }, sid });
+    else emit({ type: "disconnected", data: {}, sid });
   });
   expect(privateNode).not.toBeInTheDocument();
   await waitFor(() => expect(screen.getByText(reply.private_receipt)).toBeInTheDocument());
-  expect(screen.queryByText(/Synthetic private answer/)).toBeNull();
-  act(() => emit({ type: "done", data: reply, sid: "s1" }));
-  expect(screen.queryByText(/Synthetic private answer/)).toBeNull();
+  expect(screen.queryByText(privateText, { exact: false })).toBeNull();
+  act(() => emit({ type: "done", data: reply, sid }));
+  expect(screen.queryByText(privateText, { exact: false })).toBeNull();
   bridge.dispose();
+  expect.soft(stored).toBeNull();
+  expect.soft(composerHandoff).not.toHaveBeenCalled();
+  expect(entryPoint).toBeNull();
 });
 
 /**

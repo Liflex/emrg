@@ -166,7 +166,7 @@ class Notes:
 
     def _reconcile(self, db, receipt):
         number, state = receipt["note_id"], receipt["state"]
-        if state in ("deleted", "missing"):
+        if state in ("deleted", "missing", "cancelled", "forbidden"):
             return state
         row = db.execute("SELECT * FROM queue.notes WHERE id = ?", (number,)).fetchone()
         if state == "pending":
@@ -216,15 +216,21 @@ class Notes:
 
         with self._transaction() as db:
             if action == "list":
-                rows = db.execute(_VISIBLE + " WHERE n.project = ? ORDER BY n.id", (project,))
+                rows = db.execute("""SELECT n.*, r.note_id, r.state AS receipt_state
+                    FROM receipts r JOIN integrity i ON i.note_id = r.note_id
+                    LEFT JOIN queue.notes n ON n.id = r.note_id AND n.project = ?
+                        AND n.version = r.version AND n.state = r.state
+                    WHERE i.scope = ? AND r.creation = 1 ORDER BY r.note_id""",
+                    (project, self._sign("scope", project)))
                 visible, missing = [], []
                 for item in rows:
-                    if self._verified(db, item):
+                    state = item["receipt_state"]
+                    if state == "missing":
+                        missing.append(item["note_id"])
+                    elif item["id"] is not None and self._verified(db, item):
                         visible.append(_public_note(item))
-                for lost in db.execute("""SELECT r.note_id FROM receipts r JOIN integrity i
-                        ON i.note_id = r.note_id WHERE i.scope = ? AND r.creation = 1 AND r.state = 'missing'""",
-                        (self._sign("scope", project),)):
-                    missing.append(lost[0])
+                    elif state in ("cancelled", "forbidden"):
+                        missing.append(item["note_id"])
                 return {"status": "ok", "notes": visible, **({"missing": missing} if missing else {})}
             if not _number(number):
                 return {"status": "invalid"}

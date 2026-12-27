@@ -439,8 +439,6 @@ class Persona:
                     text = _normalize(raw.decode("utf-8-sig")) if accept else current["text"]
                 except ValueError:
                     return _status("invalid")
-                if not accept:
-                    dependencies.update(current["dependencies"])
                 source = "manual" if accept else "owner"
             elif operation == "erase":
                 if current["text"] is None and not external:
@@ -455,6 +453,9 @@ class Persona:
                 self._purge(state, key, remove)
                 history = state["documents"][key]
 
+            if operation in ("edit", "reconcile") and text == current["text"]:
+                # Saving the same text cannot detach it from its recorded sources.
+                dependencies.update(current["dependencies"])
             if any(_token(files.read(self._path(observed_key))) != observed_token
                    for observed_key, observed_token in (observed | pending).items()):
                 return _status("conflict")

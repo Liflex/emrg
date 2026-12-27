@@ -230,11 +230,14 @@ def restore(root):
         return bool(changed.rowcount)
 
 
-def source_checkout(repo, previous, target, generation, *, initiative=False):
+def source_checkout(repo, previous, target, generation, *, initiative=False, verified=False):
     """Only switch the explicit source folder, after an owner decision and drain."""
+    authority = stable_authority() if initiative or verified else None
+    endings = authority._line_endings(repo) if verified else ()
+
     def git(*args):
-        if initiative:
-            return stable_authority()._git(repo, *args).decode("utf-8").strip()
+        if authority is not None:
+            return authority._git(repo, *endings, *args).decode("utf-8").strip()
         try:
             return subprocess.check_output(
                 ["git","-c","core.hooksPath=NUL",*args],cwd=repo,stderr=subprocess.PIPE,
@@ -254,7 +257,7 @@ def source_checkout(repo, previous, target, generation, *, initiative=False):
         raise ValueError("Source switch failed")
 
 
-def _select_source(root, repo, generation, db, *, checkout):
+def _select_source(root, repo, generation, db, *, checkout, failed_manual=None):
     authority = stable_authority()
     head = authority.source_head(repo)
     tables = ({name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -286,16 +289,20 @@ def _select_source(root, repo, generation, db, *, checkout):
     version = (db.execute("SELECT body FROM versions WHERE sha=?", (target,)).fetchone()
                if "versions" in tables else None)
     bundle = json.loads(version[0]) if version else {}
+    manual = verified_recovery = False
     if not marker:
         leaving_known_head = checkout and phase == "restoring" and head == previous and head != target
         if (bundle.get("policy", {}).get("initiative") or known(target)
                 or (known(head) and not leaving_known_head)):
             raise PermissionError("Initiative source has no committed selection")
-        manual = (bundle.get("manual") is True and bundle.get("root") == str(repo)
-                  and bundle.get("commit") == head == target)
+        manual = (phase == "restoring" and not recovery and bundle.get("manual") is True
+                  and bundle.get("root") == str(repo) and bundle.get("commit") == head == target)
+        verified_recovery = (recovery is not None and checkout and head == previous and not known(previous)
+                             and failed_manual == (generation, previous, target))
         if (phase == "restoring" and previous and previous != target and not manual
                 and authority.protected_transition(repo, previous, target)):
-            if not (recovery and head == target and authority._source_identity(repo) == (target, True)):
+            if not (recovery and (head == target or verified_recovery)
+                    and authority._source_identity(repo) == (head, True)):
                 raise PermissionError("Protected source has no stable activation binding")
     elif marker["kind"] == "forward" and (not bundle.get("digest") or marker.get("digest") != bundle["digest"]):
         raise PermissionError("Initiative bundle changed")
@@ -306,26 +313,36 @@ def _select_source(root, repo, generation, db, *, checkout):
     if phase != "restoring":
         return
     if checkout:
-        source_checkout(repo, previous, target, generation, initiative=bool(marker))
+        source_checkout(repo, previous, target, generation, initiative=bool(marker),
+                        verified=verified_recovery)
         if marker:
             initiative_source_preflight(root, repo, generation, phase, previous, target, marker)
+        if verified_recovery and authority._source_identity(repo) != (target, True):
+            raise PermissionError("Restored source has changed. Preserve local edits.")
     elif head != target:
         raise PermissionError("Source checkout has not reached the selected revision")
+    if manual and previous and previous != target and not known(previous):
+        return previous, target
 
 
-def select_source(root, cfg, generation, *, checkout=True):
+def _source_selection(root, cfg, generation, *, checkout, failed_manual=None):
     repo = Path(cfg["repo"]).resolve()
     dbfile = root/"local"/"control.sqlite3"
     if dbfile.exists():
         with closing(sqlite3.connect(dbfile.as_uri()+"?mode=ro", uri=True)) as db:
             db.execute("BEGIN")
-            _select_source(root, repo, generation, db, checkout=checkout)
+            manual = _select_source(root, repo, generation, db, checkout=checkout,
+                                    failed_manual=failed_manual)
     else:
-        _select_source(root, repo, generation, None, checkout=checkout)
-    return str(repo)
+        manual = _select_source(root, repo, generation, None, checkout=checkout)
+    return str(repo), manual
 
 
-def run_source(root, repo, generation):
+def select_source(root, cfg, generation, *, checkout=True):
+    return _source_selection(root, cfg, generation, checkout=checkout)[0]
+
+
+def run_source(root, repo, generation, expected_head=None):
     """The fresh Python process checks the checkout again before putting it on sys.path."""
     import runpy
     import site
@@ -333,6 +350,8 @@ def run_source(root, repo, generation):
     cfg = settings(root)
     if not cfg.get("source") or select_source(root, cfg, generation, checkout=False) != repo:
         raise PermissionError("Source launch selection changed")
+    if expected_head and stable_authority()._source_identity(Path(repo)) != (expected_head, True):
+        raise PermissionError("Source changed before controller import")
     site.main()  # Source children start with -S, including before any .pth processing.
     sys.argv[:] = [sys.argv[0], str(root), str(generation)]
     sys.path.insert(0, repo)
@@ -345,7 +364,11 @@ def supervise(root,cfg):
             if (root / "authority" / "decisions.sqlite3").exists():
                 stable_authority().Authority(root).prepare()
             failures = 0
+            # Only this supervisor observed the prior child and the failed handoff.
+            departed = failed_manual = None
             while True:
+                handoff, departed = departed, None
+                recovery, failed_manual = failed_manual, None
                 try:
                     verify_installation(root,cfg)
                 except (ValueError,OSError):
@@ -353,8 +376,16 @@ def supervise(root,cfg):
                     raise
                 try:
                     repo,gen = selected(root,cfg)
+                    manual = observed_head = None
                     if cfg.get('source'):
-                        repo = select_source(root,cfg,gen)
+                        repo, manual = _source_selection(root, cfg, gen, checkout=True,
+                                                         failed_manual=recovery)
+                        try:
+                            head, clean = stable_authority()._source_identity(Path(repo))
+                            if clean:
+                                observed_head = head
+                        except OSError:
+                            pass  # This launch cannot establish an ordinary protected recovery basis.
                 except (ValueError,OSError) as exc:
                     if not isinstance(exc, PermissionError):
                         record_launch_failure(root)
@@ -367,8 +398,8 @@ def supervise(root,cfg):
                 cmd.extend(["-X","pycache_prefix="+str(root/uuid4().hex),"-c"])
                 if cfg.get("source"):
                     cmd.extend(["import runpy,sys; from pathlib import Path; "
-                                "runpy.run_path(sys.argv[1])['run_source'](Path(sys.argv[2]),sys.argv[3],int(sys.argv[4]))",
-                                str(Path(__file__).resolve()), str(root), repo, str(gen)])
+                                "runpy.run_path(sys.argv[1])['run_source'](Path(sys.argv[2]),sys.argv[3],int(sys.argv[5]),sys.argv[4])",
+                                str(Path(__file__).resolve()), str(root), repo, observed_head or "", str(gen)])
                 else:
                     cmd.extend(["import sys,runpy;sys.path.insert(0,sys.argv.pop(1));"
                                 "runpy.run_module('emrg.fork',run_name='__main__')",repo,str(root),str(gen)])
@@ -383,6 +414,14 @@ def supervise(root,cfg):
                         pass
                     return 2
                 if rc == 42:
+                    if observed_head:
+                        try:
+                            running = stable_authority()._git(Path(repo), "rev-parse", "--verify", "--quiet",
+                                                             "refs/emrg/running", allow_missing=True)
+                        except OSError:
+                            running = b""
+                        if running.strip() == observed_head.encode("ascii"):
+                            departed = (gen, observed_head)
                     continue
                 if not rc:
                     return 0
@@ -391,7 +430,10 @@ def supervise(root,cfg):
                 if failures > 3:
                     return rc
                 try:
-                    restore(root)
+                    if restore(root) and manual:
+                        previous, target = manual
+                        if observed_head == target and handoff == (gen - 1, previous):
+                            failed_manual = (gen + 1, target, previous)
                 except (sqlite3.Error, OSError):
                     return rc
                 time.sleep(.4)

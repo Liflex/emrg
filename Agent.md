@@ -24,6 +24,33 @@ installation before using private data. Do not interrupt ongoing work.
 
 Use `uv run --no-sync pytest tests/ -v` for broader upstream comparisons.
 
+## Optional local diagnostics
+
+From a disposable checkout root, prefix a command below with
+`& .venv/Scripts/python.exe -B` in PowerShell. Run offline with existing dependencies
+and keep results local. Skip unavailable tools. Use only source files and synthetic inputs.
+
+| Script and arguments | What it checks |
+| --- | --- |
+| `scripts/check-undefined-names.py --root .` | Undefined names in first-party Python source. |
+| `scripts/check_unbound_reads.py --root .` | Reads before local assignment in Python functions. |
+| `scripts/check_nonlocal.py` | Missing `nonlocal` declarations in the terminal client's `interactive` callbacks. |
+| `scripts/check-citation-resolves.py .` | Pytest node references against test definitions in the tree. |
+| `scripts/check-doc-count.py` | Hard-coded Python suite totals in tracked files. |
+| `scripts/check-gui-package-refs.py --platform win` | File references in `emrg/gui/package.json` for Windows. |
+| `scripts/check-icon-transparency.py "fixture/icon.png"` | Corner transparency in a test PNG. Use a non-interlaced, 8-bit RGBA fixture. |
+| `scripts/check-node-test-count.py --dry-run` | Runs GUI and renderer suites and compares counts with this file. Needs both local Node dependency trees. May generate test artifacts. |
+| `scripts/check-patch-files.py "fixture/old.patch" "fixture/new.patch"` | Compares affected file sets in two saved Git patches, oldest first. |
+| `scripts/classify-conflict.py "fixture/conflict.txt"` | Reports differences between marked conflict blocks in a saved file. Review any suggested resolution yourself. |
+| `scripts/check-workflows.py --root .` | Lints local workflow YAML using the pinned `actionlint` already on PATH. |
+| `scripts/check-retry-bounds.py --root .` | Compares retry messages with loop bounds in workflow YAML without executing it. |
+| `scripts/check-batching-share.py "fixture/history_261227.jsonl"` | Counts grouped calls in fabricated assistant tool-call records and estimates how often a lone call names a dependency. Always pass a synthetic file. |
+| `scripts/calibrate_silent_drift_threshold.py --path "fixture/usage-anchor.jsonl"` | Summarizes numeric `bias_shift` values in synthetic `anchor_bias_observation` and `anchor_provider_drift` events. Always pass a synthetic file. |
+| `scripts/check-memory-index.py "fixture/MEMORY.md"` | Checks lengths, table cells and adjacent detail links in a synthetic index for the retained legacy reader. Always pass a fixture path. |
+
+Use the listed modes only. Keep real chats, profiles, memory and logs outside the input tree.
+See the [inherited inventory](docs/fork-reference.md#guard-reference) for historical files.
+
 ## Test inventory
 
 GUI: `cd emrg/gui && npm test` (364: 4 fork-client + 2 fork-start + 116 daemon_client + 23 boot-contract + 23 settings_store + 22 conn-manager + 16 gui-state + 14 annotation-wiring + 13 remote-image + 12 browser-policy + 10 build-config + 10 config_fields + 10 switch-session + 9 theme-setting + 8 path-origin + 8 updater + 8 win-upgrade + 7 integration + 7 nav-policy + 6 attachment-save + 6 browser-wiring + 5 window-title + 4 frame-route + 4 gui-op-log + 10 source-upgrade + 3 preload-api + 2 image-hash + 2 theme-guard)

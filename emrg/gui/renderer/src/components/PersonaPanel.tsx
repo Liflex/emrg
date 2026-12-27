@@ -288,6 +288,7 @@ function DocumentView({name,document,snapshot,sid,disabled,write}:{
     </p>}
     {draft && <DecisionForm key={JSON.stringify([draft.action,draft.target,draft.accept,draft.revision])}
       label={t('persona.'+label)} disabled={disabled} stale={stale}
+      unchanged={draft.action==='edit' && draft.accept===undefined && text.replace(/\r\n?/g,'\n')===document.text}
       cancel={()=>setDraft(undefined)} onDecide={async reason=>{
         const base = {action:draft.action, document:name, reason,
           expected_revision:draft.revision, expected_snapshot:draft.snapshot}
@@ -311,15 +312,15 @@ function DocumentView({name,document,snapshot,sid,disabled,write}:{
   </>
 }
 
-function DecisionForm({label,disabled,stale,cancel,onDecide,children,needsReason=true}:{
+function DecisionForm({label,disabled,stale,cancel,onDecide,children,needsReason=true,unchanged=false}:{
   label:string; disabled:boolean; stale:boolean; cancel:()=>void
-  onDecide:(reason:string)=>Promise<void>; children:ReactNode; needsReason?:boolean
+  onDecide:(reason:string)=>Promise<void>; children:ReactNode; needsReason?:boolean; unchanged?:boolean
 }) {
   const {t} = useI18n()
   const [reason,setReason] = useState('')
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(()=>heading.current?.focus(),[])
-  const canDecide = !disabled && !stale && (!needsReason || !!reason.trim())
+  const canDecide = !disabled && !stale && !unchanged && (!needsReason || !!reason.trim())
   return <form data-editing onSubmit={event=>{
     event.preventDefault()
     if(canDecide) void onDecide(reason.trim())

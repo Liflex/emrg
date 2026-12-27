@@ -101,6 +101,96 @@ def test_launcher_restores_if_process_cannot_start(tmp_path):
     assert attempts == [(failed,), (cfg["initial"],)]
 
 
+@pytest.mark.parametrize("interference", [None, "dirty", "wrong_head", "forged", "known", "pending"])
+def test_failed_manual_protected_reload_returns_to_verified_running_tree(tmp_path, monkeypatch, interference):
+    repo, _ = repository(tmp_path)
+    entry = repo / "emrg/fork/__main__.py"
+    entry.parent.mkdir(parents=True)
+    for folder in (entry.parent.parent, entry.parent):
+        (folder / "__init__.py").touch()
+    good = (
+        "import sys\nfrom pathlib import Path\n"
+        "with (Path(sys.argv[1]) / 'synthetic-imports').open('a') as log:\n"
+        "    log.write(sys.argv[2] + '\\n')\n"
+    )
+    entry.write_text(good, encoding="utf-8")
+    git(repo, "add", "--", "emrg")
+    git(repo, "commit", "-m", "Synthetic working controller")
+    base = git(repo, "rev-parse", "HEAD")
+    cfg = dict(format=1, source=True, repo=str(repo), python=sys.executable, initial=base)
+    (tmp_path / "install.json").write_text(json.dumps(cfg), encoding="utf-8")
+    for name in ("launch.py", "authority.py"):
+        shutil.copyfile(Path(launch.__file__).with_name(name), tmp_path / name)
+    supervise = runpy.run_path(str(tmp_path / "launch.py"))["supervise"]
+    d = Delivery(open_state(tmp_path, "local"), Activity(), repo, base, lambda: {})
+    d.source = True
+    call = launch.subprocess.call
+    attempts = []
+    failed = unrelated = None
+
+    def run_child(command, **kwargs):
+        nonlocal failed, unrelated
+        generation = int(command[-1])
+        attempts.append(generation)
+        result = call(command, **kwargs)
+        if generation == 1:
+            assert result == 0
+            d.ready(1)
+            if interference == "forged":
+                work = Trees(repo, tmp_path / "trees").prepare(base, "unrelated")
+                (work / "emrg/other.py").write_text("flag = True\n", encoding="utf-8")
+                git(work, "add", "--", "emrg/other.py")
+                git(work, "commit", "-m", "Unrelated protected tree")
+                unrelated = git(work, "rev-parse", "HEAD")
+            entry.write_text(good + "raise SystemExit(7)\n", encoding="utf-8")
+            git(repo, "commit", "-am", "Synthetic failing protected controller")
+            failed = git(repo, "rev-parse", "HEAD")
+            assert d.reload_source(1) == "restoring"
+            if interference == "pending":
+                assert restore(tmp_path)
+            return 42
+        if generation == 2:
+            assert result == 7
+            if interference == "dirty":
+                entry.write_text("# owner edit\n", encoding="utf-8")
+            if interference == "wrong_head":
+                git(repo, "commit", "--allow-empty", "-m", "Owner selected a different HEAD")
+                unrelated = git(repo, "rev-parse", "HEAD")
+            if interference == "forged":
+                with d.db:
+                    d.db.execute("UPDATE active SET previous=?", (unrelated,))
+                    d.db.execute("INSERT INTO versions VALUES (?,?)", (
+                        unrelated, json.dumps(dict(root=str(repo), commit=unrelated, manual=True))))
+                git(repo, "update-ref", "refs/emrg/running", unrelated)
+            if interference == "known":
+                with d.db:
+                    d.db.execute("INSERT INTO initiative_commits VALUES (?)", (failed,))
+        if generation == 3:
+            assert result == 0
+            d.ready(3)
+        return result
+
+    monkeypatch.setattr(launch.subprocess, "call", run_child)
+    if interference is None:
+        assert supervise(tmp_path, cfg) == 0
+        assert attempts == [1, 2, 3]
+        assert (tmp_path / "synthetic-imports").read_text() == "1\n2\n3\n"
+        assert git(repo, "rev-parse", "HEAD") == base
+        git(repo, "switch", "--detach", failed)
+        with d.db:
+            d.db.execute("UPDATE active SET phase='restoring' WHERE generation=3")
+        with pytest.raises(PermissionError, match="stable activation binding"):
+            select_source(tmp_path, cfg, 3)
+        assert git(repo, "rev-parse", "HEAD") == failed
+    else:
+        assert supervise(tmp_path, cfg) == 2
+        assert attempts == ([1] if interference == "pending" else [1, 2])
+        assert git(repo, "rev-parse", "HEAD") == (unrelated if interference == "wrong_head" else failed)
+        if interference == "dirty":
+            assert entry.read_text(encoding="utf-8") == "# owner edit\n"
+    assert not restore(tmp_path)
+
+
 def test_stable_supervisor_admits_only_selected_source_before_child_import(tmp_path):
     repo, _ = repository(tmp_path)
     package = repo / "emrg/fork"

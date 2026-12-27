@@ -54,6 +54,10 @@ def _array(values, check):
     return list(dict.fromkeys(values))
 
 
+class RevokedSources(ValueError):
+    """All submitted sources have been revoked."""
+
+
 class Queue:
     def __init__(self, root: Path, installation: str):
         self.installation = component(installation)
@@ -254,12 +258,14 @@ class Queue:
         if kind not in _PRIORITY or not _label(topic) or type(urgent) is not bool or type(owner) is not bool:
             raise ValueError("Invalid initiative submission")
         sources = _array(sources, _source)
+        if not sources:
+            raise ValueError("Initiative needs a current source")
         with self._transaction() as (db, _):
             sources = [source for source in sources if not db.execute(
                 "SELECT 1 FROM revoked WHERE source=?", (source,)
             ).fetchone()]
             if not sources:
-                raise ValueError("Initiative needs a current source")
+                raise RevokedSources("Initiative needs a current source")
             matches = db.execute("SELECT * FROM jobs WHERE kind=? AND topic=? ORDER BY sequence DESC", (kind, topic))
             for row in matches:
                 previous = json.loads(row["sources"])

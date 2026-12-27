@@ -292,3 +292,58 @@ def test_native_erasure_requires_the_scope_pinned_preview(desktop, tmp_path, mon
     assert center.handle(dict(erase, expected_snapshot=current["snapshot"],
                               expected_erasure=fresh["erasure"]))["status"] == "ok"
     assert center.handle(dict(action="get", sid=sid, document="SOUL"))["document"]["text"] is None
+
+
+@pytest.mark.parametrize("save", ["edit", "adopt", "discard"])
+def test_equivalent_persona_save_keeps_erasure_in_the_next_projection(desktop, tmp_path, monkeypatch, save):
+    payloads = []
+    sentinel = "SYNTHETIC_ERASURE_DEPENDENCY"
+    text = f"Synthetic note\n{sentinel}"
+
+    async def respond(request):
+        body = json.loads(request.content)
+        payloads.append(body)
+        if len(payloads) == 1:
+            view = _map(body)
+            assert view["documents"]["USER"]["text"] == sentinel
+            return decision("persona_edit", document="MEMORY", text=text, reason="Synthetic",
+                            expected_revision=view["documents"]["MEMORY"]["revision"],
+                            expected_snapshot=view["snapshot"])
+        return event("Synthetic reply")
+
+    runtime, session, _, run = stand(desktop, tmp_path, monkeypatch, respond)
+    center, sid = runtime.persona, session.session_id
+    _edit(center, sid, "USER", sentinel, "source-edition")
+    asyncio.run(run(rid="derive-memory"))
+    memory = center.handle(dict(action="get", sid=sid, document="MEMORY"))["document"]
+    assert (memory["text"], memory["source"]) == (text, "agent")
+
+    normalized_equivalent = text.replace("\n", "\r\n")
+    options = dict(text=normalized_equivalent)
+    if save != "edit":
+        external = normalized_equivalent if save == "adopt" else "Unapproved external contents"
+        center.persona._path("MEMORY").write_bytes(external.encode("utf-8-sig"))
+        current = center.handle(dict(action="get", sid=sid, document="MEMORY"))["document"]
+        options = dict(expected_external=current["external_revision"], accept=save == "adopt")
+
+    current = center.handle(dict(action="list", sid=sid))
+    saved = center.handle(dict(action="edit", sid=sid, document="MEMORY", rid="owner-save",
+                               expected_revision=memory["revision"], reason="Synthetic save",
+                               expected_snapshot=current["snapshot"], **options))
+    assert saved["status"] == "ok"
+    current = center.handle(dict(action="list", sid=sid))
+    base = dict(sid=sid, document="USER", expected_snapshot=current["snapshot"],
+                expected_revision=current["documents"]["USER"]["revision"])
+    preview = center.handle(dict(action="get", preview="erase", **base))
+    memory_plan, = [row for row in preview["affected"] if row["document"] == "MEMORY"]
+    assert memory_plan == dict(document="MEMORY", removes_current=True,
+                               revisions=[memory["revision"], saved["revision"]])
+    assert center.handle(dict(action="erase", reason="Synthetic", rid="erase-source",
+                              expected_erasure=preview["erasure"], **base))["status"] == "ok"
+    assert not center.persona._path("MEMORY").exists()
+    assert sentinel not in center.persona._journal.read_text(encoding="utf-8")
+    asyncio.run(run(rid="project-after-erase"))
+    projection = _map(payloads[-1])
+    assert projection["knowledge_enabled"] is False
+    assert projection["documents"]["MEMORY"]["text"] is None
+    assert sentinel not in repr(payloads[-1])

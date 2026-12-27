@@ -200,6 +200,31 @@ def test_changed_project_is_not_disclosed_or_acknowledged(tmp_path):
     assert act(notes, "list", "beta") == {"status":"ok","notes":[]}
 
 
+@pytest.mark.parametrize("action, state", [("cancel", "cancelled"), ("forbid", "forbidden")])
+@pytest.mark.parametrize("damage", ["absent", "tampered"])
+def test_terminal_receipt_preserved_when_queue_row_is_damaged(tmp_path, action, state, damage):
+    notes = Notes(tmp_path, "local")
+    number = notes.put("alpha", "terminal", "owner", "synthetic note")
+    assert act(notes, action, id=number, version=1, rid=action)["note"]["state"] == state
+    with closing(sqlite3.connect(notes.receipts_path)) as db:
+        receipt = db.execute("SELECT * FROM receipts WHERE creation = 1").fetchone()
+        integrity = db.execute("SELECT * FROM integrity").fetchone()
+    with closing(sqlite3.connect(notes.queue_path)) as db, db:
+        if damage == "absent":
+            db.execute("DELETE FROM notes WHERE id = ?", (number,))
+        else:
+            db.execute("UPDATE notes SET text = 'tampered' WHERE id = ?", (number,))
+
+    reopened = Notes(tmp_path, "local")
+    assert reopened.recover() == {number: state}
+    assert act(reopened, "list") == {"status": "ok", "notes": [], "missing": [number]}
+    assert act(reopened, "list", "beta") == {"status": "ok", "notes": []}
+    assert act(reopened, "get", id=number) == {"status": "missing"}
+    with closing(sqlite3.connect(reopened.receipts_path)) as db:
+        assert db.execute("SELECT * FROM receipts WHERE creation = 1").fetchone() == receipt
+        assert db.execute("SELECT * FROM integrity").fetchone() == integrity
+
+
 def test_process_exit_after_confirmation_before_reply(tmp_path):
     import subprocess
     import sys

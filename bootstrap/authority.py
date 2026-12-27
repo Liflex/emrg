@@ -173,6 +173,8 @@ _PROTECTED_DIRS = _INSTALL_DIRS | {"emrg", "modules", "tests"}
 _PASSIVE = {".md", ".rst"}
 _OWNER_SOURCE = {".py", ".js", ".jsx", ".ts", ".tsx", ".css"}
 _NOTES = "emrg/fork/notes.py"
+_RU_DICT = "emrg/gui/renderer/src/lib/i18n-ru.ts"
+_THEME_LABELS = {"settings.theme", "settings.themeLight", "settings.themeDark", "settings.themeSystem"}
 _RESERVED = {"con", "prn", "aux", "nul", "conin$", "conout$"} | {
     prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³"
 }
@@ -271,6 +273,28 @@ def _ordinary_notes_repair(repo, base, target):
         return False
 
 
+def _theme_labels_only(repo, base, target):
+    dictionaries = []
+    try:
+        for commit in (base, target):
+            source = _git(repo, "show", f"{commit}:{_RU_DICT}").decode("utf-8")
+            match = re.fullmatch(r"\s*export const RU_DICT: Record<string, string> = \{(.*)\};\s*", source, re.S)
+            if not match:
+                return False
+            pairs = json.loads("{" + match[1].rstrip().removesuffix(",") + "}", object_pairs_hook=list)
+            entries = dict(pairs)
+            if len(entries) != len(pairs) or any(not isinstance(value, str) for value in entries.values()):
+                return False
+            dictionaries.append(entries)
+    except (OSError, ValueError, RecursionError):
+        return False
+    before, after = dictionaries
+    return before.keys() == after.keys() and all(
+        value == before[key] or key in _THEME_LABELS and re.fullmatch(r"[А-Яа-яЁёA-Za-z0-9 .()–-]{1,80}", value)
+        for key, value in after.items()
+    )
+
+
 def protected_transition(repo, base, target, *, initiative=False):
     """Classify the full tree change. Disabling rename detection checks both paths."""
     if not all(isinstance(sha, str) and _COMMIT.fullmatch(sha) for sha in (base, target)):
@@ -282,6 +306,9 @@ def protected_transition(repo, base, target, *, initiative=False):
     if initiative and changes == [(_NOTES, [b"100644", b"100644"])]:
         return not _ordinary_notes_repair(repo, base, target)
     for path, (old_mode, new_mode) in changes:
+        if not initiative and path == _RU_DICT and old_mode == new_mode == b"100644":
+            if _theme_labels_only(repo, base, target):
+                continue
         if ({old_mode, new_mode} - {b"100644", b"000000"}
                 or _protected_path(path, existing_owner_source=not initiative and old_mode == new_mode == b"100644")):
             return True

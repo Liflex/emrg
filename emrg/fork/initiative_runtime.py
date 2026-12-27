@@ -15,7 +15,7 @@ from time import monotonic, time
 from bootstrap.authority import Authority
 
 from . import observations
-from .initiative import Queue
+from .initiative import Queue, RevokedSources
 from .journal import write
 from .routes import delegation_pool, resolve
 
@@ -410,7 +410,8 @@ class InitiativeRuntime:
             return
         for number, state in runtime.note_states.items():
             if state == "missing" and number not in self.terminal_notes:
-                self.queue.submit("defect", "restore", [f"missing:{number}"])
+                with suppress(RevokedSources):
+                    self.queue.submit("defect", "restore", [f"missing:{number}"])
         for row in observations.recent(runtime.root):
             if (row["component"], row["operation"], row["outcome"]) != ("app", "read", "success"):
                 continue

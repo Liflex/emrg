@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import closing
 import json
 import sqlite3
 import sys
@@ -262,6 +263,57 @@ def test_recover_unacknowledged_deletion_of_basis(runtime, monkeypatch):
         assert reopened.initiatives.status()["jobs"]["queued"] == 1
         job = reopened.initiatives.claim(400, 1)
         assert job["sources"] == ["missing:1"]
+    finally:
+        reopened.db.close()
+
+
+@pytest.mark.parametrize("with_hook", [False, True])
+def test_restart_after_cancellation_with_queue_loss(runtime, monkeypatch, with_hook):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime)["status"] == "ok"
+    cancelled = runtime.notes.put("main", "terminal", "owner", "Synthetic cancellation")
+    lost = runtime.notes.put("main", "lost", "owner", "Synthetic loss")
+    request = dict(op="notes", action="cancel", id=cancelled, version=1, rid="cancel")
+    if with_hook:
+        reply = runtime.handle(request)
+    else:
+        reply = runtime.notes.act("main", request)
+    assert reply["status"] == "ok"
+    with closing(sqlite3.connect(runtime.notes.queue_path)) as db, db:
+        db.execute("DELETE FROM notes WHERE id IN (?, ?)", (cancelled, lost))
+    reopened = Runtime(runtime.root, 1)
+    try:
+        for _ in range(2):
+            asyncio.run(reopened.initiative_runtime._collect())
+            assert reopened.note_states == {cancelled: "cancelled", lost: "missing"}
+        with pytest.raises(ValueError, match="needs a current source"):
+            reopened.initiatives.submit("defect", "restore", [f"missing:{cancelled}"])
+        job = reopened.initiatives.claim(401, 1)
+        assert job["sources"] == [f"missing:{lost}"]
+    finally:
+        reopened.db.close()
+
+
+def test_revoked_missing_source_does_not_block_collection_after_restart(runtime, monkeypatch):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime)["status"] == "ok"
+    cancelled = runtime.notes.put("main", "terminal", "owner", "Synthetic cancellation")
+    lost = runtime.notes.put("main", "lost", "owner", "Synthetic loss")
+    assert runtime.handle(dict(op="notes", action="cancel", id=cancelled, version=1, rid="cancel"))["status"] == "ok"
+    with closing(sqlite3.connect(runtime.notes.queue_path)) as db, db:
+        db.execute("DELETE FROM notes WHERE id IN (?, ?)", (cancelled, lost))
+    # Simulate the former startup recovery running before the controller was upgraded.
+    with closing(sqlite3.connect(runtime.notes.receipts_path)) as db, db:
+        db.execute("UPDATE receipts SET state = 'missing' WHERE note_id = ? AND creation = 1", (cancelled,))
+    reopened = Runtime(runtime.root, 1)
+    try:
+        asyncio.run(reopened.initiative_runtime._collect())
+        job = reopened.initiatives.claim(401, 1)
+        assert job["sources"] == [f"missing:{lost}"]
     finally:
         reopened.db.close()
 

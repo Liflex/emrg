@@ -1,6 +1,6 @@
 # Локальные команды / Local commands
 
-[Управление инициативами](#initiative-reference) · [Личность, знания и журнал функций](#persona-reference) · [Windows](windows-fork.md#owner-controls)
+[Управление инициативами](#initiative-reference) · [Личность, знания и журнал функций](#persona-reference) · [Windows](windows-fork.md#owner-controls) · [Диагностические скрипты](#guard-reference)
 
 | Command | Arguments | Effect / Результат |
 | --- | --- | --- |
@@ -150,3 +150,52 @@ Use **Changes → For review** or `/note add Check draft recovery` without a mod
 - [Initiatives](#initiative-reference) are off by default. Use `/notes status`, `/notes stop` and `/notes resume` for the local queue. A standalone Windows stop takes precedence over queue resume. See [Windows controls](windows-fork.md#owner-controls).
 - In the ⇄ dialog, use **Persona** to approve the shown model and scope, and **Knowledge** to approve retrieval separately. Reauthorize retrieval after a controller restart. Owner messages remain in ordinary history. Personal answers disappear on reconnect and are never handed to a newly selected model. Review the affected revisions before confirming **Forget document**. [Persona controls](#persona-reference).
 - Open **Changes → Feature journal** to see features of the active revision and local delivery history. Shortlist, preview and copy community drafts locally. To propose a new feature for your installation, ask in an ordinary owner chat and review the exact proposal under Changes. [Feature journal workflow](#persona-reference).
+
+<a id="guard-reference"></a>
+## Диагностические скрипты форка
+
+[Локальная диагностика в Agent.md](../Agent.md#optional-local-diagnostics) содержит необязательные команды для исходников и синтетических данных. Остальные имена ниже приведены для навигации по унаследованному коду. Эти скрипты не входят в проверки Liflex. По этому каталогу их не запускают, в сеть не обращаются, данные и учётные сведения никому не передают. Решения по изменениям принимает владелец локально.
+
+### Служебные записи исходного проекта
+
+| Файл | Назначение в исходном проекте |
+| --- | --- |
+| `scripts/check-cited-designs.py` | Наличие в домашнем каталоге документов проекта, на которые ссылаются штатные шаблоны. |
+| `scripts/check-cycle-record.py` | Заголовки снимков и перенесённые блоки в журнале циклов и его архиве. |
+| `scripts/check-extra-prompt-rotation.py` | Изменения блоков `extra_prompt` относительно таблицы учёта. |
+| `scripts/check-memory-rotation.py` | Изменения памяти зарегистрированных агентов после контрольной отметки. |
+| `scripts/check-rant-citations.py` | Ссылки на публичные записи обратной связи в инструкциях исходного проекта. |
+| `scripts/check-task-interval.py` | Соответствие интервала в старой конкурсной задаче расчёту из суточной квоты. |
+
+### GitHub и очередь слияний исходного проекта
+
+| Файл | Назначение в исходном проекте |
+| --- | --- |
+| `scripts/check-issue-links.py` | Взаимные ссылки между открытыми задачами и запросами на слияние. |
+| `scripts/check-pr-base.py` | Принадлежность ветки назначения запроса пути к основной ветке. |
+| `scripts/check-vote-count.py` | Подсчёт действительных голосов для текущей ревизии запроса. |
+| `scripts/check-merge-freshness.py` | Соответствие успешных результатов CI дереву, которое получится при слиянии. |
+| `scripts/check-merge-landed.py` | Соответствие фактически влитого дерева проверенной ревизии запроса. |
+| `scripts/check-merge-landing-diff.py` | Изменения, которые слияние добавило бы к целевой ветке. |
+| `scripts/check-merge-order.py` | Влияние каждого слияния на конфликты оставшихся открытых запросов. |
+| `scripts/check-merge-pairs.py` | Проверка обоих порядков пары запросов на чистые слияния с ошибкой в итоговом дереве. |
+| `scripts/check-merge-plan-suite.py` | Запуск набора тестов на дереве, полученном для плана слияний. |
+| `scripts/check-merge-sequence.py` | Проверка заявленного числа тестов в документации после каждого шага плана слияний. |
+| `scripts/check-merge-tree-health.py` | Та же проверка итогового дерева для отдельного запроса на слияние. |
+| `scripts/check-staged-inverse.py` | Сопоставление подготовленного дерева с историей для выявления случайного возврата к более раннему состоянию. Построение дерева может записывать объекты и индекс Git. |
+
+### Пакеты и релизы исходного проекта
+
+| Файл | Назначение в исходном проекте |
+| --- | --- |
+| `scripts/check-extension-load.py` | Установка тестового пакета и пробный импорт нативного расширения в упакованном Python. |
+| `scripts/check-notary-credentials.py` | Проверка учётных данных для нотариального заверения macOS через сервис Apple. |
+| `scripts/check-pkg-relocation.py` | Проверка правил перемещения приложений внутри пакета macOS. Содержит режим правки метаданных. |
+| `scripts/check-release-artifact-version.py` | Соответствие версии внутри артефакта версии релиза. |
+| `scripts/check-release-orphan-tags.py` | Поиск тегов без объекта GitHub Release. |
+| `scripts/check-release-owed.py` | Поиск версии из исходников, которой ещё не соответствует тег. |
+| `scripts/check-release-prompt.py` | Сверка шаблона внутри артефакта с шаблоном в исходном дереве. |
+| `scripts/check-release-published.py` | Состояние публикации и сборки для указанного тега. |
+| `scripts/check-release-tag.py` | Соответствие имени тега версии в помеченном дереве. |
+
+**English summary.** [Agent.md](../Agent.md#optional-local-diagnostics) lists optional offline diagnostics for disposable checkouts and synthetic inputs. The tables here identify inherited upstream memory, merge and release tooling for source navigation only. Liflex approvals remain local to the owner.

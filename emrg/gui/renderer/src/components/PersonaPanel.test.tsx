@@ -159,6 +159,22 @@ it('loads the selected historical text before restoring it as a new edition',asy
   }, expect.any(String))
 })
 
+it('allows a document save only after its text changes',async()=>{
+  const {request} = bridge(()=>({status:'cancelled'}))
+  render(<PersonaPanel section="persona" sid="fixture-session" disabled={false}/>)
+  fireEvent.click(await screen.findByRole('button',{name:'Редактировать'}))
+  fireEvent.change(screen.getByRole('textbox',{name:'Причина изменения'}),{target:{value:'Synthetic reason'}})
+  const save = screen.getByRole('button',{name:'Сохранить редакцию'})
+  const text = screen.getByRole('textbox',{name:'Текст документа'})
+  expect(save).toBeDisabled()
+  fireEvent.submit(save.closest('form')!)
+  expect(request.mock.calls.some(([,payload])=>payload.action === 'edit')).toBe(false)
+  fireEvent.change(text,{target:{value:'Changed synthetic voice'}})
+  expect(save).toBeEnabled()
+  fireEvent.change(text,{target:{value:'Current synthetic voice'}})
+  expect(save).toBeDisabled()
+})
+
 it('pins the displayed USER text and retains the local draft if the native decision is cancelled',async()=>{
   const {request} = bridge(()=>({status:'cancelled'}))
   render(<PersonaPanel section="persona" sid="fixture-session" disabled={false}/>)
