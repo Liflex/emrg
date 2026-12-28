@@ -94,6 +94,27 @@ it('keeps installation consent from silently granting project access or self-edi
   }),expect.any(String))
 })
 
+it('shows inherited editing and can revoke it without upgrading project access',async()=>{
+  const inherited = {...status, authorized:true, authorization_scope:'installation' as const,
+    settings:{enabled:true, self_edit:true, generation:'settings-a'}}
+  const {request,swapSettings} = bridge(()=>{
+    swapSettings({...inherited,settings:{...inherited.settings,self_edit:false,generation:'settings-b'}})
+    return {status:'ok'}
+  })
+  swapSettings(inherited)
+  render(<PersonaPanel section="persona" sid="fixture-session" disabled={false}/>)
+  const toggle = await screen.findByRole('checkbox',{name:'Разрешить агенту править свои документы'})
+  expect(toggle).toBeChecked()
+  expect(toggle).toBeDisabled()
+  fireEvent.click(screen.getByRole('button',{name:'Отозвать самоправку в общих документах'}))
+  expect(request).toHaveBeenCalledWith('persona',{
+    action:'configure', sid:'fixture-session', enabled:false, self_edit_only:true,
+    recipient, expected_generation:'settings-a',
+  },expect.any(String))
+  await waitFor(()=>expect(toggle).not.toBeChecked())
+  expect(screen.getByRole('button',{name:'Разрешить доступ к текущему проекту'})).toBeEnabled()
+})
+
 it('changes agent editing only on a deliberate action and revokes separately',async()=>{
   const {request,swapSettings} = bridge(payload=>{
     if(payload.enabled===false){

@@ -200,7 +200,6 @@ class Persona:
         self._save(state)
 
     def _commit(self, state, pending):
-        state["change"] = _id()
         state["pending"] = pending
         self._save(state)
         self._recover(state)
@@ -249,6 +248,19 @@ class Persona:
         except (OSError, ValueError, KeyError, TypeError, IndexError, RecursionError):
             return False
 
+    @_safe
+    def revoke_self_edit(self, *, route_fingerprint, expected_generation):
+        # This is a revocation only. Preserve the active installation grant and
+        # advance its generation to prevent a pending edit from applying.
+        with self._state(recover=False) as state:
+            settings = state["settings"]
+            if not self._allowed(state, route_fingerprint) or expected_generation != settings["generation"]:
+                return _status("stale")
+            if settings["self_edit"]:
+                state["settings"] = dict(settings, self_edit=False, generation=_id())
+                self._save(state)
+            return dict(status="ok", settings=self._settings(state, owner=True))
+
     def _raw(self, key, record):
         raw = files.read(self._path(key))
         return _token(raw), raw != _bytes(record["text"]), raw
@@ -257,6 +269,8 @@ class Persona:
         key = _scope(project)
         if key is not None and key not in state["documents"]:
             state["documents"][key] = [_record(_INITIAL["PROJECT"], "initial", "Начальная редакция", "create")]
+            # Opening another project cannot change any document already visible
+            # to an authorized turn. Keep the edit token stable while seeding.
             self._commit(state, {key: "missing"})
 
     @_safe
@@ -463,6 +477,7 @@ class Persona:
             history.append(version)
             if request is not None:
                 state["receipts"][request] = dict(payload=payload, revision=version["revision"])
+            state["change"] = _id()
             self._commit(state, pending)
             return dict(status="ok", revision=version["revision"])
 

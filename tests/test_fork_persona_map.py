@@ -285,7 +285,7 @@ def test_native_erasure_requires_the_scope_pinned_preview(desktop, tmp_path, mon
     monkeypatch.setattr(runtime, "session_cwd", lambda _: other)
     assert center.handle(dict(erase, expected_erasure=preview["erasure"])) == {"status": "stale"}
     monkeypatch.setattr(runtime, "session_cwd", desktop._canonical_session_cwd)
-    # The read in the rebound project can seed its PROJECT and advance the journal snapshot.
+    # Return to the original project and verify its own erasure preview.
     current = center.handle(dict(action="get", sid=sid, document="SOUL"))
     base["expected_snapshot"] = current["snapshot"]
     fresh = center.handle(dict(action="get", preview="erase", **base))

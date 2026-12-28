@@ -13,7 +13,7 @@ from emrg.fork.codex_client import CodexClient
 from emrg.fork.instance import Runtime
 from emrg.fork.knowledge import KnowledgeProxy
 from emrg.fork.knowledge_adapters import TermsRetriever
-from emrg.fork.persona_context import PersonaCenter
+from emrg.fork.persona_context import PRIVATE_REPLY, PersonaCenter
 from emrg.fork.routes import LocalClient, Route
 from emrg.fork.state import bind
 from emrg.protocol import TaskRequest
@@ -657,3 +657,240 @@ def test_bridge_checks_window_and_the_displayed_decision_generation():
     revoke = dict(op="persona", desktop=True, window_generation=7, action="configure", enabled=False)
     assert Runtime.handle(runtime, revoke)["status"] == "ok"
     assert dispatched == ["edit", "configure"]
+
+
+@pytest.mark.parametrize("stop", [False, True])
+def test_queued_private_turns_deliver_in_order_to_their_original_connection(desktop, tmp_path, monkeypatch, stop):
+    entered, release, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    request_bodies = []
+    request_ids = ["first", "second", "third"]
+    answers = [f"{ANSWER}-{rid}" for rid in request_ids]
+
+    async def respond(request):
+        index = len(request_bodies)
+        request_bodies.append(_wire(request))
+        if index == 0:
+            entered.set()
+            await release.wait()
+        return event(answers[index])
+
+    _, session, ui, run = stand(desktop, tmp_path, monkeypatch, respond)
+    peer = Sink()
+    desktop._all_connections.add(peer)
+    desktop._session_subscribers[session.session_id][peer] = str(session.cwd)
+    send = ui.send
+
+    async def notify(raw):
+        await send(raw)
+        if ui.frames[-1].get("type") == "turn_end" and any(
+                frame.get("done") and frame.get("request_id") == request_ids[-1] for frame in ui.frames):
+            completed.set()
+
+    monkeypatch.setattr(ui, "send", notify)
+
+    async def exercise():
+        initial = asyncio.create_task(run(rid=request_ids[0], prompt="First question"))
+        await asyncio.wait_for(entered.wait(), 5)
+        for rid in request_ids[1:]:
+            offer = desktop._inbox_offer(session, request_id=rid, prompt=f"Question {rid}",
+                                         host_input=True, wake=True, **desktop._inbox_row_addresses(session))
+            assert offer["queued"] and offer["appended"]
+            desktop._remember_owner_connection(session, rid, ui)
+        if stop:
+            desktop._session_cancel[session.session_id].set()
+        release.set()
+        await initial
+        if not stop:
+            await asyncio.wait_for(completed.wait(), 5)
+
+    asyncio.run(exercise())
+    durable = session._read_history()
+    if stop:
+        assert len(request_bodies) == 1
+        assert any(frame.get("done") and frame.get("cancelled") for frame in ui.frames)
+        assert all(answer not in repr(ui.frames + peer.frames + durable) for answer in answers)
+        assert desktop._inbox_queue(session) == []
+        return
+    assert len(request_bodies) == 3
+    assert answers[0] in request_bodies[1] and answers[1] in request_bodies[2]
+    assert [(frame["request_id"], frame.get("content")) for frame in ui.frames if frame.get("done")] == list(
+        zip(request_ids, answers)
+    )
+    assert [frame.get("content") for frame in peer.frames if frame.get("done")] == [PRIVATE_REPLY] * 3
+    assert [row["request_id"] for row in durable if row.get("role") == "user"] == request_ids
+    assert all(answer not in repr(durable) for answer in answers)
+
+
+@pytest.mark.parametrize("change", ["sibling_choice", "sibling_open", "default_with_override", "roundtrip", "config"])
+def test_private_route_revision_scope_preserves_or_invalidates_continuity(desktop, tmp_path, monkeypatch, change):
+    payloads = []
+    preserve = change in {"sibling_choice", "sibling_open", "default_with_override"}
+
+    async def respond(request):
+        payloads.append(_wire(request))
+        if len(payloads) == 1:
+            if change == "sibling_choice":
+                runtime.profiles.select("chat/two", "alpha", "same")
+            elif change == "sibling_open":
+                assert center.handle(dict(action="list", sid=other.session_id))["status"] == "ok"
+            elif change == "default_with_override":
+                runtime.profiles.select("default", "beta", "same")
+            elif change == "roundtrip":
+                runtime.profiles.select("chat/" + sid, "beta", "same")
+                runtime.profiles.clear("chat/" + sid)
+            else:
+                # Even a new save of identical provider settings invalidates a pinned route.
+                runtime.profiles.save(dict(id="alpha", url="https://alpha.invalid/v1", models=["same"]), None)
+            assert center.route(sid) == original_route
+        return event(ANSWER if len(payloads) == 1 else "Fresh response")
+
+    runtime, session, ui, run = stand(desktop, tmp_path, monkeypatch, respond)
+    center, sid = runtime.persona, session.session_id
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    other = desktop._get_or_create_session("sibling-persona", sibling)
+    if change == "default_with_override":
+        runtime.profiles.select("chat/" + sid, "alpha", "same")
+    assert _enable_knowledge(center, sid)["status"] == "ok"
+    original_route = center.route(sid)
+    original = center.handle(dict(action="status", sid=sid))
+
+    async def exercise():
+        await run(rid="first")
+        await run(rid="follow-up", prompt="Please continue.")
+
+    asyncio.run(exercise())
+    assert len(payloads) == 2
+    assert any(frame.get("content") == ANSWER for frame in ui.frames) is preserve
+    assert (ANSWER in payloads[1]) is preserve
+    assert ("persona_search" in payloads[1]) is preserve
+    current = center.handle(dict(action="status", sid=sid))
+    assert (current["recipient"] == original["recipient"]) is preserve
+    assert current["knowledge"]["enabled"] is preserve
+
+
+@pytest.mark.parametrize("partial", [None, ANSWER])
+def test_private_output_limit_reports_failure_without_replaying_text(desktop, tmp_path, monkeypatch, partial):
+    payloads = []
+
+    async def respond(request):
+        payloads.append(_wire(request))
+        return event(partial, finish="length") if len(payloads) == 1 else event("Fresh response")
+
+    _, session, ui, run = stand(desktop, tmp_path, monkeypatch, respond)
+
+    async def exercise():
+        await run(rid="cut-off", prompt="First question")
+        await run(rid="new-turn", prompt="New question")
+
+    asyncio.run(exercise())
+    assert len(payloads) == 2
+    assert any("провайдер достиг лимита вывода" in frame.get("error", "") for frame in ui.frames)
+    assert ANSWER not in repr(ui.frames) and ANSWER not in payloads[1]
+    assert ANSWER not in repr(session._read_history())
+    assert [frame.get("content") for frame in ui.frames if frame.get("done") and frame.get("request_id") == "cut-off"] == [None]
+
+
+@pytest.mark.parametrize("long_document", [False, True])
+def test_private_replace_requires_complete_current_document(desktop, tmp_path, monkeypatch, long_document):
+    requests = []
+    original = "Синтетическая строка.\n" * (800 if long_document else 180) + "Сохранить это окончание."
+    expected_update = original + "\nДополнение."
+
+    async def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            persona_map = next(i["content"] for i in body["messages"] if i["content"].startswith("Local persona data:"))
+            assert json.loads(persona_map.split("\n", 1)[1])["documents"]["PROJECT"]["truncated"]
+            return decision("persona_get", document="PROJECT")
+        result = json.loads([m["content"] for m in body["messages"] if m["role"] == "tool"][-1])
+        if len(requests) == 2:
+            assert result["truncated"] is long_document
+            row = result["document"]
+            return decision("persona_edit", document="PROJECT", expected_revision=row["revision"],
+                            expected_snapshot=result["snapshot"], text=row["text"] + "\nДополнение.",
+                            reason="Synthetic append through a replacement")
+        assert result["status"] == "incomplete_document"
+        return event("Replacement refused")
+
+    runtime, session, _, run = stand(desktop, tmp_path, monkeypatch, respond)
+    center, sid = runtime.persona, session.session_id
+    query = dict(sid=sid, document="PROJECT")
+    current = center.handle(dict(action="get", **query))
+    edited = center.handle(dict(action="edit", **query, text=original, reason="Synthetic", rid="seed-project",
+                                expected_revision=current["document"]["revision"], expected_snapshot=current["snapshot"]))
+    assert edited["status"] == "ok"
+    asyncio.run(run())
+    assert len(requests) == (3 if long_document else 2)
+    saved = center.handle(dict(action="get", **query))["document"]
+    assert saved["text"] == (original if long_document else expected_update)
+    assert (saved["revision"] == edited["revision"]) is long_document
+
+
+def test_inherited_self_edit_revocation_keeps_installation_consent(desktop, tmp_path, monkeypatch):
+    async def respond(_):
+        return event("Unused")
+
+    runtime, session, _, _ = stand(desktop, tmp_path, monkeypatch, respond)
+    center, sid = runtime.persona, session.session_id
+    status = lambda scope: center.handle(dict(action="status", sid=scope))
+    local = status(None)
+    assert center.handle(dict(action="configure", enabled=True, self_edit=True, rid="installation-grant",
+                              recipient=local["recipient"], expected_generation=local["settings"]["generation"]))["status"] == "ok"
+    inherited = status(sid)
+    assert inherited["authorized"] and inherited["settings"]["self_edit"]
+    # The current chat can keep inheriting this decision even when the new-chat
+    # default points to a different recipient.
+    runtime.profiles.select("chat/" + sid, "alpha", "same")
+    runtime.profiles.select("default", "beta", "same")
+    inherited = status(sid)
+    revoke = dict(action="configure", enabled=False, self_edit_only=True, sid=sid, rid="revoke-inherited",
+                  recipient=inherited["recipient"], expected_generation=inherited["settings"]["generation"])
+    assert center.handle(dict(revoke, enabled=True)) == {"status": "invalid"}
+    assert center.handle(dict(revoke, expected_generation="older")) == {"status": "stale"}
+    assert status(sid)["settings"]["self_edit"] is True
+    runtime.quit = False
+    runtime.journal = SimpleNamespace(current=lambda: {"generation": runtime.generation, "phase": "running"})
+    operation = dict(revoke, op="persona", window_generation=runtime.generation)
+    assert Runtime.handle(runtime, operation) == {"status": "denied"}
+    assert Runtime.handle(runtime, dict(operation, desktop=True, window_generation=6)) == {"status": "stale"}
+    assert Runtime.handle(runtime, dict(operation, desktop=True))["status"] == "ok"
+    current = status(sid)
+    assert current["authorized"] and current["authorization_scope"] == "installation"
+    assert current["settings"]["enabled"] and not current["settings"]["self_edit"]
+    assert current["settings"]["generation"] != inherited["settings"]["generation"]
+    assert center.handle(revoke) == {"status": "stale"}
+
+
+def test_http_child_has_no_auxiliary_reflection_while_owner_keeps_it(desktop, tmp_path, monkeypatch):
+    calls = []
+
+    async def respond(request):
+        body = json.loads(request.content)
+        path, streaming = request.url.host, bool(body.get("stream"))
+        calls.append((path, streaming))
+        if not streaming:
+            assert "emrg_local" not in [t["function"]["name"] for t in body["tools"]]
+            return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Done"},
+                                                        "finish_reason": "stop"}]})
+        if len(calls) == 1:
+            return event(finish="tool_calls", calls=[{
+                "index": 0, "id": "review-id", "type": "function",
+                "function": {"name": "subagent", "arguments": json.dumps(dict(
+                    model="beta / same", prompt="Review a synthetic case.", intent="Review",
+                ))},
+            }])
+        return event("A substantive answer that would trigger reflection in an ordinary owner turn.")
+
+    runtime, session, _, run = stand(desktop, tmp_path, monkeypatch, respond)
+    sid, center = session.session_id, runtime.persona
+    assert center.handle(dict(action="configure", enabled=False, rid="disable-persona"))["status"] == "ok"
+    runtime.profiles.save(dict(id="beta", url="https://beta.invalid/v1", models=["same"], delegation=True), None)
+
+    async def exercise():
+        await run()
+        await desktop._await_memory_reflection(sid)
+
+    asyncio.run(exercise())
+    assert calls == [("alpha.invalid", True), ("beta.invalid", True), ("alpha.invalid", True), ("alpha.invalid", False)]

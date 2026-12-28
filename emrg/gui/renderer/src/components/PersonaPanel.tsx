@@ -13,12 +13,15 @@ type Viewed<T> = {snapshot:string; data:T}
 const documents:PersonaDocumentName[] = ['SOUL','USER','MEMORY','TOOLS','PROJECT']
 const localLabels = {
   ru:{installationPersona:'Получателю разрешены общие документы установки. Доступ к данным проекта подтверждается отдельно.',
+    revokeInstallationSelfEdit:'Отозвать самоправку в общих документах',
     installationKnowledge:'Модель может искать только в знаниях установки.',
     eraseCurrent:'Текущая редакция будет удалена', keepCurrent:'Текущая редакция сохраняется'},
   en:{installationPersona:'The recipient can see installation-wide documents. Project access requires separate approval.',
+    revokeInstallationSelfEdit:'Revoke editing of installation-wide documents',
     installationKnowledge:'The model can search installation-wide knowledge only.',
     eraseCurrent:'The current revision will be erased', keepCurrent:'The current revision will be kept'},
   zh:{installationPersona:'接收方可以查看安装实例的通用文档。访问项目数据需要单独授权。',
+    revokeInstallationSelfEdit:'撤销编辑安装实例通用文档的权限',
     installationKnowledge:'模型只能搜索安装实例的通用知识。',
     eraseCurrent:'当前修订将被清除', keepCurrent:'当前修订将保留'},
 }
@@ -106,6 +109,7 @@ function PrivatePane({section,sid}:Omit<Props,'disabled'>) {
 
   const recipient = settings?.recipient
   const projectGrant = settings?.project && settings.authorized && settings.authorization_scope!=='project'
+  const inheritedSelfEdit = projectGrant && settings.authorization_scope==='installation' && settings.settings.self_edit
   const projectMessage = settings?.authorization_scope==='installation'
     ? labelsFor(lang).installationPersona : t('persona.scopeUnknown')
   const consentMessage = settings?.authorized?'persona.on'
@@ -133,12 +137,17 @@ function PrivatePane({section,sid}:Omit<Props,'disabled'>) {
         <p>{t(settings && !brokerReady?'persona.knowledgeUnavailable'
           : broker?.enabled?'persona.recallOn':'persona.recallOff')}</p>
         <p>{t('persona.privateTurn')}</p>
-        <label><input type="checkbox" checked={!!(settings?.authorized && !projectGrant && settings.settings.self_edit)}
+        <label><input type="checkbox" checked={!!(settings?.authorized && settings.settings.self_edit)}
           disabled={disabled || !settings?.authorized || !recipient || projectGrant}
           onChange={event=>{
             if(settings?.authorized && !projectGrant && recipient) void write({action:'configure', enabled:true,
               expected_generation:settings.settings.generation, recipient, self_edit:event.target.checked})
           }}/>{t('persona.selfEdit')}</label>
+        {inheritedSelfEdit && <button type="button" disabled={disabled || !recipient}
+          onClick={()=>void write({action:'configure', enabled:false, self_edit_only:true,
+            expected_generation:settings.settings.generation, recipient})}>
+          {labelsFor(lang).revokeInstallationSelfEdit}
+        </button>}
         <p>{t('persona.userConsent')}</p>
         <div className="persona-actions">
           {(!settings?.authorized || projectGrant) && <button className="primary" type="button" disabled={disabled || !recipient}

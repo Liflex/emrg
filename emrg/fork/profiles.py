@@ -14,6 +14,8 @@ class Profiles:
         self.db = db
         self.vault = vault
         self.revision = 0
+        self._configuration_revision = 0
+        self._choice_revisions: dict[str, int] = {}
         db.executescript("""
         CREATE TABLE IF NOT EXISTS providers(id TEXT PRIMARY KEY, body TEXT, key_ref TEXT);
         CREATE TABLE IF NOT EXISTS choices(scope TEXT PRIMARY KEY, provider TEXT, model TEXT);
@@ -36,6 +38,22 @@ class Profiles:
         levels = profile.get("efforts", {}).get(model)
         return (profile.get("kind") == "codex" and model in profile["models"] and
                 isinstance(levels, list) and (effort == "default" or effort in levels))
+
+    def _changed(self, scope: str | None = None) -> None:
+        self.revision += 1
+        if scope is None:
+            self._configuration_revision = self.revision
+        else:
+            self._choice_revisions[scope] = self.revision
+
+    def route_revision(self, scope: str) -> tuple[int, int, int | None]:
+        # A local revision survives clearing its selection, so reverting to the
+        # default cannot revive an earlier grant or a private reply.
+        if scope.startswith("chat/"):
+            explicit = self.db.execute("SELECT 1 FROM choices WHERE scope=?", (scope,)).fetchone()
+            return (self._configuration_revision, self._choice_revisions.get(scope, 0),
+                    None if explicit else self._choice_revisions.get("default", 0))
+        return self._configuration_revision, 0, self._choice_revisions.get(scope, 0)
 
     def save(self, provider: Record, secret: str | None) -> str:
         pid = component(provider["id"])
@@ -74,7 +92,7 @@ class Profiles:
                     self.vault.put(ref, secret)
             self.db.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)",
                             (pid, json.dumps(body), ref))
-        self.revision += 1
+        self._changed()
         return pid
 
     def revoke_codex_delegation(self, pid: str) -> bool:
@@ -85,7 +103,8 @@ class Profiles:
                 return False
             body["delegation"] = False
             self.db.execute("UPDATE providers SET body=? WHERE id=?", (json.dumps(body), pid))
-            return True
+        self._changed()
+        return True
 
     def save_codex(self, provider: Record, identity: str, catalog: dict) -> str:
         from .codex_rpc import CodexError
@@ -113,7 +132,7 @@ class Profiles:
                     raise CodexError("codex_in_use")
             self.db.execute("INSERT OR REPLACE INTO providers VALUES(?,?,?)",
                             (pid, json.dumps(body), ""))
-        self.revision += 1
+        self._changed()
         return pid
 
     def list_public(self) -> list[Record]:
@@ -149,7 +168,7 @@ class Profiles:
             if effort:
                 self.db.execute("INSERT INTO choice_efforts VALUES(?,?)", (scope, effort))
 
-        self.revision += 1
+        self._changed(scope)
 
     def clear(self, scope: str) -> None:
         if scope != "background" and not scope.startswith("chat/"):
@@ -157,7 +176,7 @@ class Profiles:
         with write(self.db):
             self.db.execute("DELETE FROM choices WHERE scope=?", (scope,))
 
-        self.revision += 1
+        self._changed(scope)
 
     def choice(self, scope: str) -> Record:
         row = self.db.execute("SELECT c.model,p.body,p.key_ref,e.effort FROM choices c LEFT JOIN providers p "

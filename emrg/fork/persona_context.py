@@ -182,17 +182,20 @@ class PersonaCenter:
     def route(self, sid):
         return resolve(self.runtime.profiles, "chat/" + sid if sid else "default")
 
-    def recipient(self, route, project):
+    def route_revision(self, sid):
+        return self.runtime.profiles.route_revision("chat/" + sid if sid else "default")
+
+    def recipient(self, route, project, sid):
         if route is None:
             return None
         return dict(provider=route.provider, model=route.model, kind=route.kind,
                     binding=self._seal("recipient", _fingerprint(route, project),
-                                       (self.runtime.generation, self.runtime.profiles.revision)))
+                                       (self.runtime.generation, self.route_revision(sid))))
 
-    def _knowledge_grant(self, fingerprint, persona_generation):
+    def _knowledge_grant(self, fingerprint, persona_generation, route_revision):
         # Profile revision numbers can repeat after the controller restarts.
         return self._seal("knowledge-grant", (fingerprint, persona_generation),
-                          (self.runtime.generation, self.runtime.profiles.revision))
+                          (self.runtime.generation, route_revision))
 
     def _seal(self, kind, value, project):
         return hmac.digest(self._window_nonce, _json([kind, value, project]).encode("utf-8"), "sha256").hex()
@@ -230,13 +233,14 @@ class PersonaCenter:
                 return None
             grant = None
             knowledge = {}
+            route_revision = self.route_revision(chat.sid)
             if view["status"] == "ok":
-                grant = self._knowledge_grant(fingerprint, view["settings"]["generation"])
+                grant = self._knowledge_grant(fingerprint, view["settings"]["generation"], route_revision)
                 knowledge = self.knowledge.settings(project=scope, grant=grant)
         except (OSError, ValueError, sqlite3.Error):
             return None
         return PersonaTurn(self, chat, route, fingerprint, project, scope, view, alive,
-                           self.runtime.generation, self.runtime.profiles.revision,
+                           self.runtime.generation, route_revision,
                            knowledge.get("generation"), grant if knowledge.get("enabled") is True else None)
 
     def handle(self, request):
@@ -258,9 +262,19 @@ class PersonaCenter:
         if topic not in ("persona", "knowledge") or r.get("sid") is not None and not isinstance(r["sid"], str):
             return _status("invalid")
         revoking = action == "configure" and r.get("enabled") is False
-        project = None if revoking else self.project(sid)
+        project = None if revoking and "self_edit_only" not in r else self.project(sid)
         if action not in READ_ACTIONS:
             rid = component(r["rid"])
+        if "self_edit_only" in r:
+            if not (topic == "persona" and revoking and project is not None
+                    and r["self_edit_only"] is True and isinstance(r.get("expected_generation"), str)):
+                return _status("invalid")
+            route = self.route(sid)
+            if r.get("recipient") != self.recipient(route, project, sid):
+                return _status("stale")
+            return _public(self.persona.revoke_self_edit(
+                route_fingerprint=_fingerprint(route, None), expected_generation=r["expected_generation"],
+            ))
         if topic == "knowledge":
             return self._knowledge(r, action, project)
         if action == "get" and r.get("preview") == "erase":
@@ -285,11 +299,12 @@ class PersonaCenter:
             stored = raw_view["settings"]["route_fingerprint"]
             authorized_scope = next((name for fingerprint, name in scopes if fingerprint == stored), None)
             scope = project if authorized_scope == "project" else None
-            grant = self._knowledge_grant(stored, view["settings"]["generation"]) if authorized_scope else None
+            grant = (self._knowledge_grant(stored, view["settings"]["generation"], self.route_revision(sid))
+                     if authorized_scope else None)
             knowledge = self.knowledge.settings(project=scope, grant=grant)
             if grant is None and knowledge["status"] == "ok":
                 knowledge["enabled"] = False
-            return dict(status="ok", recipient=self.recipient(route, project), settings=view["settings"],
+            return dict(status="ok", recipient=self.recipient(route, project, sid), settings=view["settings"],
                         authorized=authorized_scope is not None, authorization_scope=authorized_scope,
                         project=project is not None, knowledge=knowledge)
         if action == "history":
@@ -303,7 +318,7 @@ class PersonaCenter:
             return dict(history, snapshot=view["snapshot"]) if history["status"] == "ok" else history
         if action == "configure":
             route = None if revoking else self.route(sid)
-            if route and r.get("recipient") != self.recipient(route, project):
+            if route and r.get("recipient") != self.recipient(route, project, sid):
                 return _status("stale")
             generation = r.get("expected_generation")
             if not revoking and not isinstance(generation, str):
@@ -353,13 +368,14 @@ class PersonaCenter:
                 return self.knowledge.transfer(r["store"], **options)
             grant = None
             if r.get("enabled") is True:
-                route = self.route(r.get("sid") or "")
+                sid = r.get("sid") or ""
+                route = self.route(sid)
                 generation = r.get("expected_persona_generation")
                 fingerprint = _fingerprint(route, project) if route else None
-                if (not route or not isinstance(generation, str) or r.get("recipient") != self.recipient(route, project)
+                if (not route or not isinstance(generation, str) or r.get("recipient") != self.recipient(route, project, sid)
                         or not self.persona.authorize(fingerprint, generation=generation)):
                     return _status("stale")
-                grant = self._knowledge_grant(fingerprint, generation)
+                grant = self._knowledge_grant(fingerprint, generation, self.route_revision(sid))
             return self.knowledge.configure(enabled=r.get("enabled"), retriever=r.get("retriever"),
                                             project=project, grant=grant, **options)
         if action not in ("edit", "erase"):
@@ -417,13 +433,14 @@ class PersonaTurn:
     view: dict = field(repr=False)
     alive: Callable[[], bool] = field(repr=False)
     generation: int
-    profile_revision: int
+    route_revision: tuple[int, int, int | None]
     knowledge_generation: str | None
     knowledge_grant: str | None = field(repr=False)
     calls: dict = field(default_factory=dict, repr=False)
     receipts: dict = field(default_factory=dict, repr=False)
     results: dict = field(default_factory=dict, repr=False)
     abilities: dict = field(default_factory=dict, repr=False)
+    complete_documents: set[str] = field(default_factory=set, repr=False)
     knowledge_snapshot: str | None = None
     project_read: bool = False
     answer: str = field(default="", repr=False)
@@ -439,7 +456,7 @@ class PersonaTurn:
         try:
             return (self.view["status"] == "ok" and self.alive() and not getattr(runtime, "quit", False)
                     and runtime.generation == self.generation
-                    and runtime.profiles.revision == self.profile_revision
+                    and self.center.route_revision(self.chat.sid) == self.route_revision
                     and self.center.route(self.chat.sid) == self.route
                     and self.center.project(self.chat.sid) == self.project)
         except (ValueError, OSError, sqlite3.Error):
@@ -517,10 +534,15 @@ class PersonaTurn:
         remaining = MAP_LIMIT - len(MAP_PREFIX.encode("utf-8")) - _wire_size(index)
         for name, limit in MAP_DOCUMENT_LIMITS.items():
             document = self.view["documents"].get(name)
-            if document is None or document["text"] is None:
+            if document is None:
+                continue
+            if document["text"] is None:
+                self.complete_documents.add(name)
                 continue
             excerpt = _wire_excerpt(document["text"], min(limit, remaining + 4))
             rows[name].update(text=excerpt, truncated=excerpt != document["text"])
+            if not rows[name]["truncated"]:
+                self.complete_documents.add(name)
             remaining -= _wire_size(excerpt) - 4  # Replace the JSON null already budgeted.
             if name == "PROJECT" and excerpt and document["source"] != "initial":
                 self.project_read = True
@@ -528,7 +550,7 @@ class PersonaTurn:
 
     def _pair_binding(self):
         return (self.chat.sid, self.project, self.fingerprint, self.view["snapshot"],
-                self.view["settings"]["generation"], self.profile_revision, self.generation,
+                self.view["settings"]["generation"], self.route_revision, self.generation,
                 self.knowledge_generation)
 
     def completed_pair(self):
@@ -567,12 +589,16 @@ class PersonaTurn:
             ref = item.get("tool_call_id")
             if ref not in self.results:
                 continue
-            content = _json(self._recall(self.results[ref]))
+            kind, value = self.results[ref]
+            result = self._recall(self.results[ref])
+            content = _json(result)
             size = len(content.encode("utf-8"))
             if size > remaining:
                 content = '{"status":"budget_exceeded"}'
             else:
                 remaining -= size
+                if kind == "document" and not result["truncated"]:
+                    self.complete_documents.add(value)
             attachments[ref] = content
         replay = (self.replay_at is not None and 1 < self.replay_at < len(messages)
                   and messages[self.replay_at] == {"role": "assistant", "content": PRIVATE_REPLY}
@@ -706,6 +732,8 @@ class PersonaTurn:
             return _status("invalid")
         reason = reason.replace("\r\n", "\n").replace("\r", "\n").strip()
         if action == "persona_edit":
+            if document not in self.complete_documents:
+                return _status("incomplete_document")
             if not isinstance(args["text"], str):
                 return _status("invalid")
             text = args["text"].replace("\r\n", "\n").replace("\r", "\n")
@@ -803,6 +831,7 @@ class PersonaTurn:
         self.calls.clear()
         self.receipts.clear()
         self.results.clear()
+        self.complete_documents.clear()
         self.view.clear()
         self.answer = ""
         self.edit_reply = None
@@ -835,13 +864,15 @@ class PersonaClient:
                 if next_calls := delta.get("tool_calls"):
                     calls = next_calls
                 finish = delta.get("finish_reason")
-                if finish in ("stop", "length", "tool_calls", "content_filter"):
+                if finish == "length" or (final != "length" and finish in ("stop", "tool_calls", "content_filter")):
                     final = finish
                 usage = delta.get("usage") or usage
             turn.require_current()
+            if final == "length":
+                raise PersonaUnavailable("Личный ответ не завершён: провайдер достиг лимита вывода.")
             if calls and final == "tool_calls":
                 yield dict(tool_calls=turn.stage_calls(calls), finish_reason="tool_calls", usage=usage)
-            elif final in ("stop", "length") and text:
+            elif final == "stop" and text:
                 turn.answer = "".join(text)
                 yield dict(content=PRIVATE_REPLY, finish_reason="stop", usage=usage)
             else:

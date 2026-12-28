@@ -13,7 +13,6 @@ from websockets.asyncio.server import serve
 
 from emrg.config import LlmConfig
 from emrg.mcp import McpConfig
-from emrg.server import inbox as inbox_store
 from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names
 from emrg.server.llm import CONTENT_FILTER_ERROR
 from emrg.server.model_scope import ModelChoice
@@ -32,6 +31,7 @@ _reviewing = ContextVar("reviewing_original", default=False)
 _workspace = ContextVar("native_workspace", default=None)
 _read_episode = ContextVar("liflex_read_episode", default=None)
 _persona_socket = ContextVar("liflex_persona_socket", default=None)
+_delegated = ContextVar("liflex_delegated", default=False)
 _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
 
@@ -200,7 +200,7 @@ class DesktopServer(EmrgServer):
     def _maybe_reflect_memory(self, *args, **kwargs):
         # The upstream reflection loop dispatches tools outside the chat permission checks.
         binding = _binding.get()
-        if (_scheduled.get() or private_turn.get() is not None
+        if (_scheduled.get() or _delegated.get() or private_turn.get() is not None
                 or binding and binding[0].kind == "codex"):
             return
         token = turn.set(None)
@@ -386,6 +386,7 @@ class DesktopServer(EmrgServer):
         client = None if child == route else child.client(self.runtime.profiles)
         token = _binding.set((child, client or binding[1]))
         owner = turn.set(None)
+        delegated = _delegated.set(True)
         try:
             if kwargs.get("parent_tools") is not None:
                 kwargs["parent_tools"] = [t for t in kwargs["parent_tools"] if t != "emrg_local"]
@@ -394,6 +395,7 @@ class DesktopServer(EmrgServer):
                 result["text"] = f"{child.provider} / {child.model}\n" + result["text"]
             return result
         finally:
+            _delegated.reset(delegated)
             turn.reset(owner)
             _binding.reset(token)
             if client:
@@ -513,15 +515,9 @@ class DesktopServer(EmrgServer):
                 route, client = _binding.get()
 
                 def alive():
-                    if (origin not in self._all_connections
-                            or cancel_event is not None and cancel_event.is_set()):
-                        return False
-                    try:
-                        rows = inbox_store.read_rows(inbox_store.inbox_path(session.dir_path))
-                    except (inbox_store.InboxNotRegular, OSError):
-                        return False
-                    return not any(row.get("touched") and row.get("owner_input")
-                                   and row.get("request_id") != req.id for row in rows)
+                    # The locked loop drains waiting requests as independent turns.
+                    return (origin in self._all_connections
+                            and (cancel_event is None or not cancel_event.is_set()))
 
                 private = center.begin(chat, session, route, alive)
                 if private:
