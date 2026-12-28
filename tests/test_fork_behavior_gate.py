@@ -1,3 +1,4 @@
+import ast
 import asyncio
 from io import BytesIO
 import json
@@ -21,6 +22,7 @@ from emrg.fork.trees import git, git_bytes, read
 _OWNER_GUARD = "_ALTERNATIVE_TARGET.match(tail)"
 _PERSONA = "emrg/fork/persona_context.py"
 _CHECKS = "emrg/fork/self_checks.py"
+_TURN_CHECKS = "emrg/fork/turn_checks.py"
 _OBSERVATIONS = "emrg/fork/observations.py"
 
 
@@ -127,15 +129,40 @@ def test_frozen_fixtures_run_on_revision_and_same_candidate_recheck(desktop):
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
 def test_server_subdirectory_and_erased_check_contract(desktop):
     repo, _, _ = desktop
-    manifest = next(line for line in read(repo / _OBSERVATIONS).splitlines()
-                    if line.startswith("SELF_CHECKS = "))
+    source = read(repo / _OBSERVATIONS)
+    statements = ast.parse(source).body
+    manifest, = (node for node in statements if isinstance(node, ast.Assign)
+                 and any(isinstance(target, ast.Name) and target.id == "SELF_CHECKS"
+                         for target in node.targets))
+    old = ast.get_source_segment(source, manifest)
+    empty_manifest = "SELF_CHECKS = ()"
     card = _order(desktop, [
         _edit("emrg/server/subdir/synthetic.py", "", "VALUE = 1\n"),
-        _edit(_OBSERVATIONS, manifest, "SELF_CHECKS = ()"),
+        _edit(_OBSERVATIONS, old, empty_manifest),
     ])
+    edited = git_bytes(repo, "show", f"{card['bundle']['commit']}:{_OBSERVATIONS}")
+    compile(edited, _OBSERVATIONS, "exec")
+    erased = ast.parse(edited).body[statements.index(manifest)]
+    assert ast.literal_eval(erased.value) == ()
     assert card["checks"]["startup"] is True
     assert card["checks"]["behavior"] is False
     assert card["checks"]["ok"] is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
+@pytest.mark.parametrize("broken", [_CHECKS, _TURN_CHECKS])
+def test_candidate_checks_must_remain_available(desktop, broken):
+    repo, _, db = desktop
+    if broken == _CHECKS:
+        old = "async def _evaluate(check):"
+        new = old + '\n    if check == "usage_24h":\n        return "unavailable"'
+    else:
+        old, new = read(repo / broken), "# Synthetic empty helper\n"
+    card = _order(desktop, [_edit(broken, old, new)])
+    assert card["checks"]["startup"] is True
+    assert card["checks"]["behavior"] is False
+    assert card["checks"]["ok"] is False
+    assert Cards(db).decide(card["id"], card["rev"], card["version"], "accept", "blocked") == "unchecked"
 
 
 def test_runtime_subdirectory_is_required_but_unrelated_python_is_not(desktop, monkeypatch):
