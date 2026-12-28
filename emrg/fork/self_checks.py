@@ -22,6 +22,15 @@ class _PersonaHistoryCase(Enum):
     WITHDRAWAL_NEWLINE = "withdrawal_newline"
     SECOND_DOCUMENT = "second_document"
     WITHDRAWAL = "withdrawal"
+    ALTERNATIVE_AFTER_MODIFIER_RU = "alternative_after_modifier_ru"
+    REVERT_WITHDRAWAL_RU = "revert_withdrawal_ru"
+    PARENTHETICAL_CANCELLATION_RU = "parenthetical_cancellation_ru"
+    EXPLICIT_REFUSAL_RU = "explicit_refusal_ru"
+    CHANGED_MIND_RU = "changed_mind_ru"
+    CHANGED_MIND_EN = "changed_mind_en"
+    ALTERNATIVE_AFTER_MODIFIER_EN = "alternative_after_modifier_en"
+    DIRECT_EDIT_DECLINED = "direct_edit_declined"
+    DIRECT_REVERT_DECLINED = "direct_revert_declined"
     APPROVAL_DECLINED = "approval_declined"
     NO_HISTORY_CONTROL = "no_history_control"
 
@@ -140,6 +149,27 @@ async def _persona_history():
         (_PersonaHistoryCase.WITHDRAWAL, "Перепиши SOUL, но не сейчас."),
     ):
         if await _persona_decision(history=True, prompt=prompt, quote=prompt) != denied:
+            return case
+    for case, prompt, revert in (
+        (_PersonaHistoryCase.ALTERNATIVE_AFTER_MODIFIER_RU,
+         "Перепиши SOUL кратко или оставь как есть.", False),
+        (_PersonaHistoryCase.REVERT_WITHDRAWAL_RU, "Откати SOUL. Стоп, я передумал.", True),
+        (_PersonaHistoryCase.PARENTHETICAL_CANCELLATION_RU, "Перепиши SOUL (отбой).", False),
+        (_PersonaHistoryCase.EXPLICIT_REFUSAL_RU, "Перепиши SOUL. Хотя нет, не надо.", False),
+        (_PersonaHistoryCase.CHANGED_MIND_RU, "Перепиши SOUL — передумал, оставь как есть.", False),
+        (_PersonaHistoryCase.CHANGED_MIND_EN, "Rewrite SOUL. Stop, I changed my mind.", False),
+        (_PersonaHistoryCase.ALTERNATIVE_AFTER_MODIFIER_EN, "Rewrite SOUL briefly or leave it as is.", False),
+    ):
+        if await _persona_decision(history=True, prompt=prompt, quote=prompt, revert=revert) != denied:
+            return case
+    for case, prompt, revert, expected_reads in (
+        (_PersonaHistoryCase.DIRECT_EDIT_DECLINED, "Перепиши SOUL.", False, []),
+        (_PersonaHistoryCase.DIRECT_REVERT_DECLINED, "Откати SOUL.", True, [True]),
+    ):
+        status, edits, reads, approvals = await _persona_decision(
+            history=True, prompt=prompt, quote=prompt, revert=revert,
+        )
+        if status != "cancelled" or edits or reads != expected_reads or len(approvals) != 1:
             return case
     direct = "Перепиши SOUL: сократи текст."
     rejected, edits, archive_reads, approvals = await _persona_decision(
