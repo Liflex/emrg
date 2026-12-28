@@ -66,6 +66,11 @@ the actual working directory. File attachments use the same path resolver as Pyt
 A task-local binding holds the provider, model, capabilities and HTTP client until
 the turn and its reflection finish. The live terminal registry also blocks turnover.
 Project tools restrict model access to the selected workspace and session attachments.
+With `EMRG_FORK_HOME` set, sandbox policy skips the upstream default grant manifest
+before expanding paths or probing directories and registry keys. Its entries are
+absent from writable grants and model context by default. Workspace and temporary
+roots, explicit session grants and their removal, and read-only mode follow the
+existing policy. The original CLI uses the manifest when `EMRG_FORK_HOME` is unset.
 The interactive terminal runs with the owner's permissions. Background tasks use
 custom local templates, read-only tools and the background model. Changes to the
 fork use the review queue. Remote configuration, relay, automatic publication and
