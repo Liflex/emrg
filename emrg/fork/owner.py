@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from emrg.server.tool_types import ToolDefinition, ToolResult
+from emrg.session import stamped_user_text
 from .evolution import cycle
 from .journal import write
 from . import owner_skills
@@ -112,7 +113,8 @@ def instructions(rules, chat):
         "emrg_local list/read on its tracked source, then propose exact edits. Report the resulting "
         "review status. Never claim a proposal has been applied. Do not copy private user data into code. "
         "\nFor a direct current owner command such as «Проведи самопроверку EMRG» or "
-        "«Разбери диагностику EMRG», call emrg_local self_check once with the complete message in quote. "
+        "«Разбери диагностику EMRG», call emrg_local self_check once with the exact command in quote, "
+        "without the displayed timestamp or any other metadata. "
         "It runs three synthetic checks locally. If unclear, ask the owner for a direct command. "
         "For findings, use emrg_local read on the listed tracked source paths to investigate. "
         "Use propose only if the owner explicitly requests a change. Diagnose the production behavior "
@@ -200,7 +202,8 @@ class OwnerTool:
             "note records an explicit deferred owner instruction (quote the whole line). "
             "list filters tracked paths by substring. read uses a path and optional 1-based line. "
             "self_check runs three synthetic checks once on a direct ordinary owner command "
-            "like «Проведи самопроверку EMRG». Supply only action and the full current message as quote. "
+            "like «Проведи самопроверку EMRG». Supply only action and the exact command as quote, "
+            "without the displayed timestamp or any other metadata. "
             "skill_list lists portable skill names on a direct owner command like «Покажи локальные навыки». "
             "skill_read takes name on a direct command like «Прочитай навык example» "
             "or «Покажи AI TEAM» with name 'AI TEAM'. Both take quote equal to the full current "
@@ -241,7 +244,14 @@ class OwnerTool:
         if (chat is not turn.get() or not chat.request_id or chat.team is not None
                 or chat.sid.startswith("sub-") or args.keys() - {"action", "quote"}):
             return dict(status="denied")
-        if args.get("quote") != chat.prompt or not _is_self_check_command(chat.prompt):
+        quote = args.get("quote")
+        # Round-trip the 16 characters inside the display brackets. The quote
+        # supplies formatting only. Authority stays with the original prompt.
+        matches_quote = quote == chat.prompt or (
+            chat.sandbox == "read-only" and isinstance(quote, str)
+            and quote == stamped_user_text(chat.prompt, quote[1:17])
+        )
+        if not _is_self_check_command(chat.prompt) or not matches_quote:
             return dict(status="clarify", message="Напишите прямую команду: «Проведи самопроверку EMRG».")
         if chat.self_check_started:
             return dict(status="already_run")

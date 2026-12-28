@@ -184,10 +184,14 @@ chat model sees requested source. No second provider receives the chat for this 
 Only the owner interface can apply changes. Desktop mutations carry a verified window
 generation. A stale generation cannot authorize another switch or review action.
 
-`emrg_local self_check` accepts `action` and `quote`, with `quote` equal to the full
-current message in ordinary owner chat. Use a direct command such as
-`Проведи самопроверку EMRG` or `Разбери диагностику EMRG`. Indirect requests require
-clarification. Private, delegated, scheduled and reflection turns cannot run it.
+`emrg_local self_check` accepts `action` and `quote`. Quote the full current command
+in ordinary owner chat without display metadata. The host validates the original
+`chat.prompt` against the standalone command grammar, for example
+`Проведи самопроверку EMRG` or `Разбери диагностику EMRG`. In a read-only turn the
+quote can also include one valid `[YYYY-MM-DD HH:MM] ` display prefix. Its timestamp
+is formatting metadata. The remaining quote must match the current message exactly.
+Indirect requests require clarification. Private, delegated, scheduled and reflection
+turns cannot run it.
 It lazily runs the three built-in synthetic checks for the 24-hour usage window,
 persona history and persona revert. The action takes no paths and accesses no real
 logs, chat history or observation settings. It reports `ok` for an empty failure
