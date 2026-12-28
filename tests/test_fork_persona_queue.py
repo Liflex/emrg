@@ -1,13 +1,31 @@
 """Private inbox ordering through synthetic native connections and provider transport."""
 import asyncio
+from contextlib import closing
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from emrg.fork.persona_context import PRIVATE_REPLY
+from emrg.fork.native import DesktopServer
+from emrg.fork.persona_context import PRIVATE_REPLY, PersonaCenter
+from emrg.fork.profiles import Profiles
+from emrg.fork.secrets import Vault
+from emrg.fork.state import open_state
 from tests.test_fork_native import desktop
 from tests.test_fork_persona_context import SOUL, event, stand
 from tests.test_fork_team_review import connect, submit
+
+
+async def retry_cancelled(socket, session, rid, **options):
+    while not socket.outgoing.empty():
+        socket.outgoing.get_nowait()
+    before = len(socket.frames)
+    submit(socket, session, rid, "SYNTHETIC_RETRY", **options)
+    receipt = await socket.wait_frame(done=True, request_id=rid)
+    await socket.wait_frame(type="turn_end", request_id=rid)
+    assert receipt["cancelled"] is True
+    assert sum(frame.get("done") is True for frame in socket.frames[before:]) == 1
+    assert not any(frame.get("private_reply") for frame in socket.frames[before:])
 
 
 @pytest.mark.parametrize("change", ["connected", "disconnect", "opt_out", "route_change"])
@@ -67,17 +85,29 @@ def test_queued_private_requests_keep_separate_turns(desktop, tmp_path, monkeypa
                     await asyncio.sleep(.01)
             frames = a.frames[:], b.frames[:], observer.frames[:]
             if change == "disconnect":
-                submit(new_b, session, "r2", "FIFO_QUESTION_2")
-                repeated = await new_b.wait_frame(done=True, request_id="r2")
-                assert repeated["cancelled"] is True
-                await new_b.wait_frame(type="turn_end")
-            return frames
+                session.append_message(dict(type="message", role="user", request_id="later",
+                                            content="x" * 280_000))
+                await retry_cancelled(new_b, session, "r2")
         finally:
             release.set()
             for socket, task in connections:
                 if not task.done():
                     socket.incoming.put_nowait(None)
                     await task
+        if change == "disconnect":
+            with closing(open_state(runtime.root, "local")) as db:
+                restarted = DesktopServer(SimpleNamespace(**(vars(runtime) | dict(
+                    db=db, profiles=Profiles(db, Vault(runtime.root / "keys"))))))
+                restarted.runtime.session_cwd = restarted._canonical_session_cwd
+                restarted.runtime.persona = PersonaCenter(restarted.runtime)
+                monkeypatch.setattr(restarted, "_mail_identity", lambda: ("synthetic", "test", ""))
+                fresh, fresh_task = await connect(restarted)
+                try:
+                    await retry_cancelled(fresh, session, "r2", input_history=False)
+                finally:
+                    fresh.incoming.put_nowait(None)
+                    await fresh_task
+        return frames
 
     a_frames, b_frames, observer_frames = asyncio.run(exercise())
     dropped = change == "disconnect"
@@ -110,6 +140,67 @@ def test_queued_private_requests_keep_separate_turns(desktop, tmp_path, monkeypa
         assert "FIFO_QUESTION_2" not in history
         assert "FIFO_QUESTION_2" in [row["text"] for row in session.read_input_history()]
     assert desktop._inbox_queue(session) == []
+
+
+@pytest.mark.parametrize("old_location", ["live", "archive"])
+def test_legacy_private_cancellation_import(desktop, tmp_path, monkeypatch, old_location):
+    async def respond(_):
+        pytest.fail("A cancelled request must never reach the provider")
+
+    monkeypatch.setattr(desktop, "_mail_identity", lambda: ("synthetic", "test", ""))
+    _, session, _, _ = stand(desktop, tmp_path, monkeypatch, respond)
+    session.append_message(dict(type="private_queue_cancelled", request_id="old"))
+    if old_location == "archive":
+        session._history_path.write_text("", encoding="utf-8")
+    session.append_message(dict(type="message", role="user", request_id="later", content="x" * 280_000))
+
+    async def exercise():
+        owner, task = await connect(desktop)
+        try:
+            await retry_cancelled(owner, session, "old")
+            await retry_cancelled(owner, session, "old")
+        finally:
+            owner.incoming.put_nowait(None)
+            await task
+
+    asyncio.run(exercise())
+
+
+def test_private_retry_after_interrupted_turn_drops_waiting_row(desktop, tmp_path, monkeypatch):
+    entered = asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        calls.append(request)
+        entered.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(desktop, "_mail_identity", lambda: ("synthetic", "test", ""))
+    _, session, _, _ = stand(desktop, tmp_path, monkeypatch, respond)
+
+    async def exercise():
+        owner, owner_task = await connect(desktop)
+        waiting, waiting_task = await connect(desktop)
+        try:
+            submit(owner, session, "active", "SYNTHETIC_ACTIVE")
+            await asyncio.wait_for(entered.wait(), 5)
+            submit(waiting, session, "lost", "SYNTHETIC_WAITING")
+            await waiting.wait_frame(lambda f: any(row["request_id"] == "lost" for row in f["queue"]),
+                                     type="inbox")
+        finally:
+            for socket, task in [(waiting, waiting_task), (owner, owner_task)]:
+                socket.incoming.put_nowait(None)
+                await asyncio.wait_for(task, 5)
+        assert desktop._inbox_queue(session) == []
+        fresh, fresh_task = await connect(desktop)
+        try:
+            await retry_cancelled(fresh, session, "lost")
+        finally:
+            fresh.incoming.put_nowait(None)
+            await fresh_task
+
+    asyncio.run(exercise())
+    assert len(calls) == 1
 
 
 def test_ordinary_queue_batches_only_before_the_next_private_request(desktop, tmp_path, monkeypatch):
