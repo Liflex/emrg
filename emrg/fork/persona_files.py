@@ -197,16 +197,19 @@ def write(scratch, target, data, *, expected=_UNCHECKED):
 
 
 @contextmanager
-def locked(folder):
+def locked(folder, *, create=True):
     home = _inherited_home(folder)
     if home is None:
-        _directory(folder, create=True)
-        with _lock_file(folder):
+        if not _directory(folder, create=create):
+            raise UnsafeFile("Persona storage is missing")
+        with _lock_file(folder, create=create):
             yield
         return
 
     exists = _directory(folder, inherited_git=home)
     if not exists:
+        if not create:
+            raise UnsafeFile("Persona storage is missing")
         _check_untracked(home, folder)
         _directory(folder.parent, create=True, inherited_git=home)
         _create_ignored_store(folder)
@@ -215,7 +218,7 @@ def locked(folder):
         guard = folder / ".gitignore"
         if read(guard) != _IGNORE:
             raise UnsafeFile("Private storage Git ignore is missing or changed")
-        with _lock_file(folder):
+        with _lock_file(folder, create=create):
             _check_untracked(home, folder)
             if read(guard) != _IGNORE:
                 raise UnsafeFile("Private storage Git ignore is missing or changed")
@@ -225,10 +228,11 @@ def locked(folder):
 
 
 @contextmanager
-def _lock_file(folder):
+def _lock_file(folder, *, create=True):
     path = folder / ".lock"
     _regular(path)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
     try:
         _verify_fd(path, fd)
         deadline = time.monotonic() + 5
@@ -244,7 +248,7 @@ def _lock_file(folder):
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError:
-                if time.monotonic() >= deadline:
+                if not create or time.monotonic() >= deadline:
                     raise
                 time.sleep(0.02)
         _verify_fd(path, fd)

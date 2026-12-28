@@ -28,6 +28,7 @@ from .journal import write
 from .modules import Modules
 from .owner import Rules
 from .persona_context import PersonaCenter, READ_ACTIONS
+from .persona_mode import composer_persona_status
 from .notes import Notes
 from . import observations
 from .profiles import Profiles
@@ -422,6 +423,8 @@ class Runtime:
             action = r.get("action")
             if not isinstance(action, str):
                 return dict(status="invalid")
+            if action == "status" and r.get("view") == "composer":
+                return composer_persona_status(self.persona, r.get("sid"))
             if action not in READ_ACTIONS and not _persona_revocation(r):
                 if type(r.get("decision_generation")) is not int or r["decision_generation"] != self.generation:
                     return dict(status="stale")

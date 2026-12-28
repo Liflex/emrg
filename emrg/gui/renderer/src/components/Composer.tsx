@@ -23,6 +23,7 @@ import {
 import { genRequestId } from "../lib/utils";
 import { useI18n } from "../lib/i18n";
 import type { TranscriptStore } from "../lib/transcript";
+import { PersonaModeIndicator } from "./PersonaModeIndicator";
 
 /**
  * Composer — 输入框 + / 补全菜单 + 发送流（issue #2920：纯文本）。
@@ -1172,6 +1173,7 @@ export function Composer({
         {mcpChip ? <span className="toolbar-sep" aria-hidden="true" /> : null}
         {mcpChip}
       </div>
+      {window.liflex && <PersonaModeIndicator sid={sid} queued={busy || queuedRows.length > 0} />}
       <div className="composer-card">
         {queuedRows.length > 0 ? (
           // 输入框上方的队列摘要（issue #3204 要求 4）：收起时是条数与每条的开头几个字，
