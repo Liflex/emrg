@@ -4889,6 +4889,9 @@ class EmrgServer:
             # Clearing makes the old letters void: the inbox file goes with the history.
             dropped = len(self._inbox_queue(session))
             session.clear()
+            after_clear = getattr(self, "_after_inbox_clear", None)
+            if after_clear:
+                await after_clear(session)
             await self._send(ws, {
                 "type": "clear_result",
                 "session_id": session_id,
@@ -5468,12 +5471,16 @@ class EmrgServer:
         except (inbox_store.InboxNotRegular, OSError):
             logger.warning("inbox: could not read %s", path, exc_info=True)
             return 0, False
-        # A scoped local action needs its own request id. Preserve FIFO order.
         separate = getattr(self, "_separate_turn", None)
-        if separate:
-            rows = rows[:next((i for i, row in enumerate(rows) if separate(row)), len(rows))]
+        claim = getattr(self, "_claim_inbox_injection", None)
+        injected = 0
         for row in rows:
+            # Stop at the first request which needs its own turn, preserving FIFO.
+            if separate and separate(row, session=session):
+                break
             request_id = str(row.get("request_id") or "")
+            if claim and not claim(session, request_id):
+                continue
             content = str(row.get("prompt") or "")
             images = row.get("images")
             # Stamped here, once, and carried on the frame below — the same contract
@@ -5497,6 +5504,7 @@ class EmrgServer:
                 # break the prompt cache at this message (issue #2311).
                 body = stamped_user_text(body, stamp)
             messages.append({"role": "user", "content": body})
+            injected += 1
             # Delivery's second step: re-read the file now, remove this row, write it
             # back — a snapshot read before the broadcast below would drop a letter
             # that arrived meanwhile.
@@ -5512,7 +5520,7 @@ class EmrgServer:
                 frame["images"] = images
             await self._broadcast(sid, frame)
             await self._broadcast_inbox(session)
-        return len(rows), False
+        return injected, False
 
     def _session_turn_state(self, session_id: str) -> dict:
         """The session's current turn, as a snapshot a client can be handed.

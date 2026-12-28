@@ -1,11 +1,14 @@
 """Small synthetic checks for the production cancellation and admission rules."""
 import asyncio
 from contextlib import closing
+from pathlib import PurePath
 import sqlite3
+from types import SimpleNamespace
 
+from emrg.protocol import TaskRequest
 from emrg.server.daemon import EmrgServer
 
-from .turn_receipts import TurnReceipts, terminal_outcome
+from .turn_receipts import TurnReceipts, receipt_scope, terminal_outcome
 
 
 async def check_cancel() -> bool:
@@ -25,9 +28,77 @@ async def check_cancel() -> bool:
     )
 
 
+async def _check_queue_delivery(receipts):
+    from .native import DesktopServer, OrdinaryBatch, _ordinary_batch
+
+    directory = PurePath("synthetic-queue")
+    scope = receipt_scope(directory)
+    history, echoes, attempts = [], [], []
+    session = SimpleNamespace(
+        session_id="synthetic", sandbox="workspace-write", _dir=directory,
+        dir_path=SimpleNamespace(resolve=lambda: directory), append_message=history.append,
+    )
+    rows = [dict(request_id=rid, prompt=rid, owner_input=True, tools=[])
+            for rid in ("root", "same", "reader", "later")]
+    for row in rows:
+        rid = row["request_id"]
+        if receipts.reserve(scope, rid, sandbox="read-only" if rid == "reader" else "workspace-write"):
+            return False
+    if not receipts.claim_delivery(scope, "root"):
+        return False
+
+    class MemoryInbox(DesktopServer):
+        def __init__(self):
+            self._turn_receipts = receipts
+
+        def _touched_inbox_rows(self, current):
+            return self._deliverable_inbox_rows(current, tuple(rows))
+
+        def _history_has_request_id(self, current, rid):
+            return any(row["request_id"] == rid for row in history)
+
+        def _active_choice(self):
+            return SimpleNamespace(vision=False)
+
+        def _inbox_remove(self, current, rid):
+            attempts.append(rid)
+            return False  # Simulate the daemon returning after a transient write error.
+
+        async def _broadcast(self, sid, frame):
+            echoes.append(frame["request_id"])
+
+        async def _broadcast_inbox(self, current):
+            pass
+
+    inbox = MemoryInbox()
+    request = TaskRequest(id="root", session_id=session.session_id, cwd=str(directory),
+                          prompt="root", sandbox="workspace-write", tools=[])
+    request.owner_input = True
+    batch = OrdinaryBatch(scope, session.session_id, request.id, request, {"root"})
+    token = _ordinary_batch.set(batch)
+    try:
+        messages = []
+        # The acknowledged root and subsequently injected row both remain in the inbox.
+        first = await EmrgServer._inject_pending_messages(inbox, session, messages)
+        again = await EmrgServer._inject_pending_messages(inbox, session, messages)
+        next_row = inbox._next_touched(session)
+        return (
+            first == (1, False) and again == (0, False)
+            and len(messages) == 1 and "same" in messages[0]["content"]
+            and [row["request_id"] for row in history] == echoes == ["same"]
+            and attempts == ["root", "same", "root", "same", "root", "same"]
+            and batch.request_ids == {"root", "same"}
+            and next_row is not None and next_row["request_id"] == "reader"
+        )
+    finally:
+        _ordinary_batch.reset(token)
+
+
 async def check_replay() -> bool:
     with closing(sqlite3.connect(":memory:")) as db:
         receipts = TurnReceipts(db)
+        if not await _check_queue_delivery(receipts):
+            return False
         chat, other = b"synthetic-chat", b"synthetic-other-chat"
         request = "synthetic-request"
         if receipts.reserve(chat, request) is not None:
