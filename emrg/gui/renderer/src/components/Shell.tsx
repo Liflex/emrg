@@ -58,7 +58,7 @@ import { EditorPanel, type EditorPanelHandle } from "./EditorPanel";
 import { LeftTrees } from "./LeftTrees";
 import { WorkspaceView, type WorkspaceViewId } from "./WorkspaceView";
 import { TranscriptView, type ScrollMemory } from "./TranscriptView";
-import { Composer, type CommandRouting } from "./Composer";
+import { Composer, type CommandRouting, type SandboxTier } from "./Composer";
 import { DialogHost, type DialogHostHandle } from "./DialogHost";
 import {
   HISTORY_PAGE,
@@ -219,6 +219,20 @@ export function Shell() {
   const { bridge, transcript } = useDaemonBridge();
   const appState = useSnapshotStore(bridge.store);
   const [activeSid, setActiveSid] = useState<string | null>(null);
+  const navigation = useRef(0);
+  const openingSandboxChat = useRef<Promise<string | null> | null>(null);
+  const [openingInitialChat, setOpeningInitialChat] = useState(false);
+  const [emptyDraftSession, setEmptyDraftSession] = useState<string | null>(null);
+  const sandboxChanges = useRef(new Map<string | null, {
+    mode: SandboxTier;
+    status: "pending" | "failed" | "confirmed";
+    result: Promise<boolean>;
+  }>());
+  const [, refreshSandbox] = useReducer((version: number) => version + 1, 0);
+  const sandboxStatus = sandboxChanges.current.get(activeSid)?.status;
+  useEffect(() => {
+    if (emptyDraftSession) setEmptyDraftSession(null);
+  }, [emptyDraftSession]);
   const saved=initial('shell',{view:'sessions' as "sessions"|WorkspaceViewId,left:true,right:false});
   const [activeView, setActiveView] = useState<"sessions" | WorkspaceViewId>(saved.view);
   // ── The cockpit's four pieces of shell state (issue #2959) ──
@@ -492,6 +506,7 @@ export function Shell() {
    *                （清单 9），否则下一条广播还把 `null` 送回来，页面停在空白。
    */
   useEffect(() => {
+    if (openingInitialChat && activeSid === null) return;
     const reported = appState.reportedSid;
     if (reported === undefined) {
       if (activeSid === null && appState.openSessions.length > 0) {
@@ -517,7 +532,7 @@ export function Shell() {
     }
     if (next !== activeSid) void selectSession(next);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [appState.reportedSid, appState.openSessions, activeSid]);
+  }, [appState.reportedSid, appState.openSessions, activeSid, openingInitialChat]);
 
   // ── The band's spend reading follows the session on screen (issue #3072) ──
   //
@@ -667,6 +682,7 @@ export function Shell() {
   }
 
   async function selectProjectSession(p: Pick<AgentRec, "path">, sid: string) {
+    const visit = ++navigation.current;
     const b = wsBridge();
     if (!b?.switchSession) return false;
     try {
@@ -676,11 +692,13 @@ export function Shell() {
       // messages then read out of the wrong directory, or out of an empty one.
       await b.switchSession({ sessionId: sid, ...(p.path ? { projectPath: p.path } : {}) });
     } catch (e) {
+      if (window.liflex && visit !== navigation.current) return false;
       // 切换失败：人没有离开当前视图，所以拒绝要出现在**这里**（issue #2637）——
       // 以前这一行没有 try，拒绝变成未处理的 Promise rejection，点一下像没反应。
       setSwitchError((e as Error)?.message ?? String(e));
       return false;
     }
+    if (window.liflex && visit !== navigation.current) return false;
     setSwitchError(null);
     setActiveSid(sid);
     setActiveView("sessions");
@@ -691,15 +709,18 @@ export function Shell() {
   /** 任务面板「打开会话」：switchSession 到任务所属会话（vanilla #924 行为迁移） */
   async function openTaskSession(task: TaskRec) {
     if (!task.session_id) return;
+    const visit = ++navigation.current;
     const b = wsBridge();
     if (!b?.switchSession) return;
     try {
       await b.switchSession({ sessionId: task.session_id, projectPath: task.agent_path });
+      if (window.liflex && visit !== navigation.current) return;
       setSwitchError(null);
       setActiveSid(task.session_id);
       setActiveView("sessions");
       void loadHistory(task.session_id);
     } catch (e) {
+      if (window.liflex && visit !== navigation.current) return;
       // 以前这条拒绝被写进 `activeSid` 的会话记录，而人正看着任务面板 —— 消息落在
       // 一个不在屏幕上的转录里。面板视图上方的横幅才是人操作的地方（issue #2637）。
       setSwitchError((e as Error)?.message ?? String(e));
@@ -1112,6 +1133,7 @@ export function Shell() {
   /** 工作区视图切换（vanilla app.js switchView 语义）：
    *  点当前面板 → toggle 回会话视图；点其他面板 → 切换；点 sessions → 回会话视图 */
   function switchView(view: SidebarViewId): void {
+    if (window.liflex && view !== "sessions") navigation.current++;
     // 换视图即离开那次失败的操作现场，提示随之退场（issue #2637）
     setSwitchError(null);
     if (view === "sessions") {
@@ -1157,16 +1179,15 @@ export function Shell() {
    * 交回 `null` 表示开不出来（这个构建的桥没有这条通道、或主进程拒绝）：输入框那头照旧
    * 只回一句提示，绝不假装消息已经发出去。
    */
-  async function ensureSessionForSend(): Promise<string | null> {
-    const create = wsBridge()?.newSession;
-    if (!create) return null;
-    let sid: string | null = null;
+  async function createSessionId(): Promise<string | null> {
     try {
-      sid = (await create({}))?.session_id ?? null;
+      return (await wsBridge()?.newSession?.({}))?.session_id ?? null;
     } catch {
       return null;
     }
-    if (!sid) return null;
+  }
+
+  function focusCreatedSession(sid: string): string {
     // 主进程已经把它记成当前会话（`currentSessionId`），这里只把屏幕换过去。不再发一次
     // `switchSession`：那是对同一个事实写第二遍，两条通道打架的样子就是「屏幕在 A、
     // 后台在 B」—— rant 2026-11-18T18:41:06 报的那一类。
@@ -1174,6 +1195,89 @@ export function Shell() {
     setActiveSid(sid);
     setActiveView("sessions");
     return sid;
+  }
+
+  async function ensureSessionForSend(): Promise<string | null> {
+    const sid = await createSessionId();
+    return sid ? focusCreatedSession(sid) : null;
+  }
+
+  function openEmptySandboxChat(): Promise<string | null> {
+    if (openingSandboxChat.current) return openingSandboxChat.current;
+    const visit = navigation.current;
+    setOpeningInitialChat(true);
+    const opening = (async () => {
+      try {
+        const sid = await createSessionId();
+        const reported = bridge.store.get().reportedSid;
+        if (!sid || visit !== navigation.current || (reported && reported !== sid)) return null;
+        const choice = sandboxChanges.current.get(null);
+        if (choice) {
+          sandboxChanges.current.delete(null);
+          sandboxChanges.current.set(sid, choice);
+        }
+        setEmptyDraftSession(sid);
+        return focusCreatedSession(sid);
+      } finally {
+        openingSandboxChat.current = null;
+        setOpeningInitialChat(false);
+      }
+    })();
+    openingSandboxChat.current = opening;
+    return opening;
+  }
+
+  function changeSandbox(mode: SandboxTier): void {
+    if (!window.liflex) {
+      void bridge.setSandbox(activeSid, mode);
+      return;
+    }
+    const visit = navigation.current;
+    const previous = sandboxChanges.current.get(activeSid);
+    const target = activeSid ? Promise.resolve(activeSid) : openEmptySandboxChat();
+    const choice = {
+      mode,
+      status: "pending" as "pending" | "failed" | "confirmed",
+      result: target.then(async (sid) => {
+        await previous?.result;
+        if (!sid || sandboxChanges.current.get(sid) !== choice || visit !== navigation.current) return false;
+        return bridge.setSandbox(sid, mode, true);
+      }),
+    };
+    sandboxChanges.current.set(activeSid, choice);
+    refreshSandbox();
+    void choice.result.then((ok) => {
+      choice.status = ok ? "confirmed" : "failed";
+      refreshSandbox();
+    });
+  }
+
+  function prepareSandboxSend(sid: string | null) {
+    const choice = sandboxChanges.current.get(sid);
+    if (sid && !choice) return undefined;
+    if (choice?.status === "failed") return Promise.resolve(null);
+    const visit = navigation.current;
+    return (async () => {
+      const target = sid ?? await openEmptySandboxChat();
+      if (target && sandboxChanges.current.get(target) === choice) {
+        const confirmed = !choice || await choice.result;
+        const { reportedSid, sandboxBySid } = bridge.store.get();
+        if (confirmed && navigation.current === visit && (reportedSid === undefined || reportedSid === target)
+            && sandboxChanges.current.get(target) === choice) {
+          const mode = sandboxBySid[target];
+          if (choice && mode === choice.mode) return { sid: target, sandbox: choice.mode };
+          if (choice) {
+            choice.status = "failed";
+            refreshSandbox();
+          }
+          if (!choice) return { sid: target };
+        }
+      }
+      if (!target && !choice && navigation.current === visit) {
+        transcript.addSystemMessage(t("app.needSession"), null);
+      }
+      return null;
+    })();
   }
 
   /**
@@ -1187,7 +1291,6 @@ export function Shell() {
    * 后台 A、输入框发到 B）。后台没有这条通道（jsdom / 未接 preload）时退回纯本地切换，
    * 因为那时「后台当前会话」这个量不存在，而不是它拒绝了。
    */
-  const navigation = useRef(0);
   async function selectSession(sid: string | null, message?: string): Promise<boolean> {
     const visit = ++navigation.current;
     if (!sid) {
@@ -1200,11 +1303,13 @@ export function Shell() {
       try {
         await b.switchSession({ sessionId: sid });
       } catch (e) {
+        if (window.liflex && visit !== navigation.current) return false;
         // 人没有离开当前会话，所以拒绝必须出现在这里，而不是变成一次没反应的点击。
         setSwitchError((e as Error)?.message ?? String(e));
         return false;
       }
     }
+    if (window.liflex && visit !== navigation.current) return false;
     setSwitchError(null);
     setActiveSid(sid);
     setActiveView("sessions");
@@ -1255,6 +1360,7 @@ export function Shell() {
   }
 
   async function closeOpenSession(sid: string): Promise<void> {
+    if (window.liflex && activeSid === sid) navigation.current++;
     const b = wsBridge();
     if (!b?.closeSession) return;
     try {
@@ -1794,7 +1900,10 @@ export function Shell() {
                 // just opened. `null` = the daemon has not said, and the chip shows
                 // its own default rather than pretending to know.
                 sandbox={activeSid ? (appState.sandboxBySid[activeSid] ?? null) : null}
-                onSandboxChange={(mode) => void bridge.setSandbox(activeSid, mode)}
+                onSandboxChange={changeSandbox}
+                sandboxStatus={sandboxStatus === "confirmed" ? undefined : sandboxStatus}
+                onPrepareSend={window.liflex ? prepareSandboxSend : undefined}
+                adoptEmptyDraftForSid={emptyDraftSession}
                 // 会话的额外可写根（rant 2026-10-09T09:43:39, GUI half）：同一个
                 // 权威规则——列表是 daemon 的，`sandbox_roots` 帧写它，
                 // `resume_result.meta.sandbox_roots` 是后开会话唯一的来源；这里只显示，

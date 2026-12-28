@@ -170,25 +170,29 @@ it.each([
 
 it.each([
   ['ru','Локальные наблюдения','Самопроверка','Расход за 24 часа','Личность',
-    'Нарушена проверяемая гарантия','Недоступно'],
-  ['en','Local observations','Self-check','24-hour usage','Persona','Behavior check failed','Unavailable'],
-  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用'],
+    'Нарушена проверяемая гарантия','Недоступно','Самоанализ','Отмена','Повторная доставка'],
+  ['en','Local observations','Self-check','24-hour usage','Persona','Behavior check failed','Unavailable',
+    'Reflection','Cancellation','Redelivery'],
+  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用','反思','取消','重复投递'],
 ])('shows self-check regression and unavailable as distinct observation rows in %s',
-  (locale,title,component,usage,persona,regression,unavailable)=>{
+  (locale,title,component,usage,persona,regression,unavailable,reflection,cancellation,replay)=>{
     localStorage.setItem('emrg.locale',locale)
     const row={source:'app',component:'self_check',version:'abcdef0',episodes:1,repeats:0,operations:1,gap:false}
     const status:InitiativeStatus={...initiative,mode:'local',observations:[
       {...row,id:'1',operation:'usage_24h',outcome:'regression'},
       {...row,id:'2',operation:'persona_history',outcome:'unavailable'},
       {...row,id:'3',operation:'persona_revert',outcome:'regression'},
+      {...row,id:'4',operation:'reflection_off',outcome:'regression'},
+      {...row,id:'5',operation:'cancel_scope',outcome:'unavailable'},
+      {...row,id:'6',operation:'task_replay',outcome:'regression'},
     ]}
     render(<Initiatives sid={null} active={false} send={vi.fn()} onChat={vi.fn()} initiative={status}/>)
-    const summary=screen.getByText(title+' · 3')
+    const summary=screen.getByText(title+' · 6')
     fireEvent.click(summary)
     const details=summary.parentElement as HTMLDetailsElement
     expect(details.open).toBe(true)
     const rows=within(details).getAllByRole('listitem')
-    expect(rows).toHaveLength(3)
+    expect(rows).toHaveLength(6)
     expect(rows[0]).toHaveTextContent(component+' · '+usage)
     expect(rows[0]).toHaveTextContent(regression)
     expect(rows[1]).toHaveTextContent(component+' · '+persona)
@@ -196,4 +200,8 @@ it.each([
     expect(rows[2]).toHaveTextContent(component+' · '+persona)
     expect(rows[2]).toHaveTextContent(regression)
     expect(rows[2]).not.toHaveTextContent('persona_revert')
+    expect(rows[3]).toHaveTextContent(component+' · '+reflection)
+    expect(rows[4]).toHaveTextContent(component+' · '+cancellation)
+    expect(rows[4]).toHaveTextContent(unavailable)
+    expect(rows[5]).toHaveTextContent(component+' · '+replay)
 })

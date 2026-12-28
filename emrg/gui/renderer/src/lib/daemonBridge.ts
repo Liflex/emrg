@@ -1110,7 +1110,7 @@ export interface DaemonBridge {
    * GUI half). The store is updated by the `sandbox_set` frame that comes back, not
    * by this call — see the implementation.
    */
-  setSandbox(sid: string | null, mode: string): Promise<boolean>;
+  setSandbox(sid: string | null, mode: string, confirm?: boolean): Promise<boolean>;
   /**
    * Switch this conversation's model, or hand it back to the global one with an
    * empty name (host request, 2026-12-14, GUI half).
@@ -1296,6 +1296,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   const { onEvent, emrg, transcript, t } = deps;
   const tt: TranslateFn = t ?? ((key: string): string => key);
   const store = createDaemonAppStore();
+  const sandboxReplies = new Map<string, (mode: unknown) => void>();
 
   // 排队归 daemon：收件箱文件是队列唯一的一份状态，客户端不再留一张待重发表。
   // 以前这里有一张 `queuedSends`（sid → 待重发的条目），靠旧的 `queued_requeue` 帧
@@ -1696,12 +1697,16 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
         // payload (rant 2026-09-30T09:30:16, GUI half). A refusal is this same type
         // carrying `error` and no usable `mode`, so it is not read as a tier.
         const d = data as { session_id?: string; mode?: unknown; error?: unknown };
-        if (typeof d.mode !== "string" || !d.mode) break;
         const k = KEY(d.session_id ?? sid);
+        if (d.error || typeof d.mode !== "string" || !d.mode) {
+          sandboxReplies.get(k)?.(null);
+          break;
+        }
         store.update((s) => ({
           ...s,
           sandboxBySid: { ...s.sandboxBySid, [k]: d.mode as string },
         }));
+        sandboxReplies.get(k)?.(d.mode);
         break;
       }
       case "sandbox_roots": {
@@ -2231,6 +2236,7 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
   // will never render again is a write into a dead store (issue #1757).
   const dispose = (): void => {
     clearApprovalBound();
+    for (const reply of sandboxReplies.values()) reply(null);
     if (usageTimer !== null) clearInterval(usageTimer);
     unsubscribe();
   };
@@ -2322,10 +2328,35 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
    * Returns false when there is nothing to ask with — no session, or a build whose
    * preload predates this API — rather than pretending the tier was set.
    */
-  async function setSandbox(sid: string | null, mode: string): Promise<boolean> {
+  async function setSandbox(sid: string | null, mode: string, confirm = false): Promise<boolean> {
     if (!sid) return false;
     const sender = emrg.setSandbox;
     if (typeof sender !== "function") return false;
+    if (confirm) {
+      if (sandboxReplies.has(sid)) return false;
+      return new Promise<boolean>((resolve) => {
+        let accepted = false;
+        let confirmed = false;
+        const finish = (ok: boolean) => {
+          if (sandboxReplies.get(sid) !== reply) return;
+          clearTimeout(timer);
+          sandboxReplies.delete(sid);
+          resolve(ok);
+        };
+        const reply = (reported: unknown) => {
+          if (reported !== mode) return finish(false);
+          confirmed = true;
+          if (accepted) finish(true);
+        };
+        const timer = setTimeout(() => finish(false), 5000);
+        sandboxReplies.set(sid, reply);
+        Promise.resolve().then(() => sender({ sessionId: sid, mode })).then((result) => {
+          if ((result as { ok?: boolean } | null)?.ok !== true) return finish(false);
+          accepted = true;
+          if (confirmed) finish(true);
+        }, () => finish(false));
+      });
+    }
     try {
       await sender({ sessionId: sid, mode });
     } catch {
