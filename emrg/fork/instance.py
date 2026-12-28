@@ -267,7 +267,7 @@ class Runtime:
                     self.cards.save(card,"rechecked")
 
     async def upstream(self, *, scheduled=None):
-        if scheduled is None:
+        if not scheduled:
             self.watch.clear_comparison()
         active = self.journal.current()
         self.upstream_status = "checking"

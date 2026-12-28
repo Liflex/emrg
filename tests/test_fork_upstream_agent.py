@@ -161,7 +161,7 @@ def test_enable_analysis_after_comparison_no_second_fetch(tmp_path, monkeypatch,
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("invalidate", ["manual", "fetch_failed", "comment", "revise", "opt_out",
+@pytest.mark.parametrize("invalidate", ["manual", "manual_false", "fetch_failed", "comment", "revise", "opt_out",
                                          "clear_model", "generation", "queued_revocation"])
 def test_restart_cannot_review_invalidated_comparison(tmp_path, monkeypatch, invalidate):
     from emrg.fork.instance import Runtime
@@ -179,6 +179,9 @@ def test_restart_cannot_review_invalidated_comparison(tmp_path, monkeypatch, inv
         if invalidate == "manual":
             await rt.upstream()
             assert len(fetches) == 2  # A manual comparison of the same tip clears the slot.
+        elif invalidate == "manual_false":
+            await rt.upstream(scheduled=False)
+            assert len(fetches) == 2
         elif invalidate == "fetch_failed":
             def unavailable(_):
                 raise OSError("synthetic fetch failure")

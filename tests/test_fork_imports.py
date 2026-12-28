@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from bootstrap.launch import source_checkout
+from emrg.fork import imports
 from tests.test_fork_trees import repository
 from emrg.fork.imports import preview_import, reconcile
 from emrg.fork.cards import Cards
@@ -14,11 +15,13 @@ from emrg.fork.journal import Journal
 from tests.test_fork_source import controller
 
 
-@pytest.mark.parametrize("bounces,path,allowed", [
-    (0, "one", True), (1, "one", False), (2, "one", True),
-    (2, "other", True), (2, "skipped", False), (2, "omitted", False),
+@pytest.mark.parametrize("bounces,path,allowed,legacy", [
+    (0, "one", True, None), (1, "one", False, None), (2, "one", True, None),
+    (2, "other", True, None), (2, "skipped", False, None), (2, "omitted", False, None),
+    (2, "one", True, "untouched"), (2, "skipped", False, "untouched"),
+    (2, "omitted", False, "untouched"), (2, "one", True, "commented"),
 ])
-def test_next_range_after_restoring_an_applied_upstream(tmp_path, bounces, path, allowed):
+def test_next_range_after_restoring_an_applied_upstream(tmp_path, monkeypatch, bounces, path, allowed, legacy):
     rt = controller(tmp_path)
     base = rt.context()["base"]
     work = Trees(rt.repo, tmp_path / "original").prepare(base, "update")
@@ -67,8 +70,8 @@ def test_next_range_after_restoring_an_applied_upstream(tmp_path, bounces, path,
     target = rt.journal.current()["bundle"]
     reopen_after_switch()
 
-    next_tip = commit(path)
-    pending = preview(next_tip) if bounces == 2 and path == "one" else None
+    next_tip = commit("one", path) if legacy and path != "one" else commit(path)
+    pending = preview(next_tip) if bounces == 2 and path == "one" and not legacy else None
     if pending:
         assert decide(pending, "accept") == "accepted"
     for destination in (base, target)[:bounces]:
@@ -94,6 +97,47 @@ def test_next_range_after_restoring_an_applied_upstream(tmp_path, bounces, path,
     assert not (rt.repo / "docs/skipped.md").exists()
     assert not (rt.repo / "docs/omitted.md").exists()
     assert (rt.repo / "docs/one.md").exists() is (bounces != 1)
+
+    if legacy:
+        # Persist an initial preview using the exclusion rule from the old controller.
+        with monkeypatch.context() as old:
+            old.setattr(imports, "_restored", lambda *_: False)
+            stale = preview(next_tip)
+        assert (stale["rev"], stale["version"], stale["state"]) == (1, 2, "review")
+        assert not stale["checks"]["ok"] and applied["id"] in stale["blocked_by"]
+        if legacy == "commented":
+            previous = imports.upstream_cards(rt.cards)
+            ctx = rt.context()
+            ctx["active"] = ctx.pop("base")
+            replacement = imports.build_preview(previous, next_tip, **ctx)
+            assert replacement["inspected"]["checks"]["ok"]
+            assert decide(stale, "comment") == "commented"
+            stale_replacement = imports.record_preview(rt.cards, replacement, previous)
+            assert rt.cards.get(stale_replacement)["state"] == "outdated"
+            owner_card = rt.cards.get(stale["id"])
+            assert owner_card["state"] == "review" and owner_card["comments"] == ["LOCAL-PRIVATE"]
+        rt.db.close()
+        rt = Runtime(tmp_path, gen)
+        monkeypatch.setattr("emrg.fork.instance.refresh", lambda _: next_tip)
+        before = rt.cards.all()
+        asyncio.run(rt.upstream())
+        if legacy == "commented" or path == "omitted":
+            assert rt.cards.all() == before and rt.upstream_status == "unchanged"
+        else:
+            fresh = rt.cards.all()[0]
+            assert rt.upstream_status == "new" and len(rt.cards.all()) == len(before) + 1
+            assert fresh["id"] != stale["id"] and fresh["state"] == "review"
+            assert fresh["checks"]["ok"] is allowed and fresh["applications"] == 0
+            assert fresh["blocked_by"] == ([] if allowed else [skipped["id"]])
+            assert rt.cards.get(stale["id"])["state"] == "outdated"
+            assert decide(stale, "accept") == "stale"
+            assert rt.cards.get(skipped["id"])["state"] == "rejected"
+            assert rt.cards.get(applied["id"])["excluded"] == ["docs/omitted.md"]
+        after = rt.cards.all()
+        asyncio.run(rt.upstream())
+        assert rt.cards.all() == after and rt.upstream_status == "unchanged"
+        rt.db.close()
+        return
 
     follow = preview(next_tip)
     assert follow["start"] == first and not git(rt.repo, "status", "--porcelain")
