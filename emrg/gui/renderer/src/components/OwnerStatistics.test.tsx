@@ -42,6 +42,23 @@ it('keeps machine, current session, zero, null and unassigned usage distinct', (
   expect(screen.getByRole('region',{name:'Расход по сеансам'})).toHaveAttribute('tabindex','0')
 })
 
+it('shows unmeasured usage immediately after switching to a session absent from the reading', () => {
+  const statistics = {...source, nameOf: (id: string) => id === 's-next' ? 'Новый сеанс' : source.nameOf(id)}
+  const view = (sid: string) => <OwnerStatistics source={statistics} sid={sid} jobs={[]}
+    blocked={false} controllerUnavailable={false} onOpened={vi.fn()}/>
+  const {rerender} = render(view('s-current'))
+  const current = within(screen.getByRole('article',{name:'Текущий сеанс'}))
+  expect(current.getByText('Тестовый сеанс')).toBeVisible()
+  expect(current.getAllByRole('definition').map(cell => cell.textContent)).toEqual(['30','11','0'])
+
+  rerender(view('s-next'))
+  expect(current.getByText('Новый сеанс')).toBeVisible()
+  expect(current.getAllByRole('definition').map(cell => cell.textContent)).toEqual(['—','—','—'])
+  expect(current.getAllByLabelText('Нет замера')).toHaveLength(3)
+  const machine = within(screen.getByRole('article',{name:'На этой машине'}))
+  expect(machine.getAllByRole('definition').map(cell => cell.textContent)).toEqual(['90','31','13'])
+})
+
 it('shows cached data offline, disables jumps during drain, and surfaces resume failures', async () => {
   const openSession = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
   const onOpened = vi.fn()

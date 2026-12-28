@@ -47,7 +47,6 @@ export function OwnerStatistics({source, sid, jobs, blocked, controllerUnavailab
   const unnamed = groups?.find(group => group.session === null &&
     (group.calls > 0 || USAGE_SEGMENTS.some(segment => (group[segment] ?? 0) > 0)))
   const current = sid ? groups?.find(group => group.session === sid) : undefined
-  const currentUsage = current ?? {input: reading?.sessionInput, cache: reading?.sessionCache, output: reading?.sessionOutput}
   const breakdown = (usage: {input?: number | null; cache?: number | null; output?: number | null} | null) =>
     <dl className="owner-stat-metrics">{USAGE_SEGMENTS.map(segment => <div key={segment}>
       <dt>{t('ownerStats.'+segment)}</dt><dd>{token(usage?.[segment])}</dd>
@@ -107,7 +106,7 @@ export function OwnerStatistics({source, sid, jobs, blocked, controllerUnavailab
         {sid ? <>
           <p><bdi>{nameOf(sid)?.trim() || t('ownerStats.untitled')}</bdi></p>
           <small><bdi>{sid}</bdi></small>
-          {breakdown(currentUsage)}
+          {breakdown(current ?? null)}
         </> : <p>{t('ownerStats.noChat')}</p>}
       </article>
     </div>
