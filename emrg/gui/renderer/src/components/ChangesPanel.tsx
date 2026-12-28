@@ -7,7 +7,7 @@ import {states,actions,initiativeReady,initiativeRecordedStatuses,initiativeReop
 
 const sources:Record<string,string>={upstream:'Оригинал',order:'Поручение',feedback:'Самоулучшение',local:'Локальная правка'}
 const checks:Record<string,string>={syntax:'Синтаксис',paths:'Файлы',supported:'Совместимость',
-  policy:'Правила',renderer:'Сборка окна',modules:'Модули',startup:'Пробный запуск'}
+  policy:'Правила',renderer:'Сборка окна',modules:'Модули',startup:'Пробный запуск',behavior:'Проверка поведения'}
 const attention:Record<string,string>={
   instructions:'инструкции и правила форка',dependencies:'зависимости и версии',network:'новые сетевые адреса',
   startup:'запуск и интерфейс',runtime:'поведение агента и фоновые задачи',modules:'личные модули'
