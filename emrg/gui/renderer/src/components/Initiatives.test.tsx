@@ -73,6 +73,27 @@ const initiative:InitiativeStatus = {
     variant_seconds:900,variants:2,candidates:1}, observations:[],
 }
 
+it('jumps to notes and diagnostics without losing an unsent draft', async()=>{
+  const send=vi.fn().mockResolvedValue({status:'ok',notes:[]})
+  const withObservations={...initiative,observations:[{id:'sample',source:'gui',component:'window',
+    operation:'restore',outcome:'error',version:'abcdef0',episodes:2,repeats:5,operations:3,gap:true}]}
+  render(<Initiatives sid={null} send={send} onChat={vi.fn()} initiative={withObservations}/>)
+  await screen.findByText('Поручений пока нет')
+  const input=screen.getByRole('textbox',{name:'Что разобрать позже?'})
+  const notes=screen.getByRole('button',{name:'К поручениям'})
+  fireEvent.click(notes)
+  expect(input).toHaveFocus()
+  fireEvent.change(input,{target:{value:'Локальный черновик'}})
+  fireEvent.click(screen.getByRole('button',{name:'К диагностике'}))
+  const summary=screen.getByText('Локальные наблюдения · 1')
+  expect(summary).toHaveFocus()
+  expect(summary.closest('details')).toHaveAttribute('open')
+  fireEvent.click(notes)
+  expect(input).toHaveFocus()
+  expect(input).toHaveValue('Локальный черновик')
+  expect(send.mock.calls.map(([,payload])=>payload.action)).toEqual(['list'])
+})
+
 it('discloses limits and sends only explicitly selected directions and allowed routes',async()=>{
   const user=userEvent.setup()
   const send=vi.fn().mockResolvedValue({status:'ok',notes:[],initiative})

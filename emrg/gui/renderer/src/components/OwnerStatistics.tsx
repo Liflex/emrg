@@ -44,7 +44,8 @@ export function OwnerStatistics({source, sid, jobs, blocked, controllerUnavailab
   const rows = useMemo(() => (groups ?? []).filter(
     (group): group is UsageGroup & {session: string} => !!group.session,
   ).sort(compareInput), [groups])
-  const unnamed = groups?.find(group => group.session === null)
+  const unnamed = groups?.find(group => group.session === null &&
+    (group.calls > 0 || USAGE_SEGMENTS.some(segment => (group[segment] ?? 0) > 0)))
   const current = sid ? groups?.find(group => group.session === sid) : undefined
   const currentUsage = current ?? {input: reading?.sessionInput, cache: reading?.sessionCache, output: reading?.sessionOutput}
   const breakdown = (usage: {input?: number | null; cache?: number | null; output?: number | null} | null) =>
@@ -105,6 +106,7 @@ export function OwnerStatistics({source, sid, jobs, blocked, controllerUnavailab
         <h3 id="owner-chat-title">{t('ownerStats.current')}</h3>
         {sid ? <>
           <p><bdi>{nameOf(sid)?.trim() || t('ownerStats.untitled')}</bdi></p>
+          <small><bdi>{sid}</bdi></small>
           {breakdown(currentUsage)}
         </> : <p>{t('ownerStats.noChat')}</p>}
       </article>
@@ -133,9 +135,11 @@ export function OwnerStatistics({source, sid, jobs, blocked, controllerUnavailab
             const id = row.session
             const title = nameOf(id)?.trim() || t('ownerStats.untitled')
             return <tr key={id}>
-              <th scope="row">
-                {canOpen(id) ? <button type="button" disabled={unavailable || !!opening}
-                  onClick={() => void jump(id)}><bdi>{title}</bdi></button> : <bdi>{title}</bdi>}
+              <th scope="row" aria-current={id === sid ? 'true' : undefined}>
+                {!id.startsWith('sub-') && canOpen(id) ? <button type="button" disabled={unavailable || !!opening}
+                  aria-label={`${title} · ${id}`}
+                  onClick={() => void jump(id)}><bdi>{title}</bdi> · <bdi>{id.slice(-8)}</bdi></button>
+                  : <bdi>{title}</bdi>}
                 <small><bdi>{id}</bdi></small>
               </th>
               {USAGE_SEGMENTS.map(segment => <td key={segment}>{token(row[segment])}</td>)}
