@@ -184,6 +184,20 @@ chat model sees requested source. No second provider receives the chat for this 
 Only the owner interface can apply changes. Desktop mutations carry a verified window
 generation. A stale generation cannot authorize another switch or review action.
 
+`emrg_local self_check` accepts `action` and `quote`, with `quote` equal to the full
+current message in ordinary owner chat. Use a direct command such as
+`Проведи самопроверку EMRG` or `Разбери диагностику EMRG`. Indirect requests require
+clarification. Private, delegated, scheduled and reflection turns cannot run it.
+It lazily runs the three built-in synthetic checks for the 24-hour usage window,
+persona history and persona revert. The action takes no paths and accesses no real
+logs, chat history or observation settings. It reports `ok` for an empty failure
+map and returns only allowlisted `regression` or `unavailable` findings with fixed
+tracked source paths. An engine error or unexpected result yields `unavailable`.
+Each turn can start one run. A new explicit command requests a fresh run.
+The model may investigate the fixed paths with `read` and report uncertainty.
+Only an explicit change request permits `propose`, and applying it still needs
+the owner's local decision.
+
 The delegation_rules table stores scoped natural-language preferences. The model
 interprets intent, asks about uncertainty and can update a preference in conversation.
 An excerpt ties a proposal to the request. Before persisting any rule from chat, the
