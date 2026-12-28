@@ -66,6 +66,12 @@ class OrdinaryBatch:
     root_id: str
     request: TaskRequest
     request_ids: set = field(default_factory=set)
+    initial_sandbox: str | None = field(init=False)
+    session: Session | None = None
+    chat: Chat | None = None
+
+    def __post_init__(self):
+        self.initial_sandbox = self.request.sandbox
 
 
 def _ordinary_tier(session, ceiling):
@@ -241,6 +247,7 @@ class DesktopServer(EmrgServer):
         self._owner_connections = {}
         self._private_queue_receipts = PrivateQueueReceipts(runtime.db)
         self._turn_receipts = TurnReceipts(runtime.db)
+        self._ordinary_turns = {}
         self._team_journal = ReviewJournal(runtime.db)
         self._team_live = {}
         self._team_sent = {}
@@ -655,6 +662,34 @@ class DesktopServer(EmrgServer):
             row["immediate_owner_input"] = True
         return result
 
+    def _set_session_sandbox(self, session, mode):
+        super()._set_session_sandbox(session, mode)
+        scope = receipt_scope(session.dir_path.resolve())
+        self._restrict_ordinary_turns(scope, session)
+
+    def _restrict_ordinary_turns(self, scope, session):
+        for (owner, _), pending in self._turn_receipts.live.items():
+            if owner == scope:
+                pending.ceiling = _ordinary_tier(session, pending.ceiling)
+        batch = self._ordinary_turns.get(scope)
+        if batch is not None:
+            # The active Session also becomes the input to the next inbox turn.
+            batch.session._sandbox = session.sandbox
+            batch.request.sandbox = _ordinary_tier(session, batch.request.sandbox)
+            if batch.chat is not None:
+                batch.chat.sandbox = batch.request.sandbox
+
+    def _inbox_queue(self, session):
+        scope = receipt_scope(session.dir_path.resolve())
+        try:
+            visible = [row for row in super()._inbox_queue(session)
+                       if self._turn_receipts.outcome(scope, row["request_id"]) != "cancelled"]
+        except sqlite3.Error:
+            return []
+        for position, row in enumerate(visible, start=1):
+            row["position"] = position
+        return visible
+
     def _touched_inbox_rows(self, session):
         return self._deliverable_inbox_rows(session, super()._touched_inbox_rows(session))
 
@@ -694,12 +729,15 @@ class DesktopServer(EmrgServer):
 
     def _drop_touched(self, session):
         scope = receipt_scope(session.dir_path.resolve())
-        dropped_ids = [row["request_id"] for row in super()._touched_inbox_rows(session)]
-        dropped = super()._drop_touched(session)
-        outcome, receipts = self._turn_receipts.finish(scope, dropped_ids, "cancelled")
+        # Commit the logical drop before attempting to rewrite the inbox.
+        outcome, receipts = self._turn_receipts.cancel_waiting(scope)
         if receipts:
             asyncio.create_task(self._notify_ordinary(session.session_id, receipts, outcome))
-        return dropped
+        try:
+            return super()._drop_touched(session)
+        except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
+            logging.getLogger(__name__).warning("Could not remove discarded inbox rows")
+            return len(receipts)
 
     async def _after_inbox_withdraw(self, session, request_id):
         scope = receipt_scope(session.dir_path.resolve())
@@ -733,7 +771,8 @@ class DesktopServer(EmrgServer):
         elif tools is not None:
             tools = {name for name in tools if owner_input or name != "emrg_local"}
         active_tools = None if batch.request.tools is None else set(batch.request.tools)
-        return (_ordinary_tier(session, pending.sandbox) != batch.request.sandbox
+        return (pending.sandbox != batch.initial_sandbox
+                or _ordinary_tier(session, pending.ceiling) != batch.request.sandbox
                 or tools != active_tools)
 
     def _claim_inbox_injection(self, session, request_id):
@@ -798,11 +837,12 @@ class DesktopServer(EmrgServer):
         private = private_turn.set(None)
         owner = turn.set(None)
         episode = _read_episode.set(None)
-        batch = OrdinaryBatch(scope, session.session_id, req.id, req)
         if active is not None:
             self._turn_receipts.claim_delivery(scope, req.id)
+            req.sandbox = _ordinary_tier(session, active.ceiling)
+        batch = OrdinaryBatch(scope, session.session_id, req.id, req, session=session)
+        if active is not None:
             batch.request_ids.add(req.id)
-            req.sandbox = _ordinary_tier(session, active.sandbox)
         ordinary = _ordinary_batch.set(batch)
         # A queued owner's request is bound to the connection that submitted it,
         # never to a different connection that happened to wake the inbox.
@@ -856,6 +896,9 @@ class DesktopServer(EmrgServer):
             elif req.tools is not None:
                 req.tools = [name for name in req.tools if name != "emrg_local"]
             task = super()._start_turn(session, req, ws)
+            if active is not None:
+                batch.chat = turn.get()
+                self._ordinary_turns[scope] = batch
             if isinstance(client, ReviewTurnClient):
                 address = (session.session_id, req.id)
                 self._team_live[address] = LiveReview(client.key, task)
@@ -879,6 +922,8 @@ class DesktopServer(EmrgServer):
 
         async def finish():
             try:
+                if self._ordinary_turns.get(scope) is batch:
+                    self._ordinary_turns.pop(scope)
                 # A task cancelled before its first step never enters the daemon's finally.
                 sid = session.session_id
                 if task.cancelled() and self._session_turn_task.get(sid) is task:

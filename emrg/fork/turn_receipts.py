@@ -19,6 +19,7 @@ class LiveRequest:
     waiters: set = field(default_factory=set)
     started: bool = False
     sandbox: str | None = None
+    ceiling: str | None = None
 
 
 class TurnReceipts:
@@ -57,7 +58,7 @@ class TurnReceipts:
                 (scope, _request_key(request_id), "unknown" if legacy else "pending"),
             )
         if cursor.rowcount and not legacy:
-            self.live[scope, request_id] = LiveRequest(sandbox=sandbox)
+            self.live[scope, request_id] = LiveRequest(sandbox=sandbox, ceiling=sandbox)
             return None
         return self.outcome(scope, request_id)
 

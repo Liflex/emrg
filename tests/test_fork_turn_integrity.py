@@ -247,7 +247,7 @@ def test_check_replay_rejects_reintroduced_duplicate_admission(monkeypatch):
     assert not asyncio.run(turn_checks.check_replay())
 
 
-@pytest.mark.parametrize("defect", ["redelivery", "mixed_sandbox"])
+@pytest.mark.parametrize("defect", ["redelivery", "mixed_sandbox", "ignored_downgrade", "lost_drop"])
 def test_check_replay_detects_broken_queue_guard(monkeypatch, defect):
     assert asyncio.run(turn_checks.check_replay())
     if defect == "redelivery":
@@ -255,13 +255,17 @@ def test_check_replay_detects_broken_queue_guard(monkeypatch, defect):
             return self.outcome(scope, rid) in {None, "in_progress"}
 
         monkeypatch.setattr(TurnReceipts, "can_deliver", allow_started)
-    else:
+    elif defect == "mixed_sandbox":
         separate = native.DesktopServer._separate_turn
 
         def ignore_sandbox(self, row, *, session=None):
             return separate(self, row)
 
         monkeypatch.setattr(native.DesktopServer, "_separate_turn", ignore_sandbox)
+    elif defect == "ignored_downgrade":
+        monkeypatch.setattr(native.DesktopServer, "_restrict_ordinary_turns", lambda *args: None)
+    else:
+        monkeypatch.setattr(native.DesktopServer, "_drop_touched", EmrgServer._drop_touched)
     assert not asyncio.run(turn_checks.check_replay())
 
 
@@ -473,6 +477,139 @@ def test_discarded_waiting_request_is_cancelled(desktop, monkeypatch, action):
             submit(ui, session, "waiting", "SYNTH_RETRY", tools=[])
             await receipt(ui, "waiting", "cancelled")
         assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+def test_stale_session_save_preserves_owner_sandbox(desktop, monkeypatch):
+    session, _ = stand(desktop, monkeypatch, lambda _: event("synthetic answer"))
+    session.set_sandbox("workspace-write")
+    stale = Session.load(session.session_id, session.cwd)
+    session.set_sandbox("read-only")
+    stale.append_message({"role": "user", "content": "synthetic"})
+    stale.rename("synthetic title")
+    assert Session.load(session.session_id, session.cwd).sandbox == "read-only"
+
+
+@pytest.mark.parametrize("separate,upgrade", [(False, False), (True, False), (True, True)])
+def test_downgrade_restricts_active_and_waiting_writes(desktop, monkeypatch, separate, upgrade):
+    entered, release = asyncio.Event(), asyncio.Event()
+    tool_tiers = []
+    original = native.ProjectTool.execute
+
+    async def execute(tool, args):
+        tool_tiers.append(args["sandbox"])
+        return await original(tool, args)
+
+    async def respond(request):
+        messages = json.loads(request.content)["messages"]
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+            target = "active"
+        elif "SYNTH_WAITING" in str(messages) and not any(
+                row["role"] == "tool" and row.get("tool_call_id") == "waiting" for row in messages):
+            target = "waiting"
+        else:
+            return event("synthetic answer")
+        return event(finish="tool_calls", calls=[dict(
+            index=0, id=target, type="function", function=dict(
+                name="write", arguments=json.dumps(dict(
+                    file_path=target + ".txt", content="synthetic",
+                )),
+            ),
+        )])
+
+    monkeypatch.setattr(native.ProjectTool, "execute", execute)
+    stand(desktop, monkeypatch, respond)
+    project = desktop.runtime.repo.parent / "project"
+    project.mkdir()
+    session = desktop._get_or_create_session("owner-test", project)
+    session.set_sandbox("workspace-write")
+
+    async def exercise():
+        async with connection(desktop) as ui, connection(desktop) as peer:
+            async def set_tier(mode):
+                ui.incoming.put_nowait(dict(type="set_sandbox", mode=mode,
+                                            session_id=session.session_id, cwd=str(project)))
+                await ui.wait_frame(type="sandbox_set", mode=mode)
+
+            try:
+                submit(ui, session, "active", "SYNTH_ACTIVE", tools=["write"])
+                await asyncio.wait_for(entered.wait(), 2)
+                submit(ui, session, "waiting", "SYNTH_WAITING",
+                       tools=["read", "write"] if separate else ["write"])
+                await ui.wait_frame(lambda f: any(row["request_id"] == "waiting"
+                                                     for row in f.get("queue", [])), type="inbox")
+                submit(peer, session, "waiting", "SYNTH_RETRY", tools=[])
+                await peer.wait_frame(type="task_replay", request_id="waiting")
+                await set_tier("read-only")
+                if upgrade:
+                    await set_tier("workspace-write")
+                release.set()
+                await completed(ui, session, "active")
+                await receipt(peer, "waiting", "completed")
+            finally:
+                release.set()
+
+        assert tool_tiers == ["read-only", "read-only"]
+        assert not list(project.glob("*.txt"))
+        expected = "workspace-write" if upgrade else "read-only"
+        async with reopen(desktop, monkeypatch) as server:
+            assert server._get_or_create_session(session.session_id, project).sandbox == expected
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        calls.append(str(json.loads(request.content)["messages"]))
+        entered.set()
+        await release.wait()
+        return event("synthetic answer")
+
+    def locked(*args, **kwargs):
+        raise PermissionError("synthetic inbox lock")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        async with connection(desktop) as ui, connection(desktop) as peer:
+            try:
+                submit(ui, session, "active", "SYNTH_ACTIVE", tools=[])
+                await asyncio.wait_for(entered.wait(), 2)
+                submit(ui, session, "waiting", "SYNTH_WAITING", tools=["read"])
+                await ui.wait_frame(lambda f: any(row["request_id"] == "waiting"
+                                                     for row in f.get("queue", [])), type="inbox")
+                submit(peer, session, "waiting", "SYNTH_RETRY", tools=[])
+                await peer.wait_frame(type="task_replay", request_id="waiting")
+                with monkeypatch.context() as patch:
+                    patch.setattr(inbox, "drop_touched", locked)
+                    ui.incoming.put_nowait(dict(type="cancel", session_id=session.session_id))
+                    await ui.wait_frame(type="cancelled")
+                    release.set()
+                    submit(ui, session, "next", "SYNTH_NEXT", tools=[])
+                    await completed(ui, session, "next")
+                    assert not any("SYNTH_WAITING" in call for call in calls)
+                    await receipt(peer, "waiting", "cancelled")
+                    assert sum(frame.get("done") is True and frame.get("request_id") == "waiting"
+                               for frame in peer.frames) == 1
+                    assert not any(row["request_id"] == "waiting"
+                                   for row in desktop._inbox_queue(session))
+                    assert any(row["request_id"] == "waiting"
+                               for row in inbox.read_rows(inbox.inbox_path(session.dir_path)))
+            finally:
+                release.set()
+
+        async with reopen(desktop, monkeypatch) as server, connection(server) as ui:
+            submit(ui, session, "waiting", "SYNTH_RETRY", tools=[])
+            await receipt(ui, "waiting", "cancelled")
+            submit(ui, session, "after-reopen", "SYNTH_REOPEN", tools=[])
+            await completed(ui, session, "after-reopen")
+        assert len(calls) == 3 and not any("SYNTH_WAITING" in call for call in calls)
 
     asyncio.run(exercise())
 

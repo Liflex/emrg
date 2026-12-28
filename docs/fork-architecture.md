@@ -227,9 +227,13 @@ background collector receives only the aggregate check and outcome codes.
 Cancellation exercises the resolver. Replay starts with receipt admission on
 in-memory SQLite. For retained inbox rows, trace `_separate_turn` and
 `_claim_inbox_injection` in `native.py`. A read-only message must stay separate
-from an active writer and a stale row must not cause another dispatch. Each
-request in the same chat may dispatch at most once. Transport and the full
-request loop require separate tests. See [turn integrity](turn-integrity.md).
+from an active writer. An owner downgrade narrows active and waiting ordinary
+requests before acknowledgement. Later upgrades leave their restricted ceilings
+in place. Session history writes preserve the currently stored tier. The replay
+check also forces an inbox deletion failure and verifies that the cancelled
+receipt blocks dispatch after reopening the receipt store. Each request in the
+same chat may dispatch at most once. Transport and the full request loop require
+separate tests. See [turn integrity](turn-integrity.md).
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. Find the named function in the reported source. The line hint is
