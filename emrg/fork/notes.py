@@ -11,7 +11,7 @@ from .state import component
 
 
 _STATES = {"now": "prioritized", "defer": "deferred", "forbid": "forbidden", "cancel": "cancelled"}
-_VISIBLE = """SELECT n.* FROM queue.notes n JOIN receipts r
+_VISIBLE = """FROM queue.notes n JOIN receipts r
               ON r.note_id = n.id AND r.creation = 1 AND r.version = n.version AND r.state = n.state"""
 
 
@@ -74,6 +74,9 @@ class Notes:
             )""")
             db.execute("""CREATE TABLE IF NOT EXISTS integrity (
                 note_id INTEGER PRIMARY KEY, scope BLOB NOT NULL, digest BLOB NOT NULL
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS priority_intents (
+                note_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, proof BLOB NOT NULL
             )""")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS note_number ON receipts(note_id) WHERE creation = 1")
             db.execute("""CREATE TABLE IF NOT EXISTS queue.notes (
@@ -193,7 +196,18 @@ class Notes:
             receipts = db.execute("SELECT * FROM receipts WHERE creation = 1 ORDER BY note_id").fetchall()
             return {row["note_id"]: self._reconcile(db, row) for row in receipts}
 
-    def act(self, project: str, request: dict) -> dict:
+    def priority_intents(self):
+        """Return dispatch intents for the current, verified owner note versions."""
+        with self._transaction() as db:
+            rows = db.execute("SELECT n.*, p.proof " + _VISIBLE + """
+                JOIN priority_intents p ON p.note_id = n.id AND p.version = n.version
+                WHERE n.state = 'prioritized' AND n.source = 'owner' ORDER BY n.id
+            """)
+            return [(row["project"], _public_note(row)) for row in rows
+                    if row["proof"] == self._sign("priority", row["project"], row["id"], row["version"])
+                    and self._verified(db, row)]
+
+    def act(self, project: str, request: dict, *, priority_objective=None) -> dict:
         try:
             project = component(project)
         except (TypeError, ValueError):
@@ -255,17 +269,18 @@ class Notes:
                 return {"status": "missing"}
             if version != row["version"]:
                 return {**_note(row), "status": "stale"}
-            return self._edit(db, row, action, text, token, fingerprint)
+            return self._edit(db, row, action, text, token, fingerprint, priority_objective)
 
     def _get(self, db, project, number):
-        row = db.execute(_VISIBLE + " WHERE n.id = ? AND n.project = ?", (number, project)).fetchone()
+        row = db.execute("SELECT n.* " + _VISIBLE + " WHERE n.id = ? AND n.project = ?", (number, project)).fetchone()
         return row if self._verified(db, row) else None
 
-    def _edit(self, db, row, action, text, token, fingerprint):
+    def _edit(self, db, row, action, text, token, fingerprint, priority_objective):
         number = row["id"]
         if action == "delete":
             db.execute("DELETE FROM queue.notes WHERE id = ?", (number,))
             db.execute("DELETE FROM integrity WHERE note_id = ?", (number,))
+            db.execute("DELETE FROM priority_intents WHERE note_id = ?", (number,))
             db.execute("UPDATE receipts SET fingerprint = NULL, version = NULL, state = 'deleted' WHERE note_id = ?",
                        (number,))
             db.execute("INSERT INTO receipts VALUES (?, NULL, ?, NULL, 'removed', 0)", (token, number))
@@ -286,4 +301,9 @@ class Notes:
                    (version, state, number))
         self._seal(db, db.execute("SELECT * FROM queue.notes WHERE id = ?", (number,)).fetchone())
         db.execute("INSERT INTO receipts VALUES (?, ?, ?, NULL, 'applied', 0)", (token, fingerprint, number))
+        if action == "now" and row["source"] == "owner" and priority_objective and priority_objective(row["text"]):
+            db.execute("INSERT OR REPLACE INTO priority_intents VALUES (?, ?, ?)",
+                       (number, version, self._sign("priority", row["project"], number, version)))
+        else:
+            db.execute("DELETE FROM priority_intents WHERE note_id = ?", (number,))
         return _note(self._get(db, row["project"], number))

@@ -70,6 +70,7 @@ class InitiativeRuntime:
         self.hold = ""
         self.active = False
         self.notes_healthy = runtime.notes is not None
+        self.note_sources_ready = False
         self.terminal_notes = set()
         self.authority = Authority(runtime.root)
         self.authority_sample = None
@@ -295,50 +296,64 @@ class InitiativeRuntime:
             self.queue.revoke(f"missing:{number}")
         if any(c["source"] == "initiative" for c in runtime.cards.all()):
             self.cards_layer().revoke_basis(number)
+        if self.queue is None:
+            return  # Keep the mapping for revocation after the queue recovers.
         with write(runtime.db):
             runtime.db.execute("DELETE FROM initiative_note_sources WHERE number=?", (number,))
         if terminal:
             self.terminal_notes.add(number)
 
-    def note_action(self, request, reply, project):
+    def _allows_note_priority(self):
+        if self.queue is None:
+            return False
+        status = self.queue.status(profile_revision=profile_revision(self.runtime))
+        return status["mode"] == "auto" and status["routes_confirmed"]
+
+    def owner_priority(self, project, request):
+        try:
+            allowed = self._allows_note_priority()
+        except _LOCAL_ERRORS:
+            self._fail_closed()
+            allowed = False
+        return self.runtime.notes.act(project, request, priority_objective=self._objective if allowed else None)
+
+    def note_action(self, request, reply):
         if reply.get("status") != "ok":
             return
         action = request["action"]
         if action not in ("delete", "cancel", "forbid", "defer", "append", "now"):
             return
         note = reply.get("note")
-        if action != "delete" and (not note or note["version"] != request["version"] + 1):
+        if action not in ("delete", "now") and (not note or note["version"] != request["version"] + 1):
             return  # A replay can return a newer note.
+        self.note_sources_ready = False
         self.refresh()
         if action in ("delete", "cancel", "forbid", "defer", "append"):
             self._revoke_note(request["id"], terminal=action in ("delete", "cancel", "forbid"))
-            self.refresh()
-        elif self.queue is not None and self.queue.status()["mode"] == "auto" and note["source"] == "owner":
-            number, version = note["id"], note["version"]
-            previous = self.runtime.db.execute(
-                "SELECT version FROM initiative_note_sources WHERE number=?", (number,)).fetchone()
-            if previous and previous[0] != version:
-                self._revoke_note(number, terminal=False)
-            if self._objective(note):
-                with write(self.runtime.db):
-                    self.runtime.db.execute("INSERT OR REPLACE INTO initiative_note_sources VALUES(?,?,?)",
-                                            (number, version, project))
-                self._submit_note(note)
-                self.refresh()
+        self.notes_healthy = self._reconcile_notes()
+        self.refresh()
 
     @staticmethod
-    def _objective(note):
-        text = " ".join(note["text"].split())
+    def _objective(text):
+        text = " ".join(text.split())
         return next(((kind, topic) for kind, topic, pattern in _OBJECTIVES
                      if text.casefold() == topic or re.search(pattern, text, re.IGNORECASE)), None)
 
     def _submit_note(self, note):
-        if self.queue is not None and (objective := self._objective(note)):
-            self.queue.submit(*objective, [f"note:{note['id']}:{note['version']}"], owner=True, urgent=True)
+        if self.queue is not None and (objective := self._objective(note["text"])):
+            source = f"note:{note['id']}:{note['version']}"
+            # A finished job also proves this exact note version was submitted.
+            with self.queue._transaction() as (db, _):
+                submitted = db.execute("SELECT 1 FROM jobs, json_each(jobs.sources) WHERE value=? LIMIT 1",
+                                       (source,)).fetchone()
+            if not submitted:
+                with suppress(RevokedSources):
+                    self.queue.submit(*objective, [source], owner=True, urgent=True)
 
     def _reconcile_notes(self):
         runtime = self.runtime
-        if runtime.notes is None:
+        self.note_sources_ready = False
+        if runtime.notes is None or self.queue is None:
             return False
         try:
             missing, terminal_receipts = observations.receipt_mismatches(runtime.notes)
@@ -346,7 +361,8 @@ class InitiativeRuntime:
             states.update(dict.fromkeys(missing - self.terminal_notes, "missing"))
             states.update(terminal_receipts)
             terminal = set(terminal_receipts)
-            for row in runtime.db.execute("SELECT * FROM initiative_note_sources").fetchall():
+            current = {}
+            for row in runtime.db.execute("SELECT * FROM initiative_note_sources ORDER BY number").fetchall():
                 number = row["number"]
                 if number in terminal:
                     continue
@@ -354,14 +370,27 @@ class InitiativeRuntime:
                     reply = runtime.notes.act(row["project"], dict(action="get", id=number))
                     note = reply.get("note", {})
                     if note.get("version") == row["version"]:
-                        self._submit_note(note)
+                        current[number] = note
                         continue
                 self._revoke_note(number, terminal=False)
             for number in sorted(terminal - self.terminal_notes):
                 self._revoke_note(number, terminal=True)
+            allowed = self._allows_note_priority()
+            if allowed:
+                for project, note in runtime.notes.priority_intents():
+                    number = note["id"]
+                    if number in current or states.get(number) != "prioritized" or not self._objective(note["text"]):
+                        continue
+                    with write(runtime.db):
+                        runtime.db.execute("INSERT INTO initiative_note_sources VALUES(?,?,?)",
+                                           (number, note["version"], project))
+                    current[number] = note
+                for note in current.values():
+                    self._submit_note(note)
             runtime.note_states = states
         except _LOCAL_ERRORS:
             return False
+        self.note_sources_ready = allowed
         return True
 
     def _has_launch_failures(self):
@@ -450,6 +479,10 @@ class InitiativeRuntime:
         self._start_collector()
         if not ready or self.task and not self.task.done():
             return
+        if not self.note_sources_ready:
+            self.notes_healthy = self._reconcile_notes()
+            if not self.notes_healthy:
+                return
         job = self.queue.claim(clock(), self.runtime.generation)
         if job:
             self.job = job

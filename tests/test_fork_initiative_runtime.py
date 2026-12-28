@@ -229,6 +229,118 @@ def test_stale_note_replay_does_not_remove_new_basis(runtime, monkeypatch):
     assert runtime.initiatives.status()["jobs"]["queued"] == 1
 
 
+@pytest.mark.parametrize("action", ["defer", "cancel"])
+def test_restart_revokes_note_before_first_claim(runtime, monkeypatch, action):
+    from emrg.fork import initiative_cycle, initiative_runtime
+
+    now = 100
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: now)
+    assert configure(runtime, limits={"idle_seconds": 0})["status"] == "ok"
+    for number, topic in enumerate(("restore", "freshness"), 1):
+        assert runtime.handle(dict(op="notes", action="add", rid=topic, text=topic))["status"] == "ok"
+        assert runtime.handle(dict(op="notes", action="now", rid=f"now-{topic}", id=number,
+                                   version=1))["status"] == "ok"
+    # Persist the note edit, then reopen without delivering it to the scheduler.
+    assert runtime.notes.act("main", dict(action=action, id=1, version=2, rid=action))["status"] == "ok"
+
+    investigated = []
+
+    async def investigate(_runtime, job):
+        investigated.append((job["topic"], job["sources"]))
+        return {"reason": "synthetic_done"}
+
+    monkeypatch.setattr(initiative_cycle, "investigate", investigate)
+    now += 1
+    reopened = Runtime(runtime.root, 1)
+    monkeypatch.setattr(reopened.initiative_runtime, "_start_collector", lambda: None)
+
+    async def verify():
+        await reopened.tick()
+        await asyncio.gather(*reopened.running)
+        assert investigated == [("freshness", ["note:2:2"])]
+
+    try:
+        asyncio.run(verify())
+        with closing(sqlite3.connect(reopened.initiatives.path)) as db:
+            assert db.execute("SELECT state, attempt FROM jobs ORDER BY sequence").fetchall() == [
+                ("revoked", 0), ("finished", 1),
+            ]
+    finally:
+        reopened.db.close()
+
+
+@pytest.mark.parametrize("cut", ["note_action", "_submit_note"])
+def test_auto_priority_recovers_without_client_retry(runtime, monkeypatch, cut):
+    from emrg.fork import initiative_runtime
+
+    class Interrupted(BaseException):
+        pass
+
+    def interrupt(*args):
+        raise Interrupted
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime)["status"] == "ok"
+    assert runtime.handle(dict(op="notes", action="add", rid="add", text="restore"))["status"] == "ok"
+    request = dict(op="notes", action="now", rid="now", id=1, version=1)
+    monkeypatch.setattr(runtime.initiative_runtime, cut, interrupt)
+    with pytest.raises(Interrupted):
+        runtime.handle(request)
+    assert runtime.initiatives.status()["jobs"]["queued"] == 0
+
+    reopened = Runtime(runtime.root, 1)
+    monkeypatch.setattr(reopened.initiative_runtime, "_start_collector", lambda: None)
+    try:
+        if cut == "note_action":
+            assert configure(reopened, "off")["status"] == "ok"
+            asyncio.run(reopened.tick())
+            assert not any(reopened.initiatives.status()["jobs"].values())
+            assert reopened.initiatives.status()["calls"] == 0
+            assert configure(reopened)["status"] == "ok"
+        asyncio.run(reopened.tick())
+        assert reopened.initiatives.status()["jobs"]["queued"] == 1
+        assert reopened.handle(request)["note"]["version"] == 2
+        assert reopened.initiatives.status()["jobs"]["queued"] == 1
+        job = reopened.initiatives.claim(401, 1)
+        assert job["sources"] == ["note:1:2"]
+        assert reopened.initiatives.finish(job, "synthetic_done")
+        assert reopened.handle(dict(op="notes", action="add", rid="second", text="restore"))["status"] == "ok"
+        assert reopened.handle(dict(request, rid="next", id=2))["status"] == "ok"
+        assert reopened.handle(request)["note"]["version"] == 2
+        job = reopened.initiatives.claim(401 + 21_600, 1)
+        assert job["sources"] == ["note:2:2"]
+    finally:
+        reopened.db.close()
+
+
+@pytest.mark.parametrize("mode", ["off", "local", "consent-lost", "unrecognized"])
+def test_replay_does_not_upgrade_local_priority_to_auto(runtime, monkeypatch, mode):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    initial_mode = mode if mode in ("off", "local") else "auto"
+    assert configure(runtime, initial_mode)["status"] == "ok"
+    if mode == "consent-lost":
+        runtime.handle(dict(op="select", scope="background", clear=True))
+    text = "synthetic objective" if mode == "unrecognized" else "restore"
+    assert runtime.handle(dict(op="notes", action="add", rid="add", text=text))["status"] == "ok"
+    request = dict(op="notes", action="now", rid="now", id=1, version=1)
+    first = runtime.handle(request)
+    assert first["note"]["version"] == 2
+    assert runtime.initiatives.status()["jobs"]["queued"] == 0
+    if mode == "consent-lost":
+        runtime.profiles.select("background", "example", "model")
+    if mode == "unrecognized":
+        monkeypatch.setattr(runtime.initiative_runtime, "_objective", lambda _: ("defect", "restore"))
+    assert configure(runtime)["status"] == "ok"
+    assert runtime.handle(request) == first
+    before_new_priority = runtime.initiatives.status()
+    assert not any(before_new_priority["jobs"].values())
+    assert before_new_priority["calls"] == before_new_priority["tokens"] == 0
+    assert runtime.handle(dict(request, rid="fresh", version=2))["note"]["version"] == 3
+    assert runtime.initiatives.claim(401, 1)["sources"] == ["note:1:3"]
+
+
 def test_recover_unacknowledged_deletion_of_basis(runtime, monkeypatch):
     from emrg.fork import initiative_runtime
     from emrg.fork.initiative_cards import InitiativeCards

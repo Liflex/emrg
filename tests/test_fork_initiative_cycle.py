@@ -286,8 +286,9 @@ def test_external_sqlite_observer_detects_missing_receipt_and_tampering(stand):
         assert blocked is None
         assert compare(plan, [*baseline, *rows])["proposal"] is None
         recover = next(row["actual"] for row in rows if row["case"] == "vanished")
+        assert [1, "open", 1] in recover["receipts"]
         assert [2, "cancelled", 2] in recover["receipts"]
-        assert [2, "missing"] in recover["recovered"]
+        assert recover["recovered"][:2] == [[1, "missing"], [2, "cancelled"]]
         good = next(row["actual"] for row in baseline if row["case"] == "vanished")
         assert good["recovered"][:2] == [[1, "open"], [2, "cancelled"]]
         assert good["visible"][0] == [[1, "open"], [2, "cancelled"]]

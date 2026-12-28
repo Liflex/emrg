@@ -454,8 +454,11 @@ class Runtime:
             if sid != "main" and not cwd:
                 return dict(status="missing")
             project = project_key(Path(cwd)) if cwd else "main"
-            reply = self.control.dispatch("owner", r, project=project)
-            self.initiative_runtime.note_action(r, reply, project)
+            if note_action == "now" and self.notes is not None:
+                reply = self.initiative_runtime.owner_priority(project, r)
+            else:
+                reply = self.control.dispatch("owner", r, project=project)
+            self.initiative_runtime.note_action(r, reply)
             for note in reply.get("notes", []) + ([reply["note"]] if reply.get("note") else []):
                 target = self.session_cwd(note["sid"]) if note.get("sid") else None
                 if not target or project_key(Path(target)) != project:
