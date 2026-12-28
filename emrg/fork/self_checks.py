@@ -113,11 +113,13 @@ async def _persona_history():
     denied = ("owner_instruction_required", [], [], [])
     unrelated = "Привет"
     negative = "Перепиши абзац из чата. Не изменяй SOUL."
+    alternative = "Перепиши SOUL\nили MEMORY."
     direct = "Перепиши SOUL"
     for prompt, quote in (
         (unrelated, direct),
         (unrelated, unrelated),
         (negative, negative),
+        (alternative, alternative),
     ):
         if await _persona_decision(history=True, prompt=prompt, quote=quote) != denied:
             return False

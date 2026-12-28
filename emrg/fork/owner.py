@@ -279,7 +279,8 @@ class OwnerTool:
     async def run(self, chat, args):
         action = args.get("action")
         private = private_turn.get()
-        if _is_self_check_command(chat.prompt) and (private is not None or action not in _SELF_CHECK_ACTIONS):
+        if (_is_self_check_command(getattr(chat, "prompt", None))
+                and (private is not None or action not in _SELF_CHECK_ACTIONS)):
             return dict(status="denied")
         if private is not None:
             if chat is not private.chat or args.get("action") in ("self_check", *owner_skills.ACTIONS):

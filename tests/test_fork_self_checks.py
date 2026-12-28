@@ -1,4 +1,5 @@
 import asyncio
+import re
 from threading import Event
 
 import pytest
@@ -53,6 +54,14 @@ def suppress_history_mark(monkeypatch):
 
 def test_real_persona_decision_detects_lost_history_provenance(monkeypatch):
     suppress_history_mark(monkeypatch)
+    assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_history": "regression"}
+
+
+def test_real_persona_history_detects_an_alternative_after_a_newline(monkeypatch):
+    from emrg.fork import persona_context
+
+    monkeypatch.setattr(persona_context, "_ALTERNATIVE_TARGET",
+                        re.compile(r"[ \t]*(?:[,;:][ \t]*)?(?:or|или)\b", re.IGNORECASE))
     assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_history": "regression"}
 
 

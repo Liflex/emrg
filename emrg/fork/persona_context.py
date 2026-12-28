@@ -56,7 +56,7 @@ _OWNER_DOCUMENT_TARGET = re.compile(
     r"(?P<name>" + "|".join(DOCUMENTS) + r")(?=$|[ \t\r\n.,:;!])",
     re.IGNORECASE,
 )
-_ALTERNATIVE_TARGET = re.compile(r"[ \t]*(?:[,;:][ \t]*)?(?:or|или)\b", re.IGNORECASE)
+_ALTERNATIVE_TARGET = re.compile(r"\s*(?:[,;:]\s*)?(?:or|или)\b", re.IGNORECASE)
 
 
 def _json(value):

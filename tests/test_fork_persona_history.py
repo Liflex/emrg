@@ -118,6 +118,8 @@ def test_earlier_history_cannot_be_promoted_across_projects(desktop, tmp_path, m
     ("history", "Rewrite the chat paragraph about SOUL.",
      "Rewrite the chat paragraph about SOUL.", None, "owner_instruction_required"),
     ("history", "Rewrite SOUL or MEMORY.", "Rewrite SOUL or MEMORY.", None, "owner_instruction_required"),
+    ("history", "Перепиши SOUL\nили MEMORY.", "Перепиши SOUL\nили MEMORY.", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL\r\n\t or MEMORY.", "Rewrite SOUL\r\n\t or MEMORY.", None, "owner_instruction_required"),
     ("history", "Rewrite SOUL. Do not edit SOUL.",
      "Rewrite SOUL. Do not edit SOUL.", None, "owner_instruction_required"),
     ("history", "Please rewrite the document SOUL.", "Please rewrite the document SOUL.", False, "cancelled"),
@@ -162,6 +164,7 @@ def test_shared_edit_requires_matching_instruction_and_approval(
     ("Synthetic current", "Откати SOUL", False, True, "ok"),
     ("Synthetic current", "Hello", False, None, "owner_instruction_required"),
     ("Synthetic current", "Откати правку в чате. Не восстанавливай SOUL.", False, None, "owner_instruction_required"),
+    ("Synthetic current", "Откати SOUL;\nили MEMORY.", False, None, "owner_instruction_required"),
     ("Synthetic current", "Restore the document SOUL", False, False, "cancelled"),
 ])
 def test_model_revert_requires_complete_current_document_and_exact_preview(
