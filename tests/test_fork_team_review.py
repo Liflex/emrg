@@ -7,9 +7,9 @@ import pytest
 from websockets.exceptions import ConnectionClosedOK
 
 from emrg.config import LlmConfig
-from emrg.fork import codex_client
+from emrg.fork import codex_client, native
 from emrg.fork.routes import LocalClient, Route, resolve
-from emrg.fork.team_review import ReviewDenied, ReviewerClient
+from emrg.fork.team_review import ROUTE_CHANGED, ReviewDenied, ReviewerClient
 from emrg.protocol import TaskRequest
 from tests.test_fork_native import Sink, desktop
 from tests.test_fork_persona_context import event
@@ -314,31 +314,41 @@ def test_cancelling_owner_turn_joins_both_reviewers(desktop, monkeypatch):
     assert not desktop._subagent_busy[parent.session_id]
 
 
-@pytest.mark.parametrize("both_managed", [False, True])
-def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch, both_managed):
+@pytest.mark.parametrize("both_managed,drift", [
+    (False, None), (True, None), (True, "send"), (True, "return"),
+], ids=["mixed", "unchanged", "pool-drift-send", "pool-drift-return"])
+def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch, both_managed, drift):
     models, requests, closed = [], [], []
     both_arrived, release = asyncio.Event(), asyncio.Event()
+    retrying = both_managed and drift is None
+    pool_changed = False
 
     class SyntheticCodex:
         async def identity(self):
             return "synthetic-binding"
 
         async def start(self, model, base, developer):
+            nonlocal pool_changed
             self.model = model
             models.append(model)
             assert "Ты независимый рецензент AI TEAM." in developer
             assert ("Проверь контракт" if model == SOL else "Независимо проверь изоляцию") in developer
             assert "SYNTHETIC_OLD_HISTORY" not in developer + base
+            if model == SOL and drift == "send":
+                pool_changed = True
             return "thread"
 
         async def rpc(self, method, **arguments):
-            requests.append(arguments)
+            nonlocal pool_changed
+            requests.append((self.model, arguments))
             assert method == "turn/start"
             assert arguments["outputSchema"]["properties"]["action"]["enum"] == ["answer"]
-            if both_managed:
+            if retrying:
                 if len(requests) == 2:
                     both_arrived.set()
                 await asyncio.wait_for(release.wait(), 4)
+            if self.model == SOL and drift == "return":
+                pool_changed = True
             answer = json.dumps(dict(action="answer", arguments="{}", answer=f"Проверено через {self.model}."))
             self.events = iter([
                 dict(method="item/completed", params=dict(threadId="thread", turnId="turn",
@@ -375,6 +385,23 @@ def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch,
     profiles.select("default", "managed", SOL)
     parent.append_message(dict(type="message", role="user", content="SYNTHETIC_OLD_HISTORY"))
 
+    if drift:
+        original_pool = native.delegation_pool
+        scope = "chat/" + parent.session_id
+        revision = profiles.route_revision(scope)
+        provider = "p" * 49
+        competitor = Route(provider, "review-sol", "https://synthetic.invalid/v1", "", 131072, False,
+                           ("review-sol",))
+
+        def reopen_pool(profiles, route):
+            pool = original_pool(profiles, route)
+            assert profiles.route_revision(scope) == revision
+            if pool_changed:
+                pool[f"{provider} / review-sol"] = competitor
+            return pool
+
+        monkeypatch.setattr(native, "delegation_pool", reopen_pool)
+
     if both_managed:
         native_dispatch = desktop._run_subagent_tool
 
@@ -392,7 +419,7 @@ def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch,
         retry_ui, retry_transport = None, None
         try:
             submit(ui, parent, "managed")
-            if both_managed:
+            if retrying:
                 await asyncio.wait_for(both_arrived.wait(), 3)
                 retry_ui, retry_transport = await connect(desktop)
                 submit(retry_ui, parent, "managed")
@@ -400,13 +427,21 @@ def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch,
                 await retry_ui.wait_frame(lambda frame: "uptime_seconds" in frame)
                 release.set()
             output = await completed(ui, parent, "managed")
-            assert f"**SOL · managed / {SOL}**" in output and f"Проверено через {SOL}." in output
+            sol_heading = f"**SOL · managed / {SOL}**"
+            if drift:
+                assert pool_changed
+                assert f"{sol_heading} — {ROUTE_CHANGED}" in output
+                assert f"Проверено через {SOL}." not in output
+                assert provider not in output
+            else:
+                assert f"{sol_heading}\n\nПроверено через {SOL}." in output
             if both_managed:
                 assert f"**ASTRA · managed / {ASTRA}**" in output and f"Проверено через {ASTRA}." in output
-                retry_done = await retry_ui.wait_frame(done=True, request_id="managed")
-                assert retry_done["content"] == output and retry_done["team_outcome"] == "complete"
             else:
                 assert "Проверено через синтетический HTTP." in output
+            if retrying:
+                retry_done = await retry_ui.wait_frame(done=True, request_id="managed")
+                assert retry_done["content"] == output and retry_done["team_outcome"] == "complete"
             submit(ui, parent, "managed")
             ui.incoming.put_nowait(dict(type="ping"))
             await ui.wait_frame(lambda frame: "uptime_seconds" in frame)
@@ -422,7 +457,7 @@ def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch,
     asyncio.run(exercise())
     expected = [SOL, ASTRA] if both_managed else [SOL]
     assert sorted(models) == sorted(closed) == sorted(expected)
-    assert len(requests) == len(expected)
-    for request in requests:
+    assert sorted(model for model, _ in requests) == ([ASTRA] if drift == "send" else sorted(expected))
+    for _, request in requests:
         assert BRIEF in request["input"][0]["text"]
         assert "SYNTHETIC_OLD_HISTORY" not in request["input"][0]["text"]

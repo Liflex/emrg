@@ -251,6 +251,36 @@ def test_team_plan_orders_only_one_verified_codex_catalog(desktop, sol_models, o
         assert astra["model"] == "codex / gpt-6.3-astra"
 
 
+@pytest.mark.parametrize("provider_length", [48, 49, 128])
+def test_team_plan_does_not_auto_select_around_filtered_competition(desktop, provider_length):
+    profiles = desktop.runtime.profiles
+    catalog = ["gpt-6.2-sol", "gpt-6.10-sol", "gpt-6.2-astra", "gpt-6.10-astra"]
+    profiles.save_codex(dict(id="managed", models=catalog), "synthetic-binding",
+                        {model: ["low"] for model in catalog})
+    profiles.select("default", "managed", "gpt-6.2-sol")
+    provider = "p" * provider_length
+    profiles.save(dict(id=provider, url="https://synthetic.invalid/v1",
+                       models=["review-sol"], delegation=True), "")
+    pool = delegation_pool(profiles, resolve(profiles, "default"))
+    competing = f"{provider} / review-sol"
+    assert competing in pool
+    chat = Chat("ordinary", desktop.runtime.repo, "Покажи AI TEAM", pool, "one")
+
+    sol, astra = invoke(chat, "skill_read", name="AI TEAM")["reviewers"]
+    expected = ["managed / gpt-6.10-sol", "managed / gpt-6.2-sol"]
+    if provider_length == 48:
+        expected.append(competing)
+    assert sol == dict(role="SOL", status="ambiguous", choices=expected, truncated=False)
+    assert astra["model"] == "managed / gpt-6.10-astra"
+    if provider_length > 48:
+        del pool["managed / gpt-6.10-sol"]
+        sol, _ = invoke(chat, "skill_read", name="AI TEAM")["reviewers"]
+        assert sol["model"] == "managed / gpt-6.2-sol"
+        del pool["managed / gpt-6.2-sol"]
+        sol, _ = invoke(chat, "skill_read", name="AI TEAM")["reviewers"]
+        assert sol == dict(role="SOL", status="unavailable", choices=[], truncated=False)
+
+
 def test_native_foreground_owner_marker_controls_skill_access(desktop, home, monkeypatch):
     from emrg.server.daemon import EmrgServer
 

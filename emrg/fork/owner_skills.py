@@ -237,10 +237,12 @@ def team_reviewers(pool: dict[str, Route]):
     reviewers = []
     for role, brief in roles.items():
         suffix = re.compile(r"(?:^|[._-])" + role.lower() + r"$")
-        choices = sorted(label for label in pool if _ROUTE.fullmatch(label)
-                         and suffix.search(label.split(" / ", 1)[1].rsplit("/", 1)[-1].lower()))
+        candidates = [label for label in pool
+                      if suffix.search(label.partition(" / ")[2].rsplit("/", 1)[-1].lower())]
+        choices = sorted(label for label in candidates if _ROUTE.fullmatch(label))
         chosen = choices[0] if len(choices) == 1 else None
-        if len(choices) > 1:
+        # A filtered competitor blocks version selection without becoming an option.
+        if len(choices) > 1 and len(choices) == len(candidates):
             chosen = _latest_codex_route(pool, choices, role)
         if chosen is not None:
             reviewers.append(dict(role=role, model=chosen, brief=brief))
