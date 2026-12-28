@@ -53,10 +53,36 @@ _OWNER_REVERT = re.compile(
 _OWNER_DOCUMENT = re.compile(r"\b(?:" + "|".join(DOCUMENTS) + r")\b", re.IGNORECASE)
 _OWNER_DOCUMENT_TARGET = re.compile(
     r"[ \t]+(?:(?:документ|(?:the[ \t]+)?document)[ \t]+)?"
-    r"(?P<name>" + "|".join(DOCUMENTS) + r")(?=$|[ \t\r\n.,:;!])",
+    r"(?P<name>" + "|".join(DOCUMENTS) + r")(?=$|[\s.,:;!(—–/])",
     re.IGNORECASE,
 )
-_ALTERNATIVE_TARGET = re.compile(r"\s*(?:[,;:]\s*)?(?:or|или)\b", re.IGNORECASE)
+_ALTERNATIVE_TARGET = re.compile(r"[^\w/]*(?:(?:or|или|либо)\b|/)", re.IGNORECASE)
+_OWNER_WITHDRAWAL = re.compile(
+    r"(?:^|[\r\n.,;:!?—–(])[^\S\r\n]*(?:(?:но|только|but|however)\s+)?"
+    r"(?:не\s+(?:сейчас|надо|нужно|делай|трогай)|пока\s+не|отмена|отмени|"
+    r"не\s+(?:меняй|изменяй|правь|переписывай|обновляй|заменяй|откатывай|восстанавливай)"
+    r"(?:\s+(?:его|это|документ|ничего)|(?=\s*(?:$|[.!?;])))|"
+    r"not\s+(?:now|yet)|never\s+mind|cancel|"
+    r"(?:do\s+not|don['’]t)\s+(?:proceed|(?:edit|change|rewrite|update|replace|touch|restore|revert)"
+    r"(?:\s+(?:it|this|anything)|(?=\s*(?:$|[.!?;])))))\b",
+    re.IGNORECASE,
+)
+
+
+def _owner_instruction(prompt, quote, instruction, document=None):
+    command = prompt.lstrip()
+    verb = instruction.match(command)
+    if quote != prompt or verb is None:
+        return False
+    if document is None:
+        return True
+    target = _OWNER_DOCUMENT_TARGET.match(command, verb.end())
+    if target is None or target["name"].upper() != document:
+        return False
+    tail = command[target.end():]
+    return (_OWNER_DOCUMENT.search(tail) is None
+            and _ALTERNATIVE_TARGET.match(tail) is None
+            and _OWNER_WITHDRAWAL.search(tail) is None)
 
 
 def _json(value):
@@ -761,6 +787,14 @@ class PersonaTurn:
         if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 1024 or "\x00" in reason:
             return _status("invalid")
         reason = reason.replace("\r\n", "\n").replace("\r", "\n").strip()
+        revert = action == "persona_revert"
+        shared_context = document != "PROJECT" and (self.history_read or self.project_read)
+        needs_owner = revert or document == "USER" or shared_context
+        if needs_owner and not _owner_instruction(
+            self.chat.prompt, args.get("quote"), _OWNER_REVERT if revert else _OWNER_UPDATE,
+            document if revert or shared_context else None,
+        ):
+            return _status("owner_instruction_required")
         if action == "persona_edit":
             if not isinstance(args["text"], str):
                 return _status("invalid")
@@ -781,15 +815,10 @@ class PersonaTurn:
             text = selected["entry"]["text"]
             operation = self.center.persona.revert
             proposed = dict(target_revision=target)
-        revert = action == "persona_revert"
-        shared_context = document != "PROJECT" and (self.history_read or self.project_read)
-        needs_owner = revert or document == "USER" or shared_context
         if needs_owner:
             label = "Откат личной записи" if revert else "Изменение личной записи"
             status = await self._approve(
-                args, confirm, f"{label} {document}", base["text"], text, reason,
-                instruction=_OWNER_REVERT if revert else _OWNER_UPDATE,
-                document=document if revert or shared_context else None,
+                confirm, f"{label} {document}", base["text"], text, reason,
             )
             if status != "ok":
                 return _status(status)
@@ -824,21 +853,7 @@ class PersonaTurn:
         self.results[ref] = kind, value
         return dict(status="ok", ref=ref)
 
-    async def _approve(self, args, confirm, subject, current, proposed, reason, *,
-                       instruction=_OWNER_UPDATE, document=None):
-        prompt = self.chat.prompt
-        command = prompt.lstrip()
-        verb = instruction.match(command)
-        if args.get("quote") != prompt or verb is None:
-            return "owner_instruction_required"
-        if document:
-            target = _OWNER_DOCUMENT_TARGET.match(command, verb.end())
-            if target is None or target["name"].upper() != document:
-                return "owner_instruction_required"
-            tail = command[target.end():]
-            if (_ALTERNATIVE_TARGET.match(tail)
-                    or any(name.group().upper() == document for name in _OWNER_DOCUMENT.finditer(tail))):
-                return "owner_instruction_required"
+    async def _approve(self, confirm, subject, current, proposed, reason):
         if not self.current():
             return "stale"
         if confirm is None:
@@ -867,7 +882,9 @@ class PersonaTurn:
         previous = next((r for r in current["records"] if r["id"] == record_id), None)
         if record_id is not None and (not previous or previous["revision"] != args.get("expected_revision")):
             return _status("stale")
-        status = await self._approve(args, confirm, "Изменение записи знаний", _knowledge_preview(previous),
+        if not _owner_instruction(self.chat.prompt, args.get("quote"), _OWNER_UPDATE):
+            return _status("owner_instruction_required")
+        status = await self._approve(confirm, "Изменение записи знаний", _knowledge_preview(previous),
                                      _knowledge_preview(options), options["reason"])
         if status != "ok":
             return _status(status)

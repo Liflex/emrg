@@ -29,7 +29,9 @@ _OPERATIONS = {
     "switch": ("prepare", "apply", "restore"),
 }
 _OUTCOMES = ("success", "error", "timeout", "unavailable")
-SELF_CHECKS = ("usage_24h", "persona_history", "persona_revert")
+SELF_CHECKS = (
+    "usage_24h", "persona_history", "persona_revert", "reflection_off", "cancel_scope", "task_replay",
+)
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _ID = re.compile(r"[0-9a-f]{32}")
 _VERSION = re.compile(r"[0-9a-f]{7,64}")

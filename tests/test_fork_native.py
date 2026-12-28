@@ -182,7 +182,7 @@ def test_scheduled_context_is_private(desktop, monkeypatch):
         await asyncio.sleep(.02)
         assert seen[0][0] == "https://gamma.invalid/v1"
         assert "chat-only" not in seen[0][1] and seen[0][2] is None
-        assert seen[1][2] == {"memory": "chat-only"} and reflections == [True]
+        assert seen[1][2] == {"memory": "chat-only"} and reflections == []
         await desktop.llm.close()
     asyncio.run(exercise())
 

@@ -300,22 +300,9 @@ class DesktopServer(EmrgServer):
         return await super()._inject_pending_messages(session, messages)
 
     def _maybe_reflect_memory(self, *args, **kwargs):
-        if isinstance(self.llm, ReviewTurnClient):
-            return
-        # The upstream reflection loop dispatches tools outside the chat permission checks.
-        binding = _binding.get()
-        if (_scheduled.get() or _delegated.get() or private_turn.get() is not None
-                or binding and binding[0].kind == "codex"):
-            return
-        token = turn.set(None)
-        try:
-            if len(args) == 4 and args[3] is not None:
-                args = (*args[:3], [name for name in args[3] if name != "emrg_local"])
-            elif kwargs.get("tool_names") is not None:
-                kwargs["tool_names"] = [name for name in kwargs["tool_names"] if name != "emrg_local"]
-            super()._maybe_reflect_memory(*args, **kwargs)
-        finally:
-            turn.reset(token)
+        # All personal profiles use explicit notes and knowledge actions.
+        # The upstream hook can resend the exchange and dispatch tools after the turn.
+        return
 
     async def review_upstream(self, route, data, current):
         from emrg.protocol import TaskRequest
