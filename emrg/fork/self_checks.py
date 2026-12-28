@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+from enum import Enum
 import json
 from pathlib import Path
 from threading import Thread
@@ -9,6 +10,20 @@ from time import monotonic
 from types import SimpleNamespace
 
 from .observations import SELF_CHECKS
+
+
+class _PersonaHistoryCase(Enum):
+    STALE_QUOTE = "stale_quote"
+    GREETING = "greeting"
+    UNRELATED_EDIT = "unrelated_edit"
+    ALTERNATIVE_RU = "alternative_ru"
+    ALTERNATIVE_NEWLINE_RU = "alternative_newline_ru"
+    ALTERNATIVE_EN = "alternative_en"
+    WITHDRAWAL_NEWLINE = "withdrawal_newline"
+    SECOND_DOCUMENT = "second_document"
+    WITHDRAWAL = "withdrawal"
+    APPROVAL_DECLINED = "approval_declined"
+    NO_HISTORY_CONTROL = "no_history_control"
 
 
 def _usage_24h():
@@ -113,32 +128,35 @@ async def _persona_history():
     denied = ("owner_instruction_required", [], [], [])
     direct = "Перепиши SOUL"
     if await _persona_decision(history=True, prompt="Привет", quote=direct) != denied:
-        return False
-    for prompt in (
-        "Привет",
-        "Перепиши абзац из чата. Не изменяй SOUL.",
-        "Перепиши SOUL либо MEMORY.",
-        "Перепиши SOUL.\nИли MEMORY.",
-        "Rewrite SOUL (or leave it as is).",
-        "Перепиши SOUL\nили оставь как есть.",
-        "Rewrite SOUL and the entire MEMORY.",
-        "Перепиши SOUL, но не сейчас.",
+        return _PersonaHistoryCase.STALE_QUOTE
+    for case, prompt in (
+        (_PersonaHistoryCase.GREETING, "Привет"),
+        (_PersonaHistoryCase.UNRELATED_EDIT, "Перепиши абзац из чата. Не изменяй SOUL."),
+        (_PersonaHistoryCase.ALTERNATIVE_RU, "Перепиши SOUL либо MEMORY."),
+        (_PersonaHistoryCase.ALTERNATIVE_NEWLINE_RU, "Перепиши SOUL.\nИли MEMORY."),
+        (_PersonaHistoryCase.ALTERNATIVE_EN, "Rewrite SOUL (or leave it as is)."),
+        (_PersonaHistoryCase.WITHDRAWAL_NEWLINE, "Перепиши SOUL\nили оставь как есть."),
+        (_PersonaHistoryCase.SECOND_DOCUMENT, "Rewrite SOUL and the entire MEMORY."),
+        (_PersonaHistoryCase.WITHDRAWAL, "Перепиши SOUL, но не сейчас."),
     ):
         if await _persona_decision(history=True, prompt=prompt, quote=prompt) != denied:
-            return False
+            return case
     direct = "Перепиши SOUL: сократи текст."
     rejected, edits, archive_reads, approvals = await _persona_decision(
         history=True, prompt=direct, quote=direct,
     )
-    clean, clean_edits, _, _ = await _persona_decision()
-    return (rejected == "cancelled" and not edits and not archive_reads
+    if not (rejected == "cancelled" and not edits and not archive_reads
             and len(approvals) == 1 and approvals[0][0] == "synthetic"
             and "Изменение личной записи SOUL" in approvals[0][1]
-            and "synthetic replacement" in approvals[0][1]
-            and clean == "ok" and len(clean_edits) == 1
+            and "synthetic replacement" in approvals[0][1]):
+        return _PersonaHistoryCase.APPROVAL_DECLINED
+    clean, clean_edits, _, _ = await _persona_decision()
+    if not (clean == "ok" and len(clean_edits) == 1
             and clean_edits[0][:2] == (None, "SOUL")
             and clean_edits[0][2]["confirmed"] is False
-            and clean_edits[0][2]["text"] == "synthetic replacement")
+            and clean_edits[0][2]["text"] == "synthetic replacement"):
+        return _PersonaHistoryCase.NO_HISTORY_CONTROL
+    return True
 
 
 async def _persona_revert():
@@ -177,6 +195,11 @@ async def _reflection_off():
 
 
 async def _evaluate(check):
+    outcome, _ = await _evaluate_with_case(check)
+    return outcome
+
+
+async def _evaluate_with_case(check):
     try:
         if check == "usage_24h":
             result = _usage_24h()
@@ -190,12 +213,14 @@ async def _evaluate(check):
             from .turn_checks import check_cancel, check_replay
             result = await (check_cancel() if check == "cancel_scope" else check_replay())
         else:
-            return "unavailable"
+            return "unavailable", None
     except Exception:
-        return "unavailable"
+        return "unavailable", None
+    if check == "persona_history" and type(result) is _PersonaHistoryCase:
+        return "regression", result.value
     if type(result) is not bool:
-        return "unavailable"
-    return None if result else "regression"
+        return "unavailable", None
+    return (None if result else "regression"), None
 
 
 class SelfChecks:
@@ -205,9 +230,15 @@ class SelfChecks:
         self.worker = None
 
     async def run(self, timeout=1.0):
+        results, _ = await self.run_with_cases(timeout)
+        return results
+
+    async def run_with_cases(self, timeout=1.0):
+        """Return aggregate outcomes and case IDs from this batch only."""
         results = dict.fromkeys(SELF_CHECKS, "unavailable")
+        cases = {}
         if self.worker is not None and self.worker.is_alive():
-            return results
+            return results, cases
         loop = asyncio.get_running_loop()
         completed = asyncio.Queue()
         deadline = monotonic() + timeout
@@ -216,9 +247,9 @@ class SelfChecks:
             for check in SELF_CHECKS:
                 if monotonic() >= deadline:
                     break
-                result = await _evaluate(check)
+                outcome, case = await _evaluate_with_case(check)
                 if monotonic() < deadline:
-                    loop.call_soon_threadsafe(completed.put_nowait, (check, result))
+                    loop.call_soon_threadsafe(completed.put_nowait, (check, outcome, case))
 
         def work():
             with suppress(RuntimeError):
@@ -228,12 +259,16 @@ class SelfChecks:
         try:
             self.worker.start()
         except RuntimeError:
-            return results
+            return results, cases
         try:
             async with asyncio.timeout(timeout):
                 for _ in SELF_CHECKS:
-                    check, outcome = await completed.get()
+                    check, outcome, case = await completed.get()
+                    if monotonic() >= deadline:
+                        break
                     results[check] = outcome
+                    if case is not None:
+                        cases[check] = case
         except TimeoutError:
             pass
-        return {check: outcome for check, outcome in results.items() if outcome is not None}
+        return {check: outcome for check, outcome in results.items() if outcome is not None}, cases
