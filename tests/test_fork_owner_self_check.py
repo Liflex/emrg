@@ -7,6 +7,8 @@ import pytest
 
 from emrg.fork.owner import Chat, OwnerTool, private_turn, standalone, turn
 from emrg.session import stamped_user_text
+from tests.test_fork_persona_context import decision, desktop, event, stand
+from tests.test_fork_trees import repository
 
 
 COMMAND = "Проведи самопроверку EMRG"
@@ -61,9 +63,10 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
     assert engine.calls == 2
 
 
-def test_read_only_chat_accepts_the_model_facing_timestamp(tmp_path, engine):
+@pytest.mark.parametrize("sandbox", ["read-only", "workspace-write", "danger-full-access", None])
+def test_ordinary_chat_accepts_the_model_facing_timestamp(tmp_path, engine, sandbox):
     tool = OwnerTool(None, None)
-    chat = Chat("ordinary", tmp_path, COMMAND, {}, "current", sandbox="read-only")
+    chat = Chat("ordinary", tmp_path, COMMAND, {}, "current", sandbox=sandbox)
     quote = stamped_user_text(COMMAND, STAMP)
     assert quote == f"[2026-12-29 01:22] {COMMAND}"
     assert invoke(tool, chat, quote=quote) == {"status": "ok", "findings": {}}
@@ -71,10 +74,76 @@ def test_read_only_chat_accepts_the_model_facing_timestamp(tmp_path, engine):
     assert engine.calls == 1
 
 
-def test_timestamp_compatibility_requires_read_only_sandbox(tmp_path, engine):
+def test_diagnostic_turn_denies_all_other_emrg_local_actions(tmp_path, engine):
     chat = Chat("ordinary", tmp_path, COMMAND, {}, "current", sandbox="workspace-write")
-    assert invoke(OwnerTool(None, None), chat, quote=stamped_user_text(COMMAND, STAMP))["status"] == "clarify"
-    assert engine.calls == 0
+    tool = OwnerTool(None, None)
+    actions = tool.definition().parameters["properties"]["action"]["enum"]
+    for action in set(actions) - {"self_check", "list", "read"}:
+        assert invoke(tool, chat, action=action) == {"status": "denied"}
+
+
+def test_diagnostic_turn_is_read_only_through_the_native_loop(desktop, tmp_path, monkeypatch):
+    from emrg.fork.cards import Cards
+    from emrg.fork.instance import Runtime
+    from emrg.fork.trees import git
+    from emrg.server.daemon import resolve_client_tier
+
+    path = "emrg/fork/sample.py"
+    fix = f"Исправь {path}"
+    tool_results = []
+
+    def propose(quote):
+        return decision("propose", quote=quote, summary="Synthetic fix",
+                        edits=[dict(path=path, old="", new="value = 1")])
+
+    async def respond(request):
+        body = json.loads(request.content)
+        messages = body["messages"]
+        previous = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
+        if messages[-1]["role"] == "user":
+            return propose(fix if messages[-1]["content"].endswith(fix) else COMMAND)
+        if any(message["role"] == "user" and message["content"].endswith(fix) for message in messages):
+            tool_results.append(previous[-1])
+            return event("ok")
+        if len(previous) == 1:
+            displayed = next(message["content"] for message in reversed(messages) if message["role"] == "user")
+            assert displayed.startswith("[") and displayed.endswith(COMMAND)
+            return decision("self_check", quote=displayed)
+        if len(previous) == 2:
+            return decision("self_check", quote=COMMAND)
+        if len(previous) == 3:
+            return propose(COMMAND)
+        if len(previous) == 4:
+            return decision("list", path="owned")
+        if len(previous) == 5:
+            return decision("read", path="owned.py")
+        tool_results.extend(previous)
+        return event("ok")
+
+    runtime, session, _, run = stand(desktop, tmp_path, monkeypatch, respond)
+    assert resolve_client_tier(session, None) == "workspace-write"
+    assert runtime.persona.handle(dict(action="configure", enabled=False, rid="off"))["status"] == "ok"
+    basepath = tmp_path / "fixture"
+    basepath.mkdir()
+    runtime.repo, base = repository(basepath)
+    runtime.cards = Cards(runtime.db)
+    runtime.journal = SimpleNamespace(current=lambda: dict(bundle=base))
+    runtime.modules = SimpleNamespace(active=lambda: {})
+    runtime.context = lambda: Runtime.context(runtime)
+
+    async def exercise():
+        await run(prompt=COMMAND)
+        assert runtime.cards.all() == []
+        await run(prompt=fix, rid="explicit-fix")
+
+    asyncio.run(exercise())
+    assert [row["status"] for row in tool_results[:4]] == ["denied", "ok", "already_run", "denied"]
+    assert tool_results[4]["paths"] == ["owned.py"]
+    assert tool_results[5]["content"] == "original"
+    card, = runtime.cards.all()
+    assert tool_results[6]["id"] == card["id"]
+    assert card["authorized"] == [path] and card["checks"]["ok"] and not card["applications"]
+    assert git(runtime.repo, "rev-parse", "HEAD") == base and not (runtime.repo / path).exists()
 
 
 @pytest.mark.parametrize("prompt,overrides,expected", [

@@ -70,6 +70,20 @@ def test_real_persona_revert_detects_lost_completeness_check(monkeypatch):
     assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_revert": "regression"}
 
 
+def test_real_persona_history_detects_an_exact_quote_bypassing_approval(monkeypatch):
+    from emrg.fork.persona_context import PersonaTurn
+
+    original = PersonaTurn._approve
+
+    async def skip_approval(self, args, confirm, *fields, **options):
+        if self.history_read and args.get("quote") == self.chat.prompt:
+            return "ok"
+        return await original(self, args, confirm, *fields, **options)
+
+    monkeypatch.setattr(PersonaTurn, "_approve", skip_approval)
+    assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_history": "regression"}
+
+
 @pytest.mark.parametrize("bad", [None, "synthetic raw data", RuntimeError("synthetic details")])
 def test_bad_probes_are_unavailable_and_do_not_leak_details(monkeypatch, bad):
     def broken():
