@@ -215,22 +215,37 @@ class PersonaCenter:
             return snapshot
         return None
 
-    def begin(self, chat, session, route, alive):
+    def _private_view(self, session, route):
         # A first task creates its registered session before attaching the owner turn.
         if not self._exists():
             return None
+        sid = session.session_id
+        registered = self.runtime.session_cwd(sid)
+        if not registered or Path(registered).resolve(strict=True) != Path(session.cwd).resolve(strict=True):
+            return None
+        project = self.project(sid)
+        for scope in (project, None):
+            fingerprint = _fingerprint(route, scope)
+            view = self.persona.view(scope, route_fingerprint=fingerprint)
+            if view["status"] != "denied":
+                return project, scope, fingerprint, view
+        return None
+
+    def queues_private(self, session):
+        # Only the queue disposition is saved. The live turn takes a fresh view.
+        if not self._exists():
+            return False
         try:
-            registered = self.runtime.session_cwd(chat.sid)
-            if not registered or Path(registered).resolve(strict=True) != Path(session.cwd).resolve(strict=True):
+            return self._private_view(session, self.route(session.session_id)) is not None
+        except (OSError, ValueError, sqlite3.Error):
+            return False
+
+    def begin(self, chat, session, route, alive):
+        try:
+            selection = self._private_view(session, route)
+            if selection is None:
                 return None
-            project = self.project(chat.sid)
-            for scope in (project, None):
-                fingerprint = _fingerprint(route, scope)
-                view = self.persona.view(scope, route_fingerprint=fingerprint)
-                if view["status"] != "denied":
-                    break
-            else:
-                return None
+            project, scope, fingerprint, view = selection
             grant = None
             knowledge = {}
             route_revision = self.route_revision(chat.sid)

@@ -2659,6 +2659,7 @@ class EmrgServer:
         self, session: Session, *, request_id: str, prompt: str, sender: str,
         recipient: str, images=None, sandbox=None, tools=None,
         input_history: bool = True, wake: bool = False, host_input: bool = False,
+        private_queue: bool = False,
     ) -> dict:
         """The one place a letter enters an inbox — and, when waking, may start a turn.
 
@@ -2683,6 +2684,8 @@ class EmrgServer:
         }
         if host_input and input_history and getattr(self, "_note_links", False):
             row["owner_input"] = True
+            if private_queue:
+                row["private_queue"] = True
         appended = inbox_store.append_row(path, row)
         if not wake:
             return {"request_id": rid, "row": None, "queued": True, "appended": appended}
@@ -2735,8 +2738,8 @@ class EmrgServer:
         self._session_turn_task[session_id] = task
         return task
 
-    def _history_has_request_id(self, session: Session, request_id: str) -> bool:
-        """Whether the last 256 KB of the session's history holds that user message."""
+    def _history_has_request_id(self, session: Session, request_id: str, *, record_type=None) -> bool:
+        """Find a user message or a specified receipt type in the bounded history tail."""
         if not request_id:
             return False
         path = session._history_path
@@ -2760,8 +2763,8 @@ class EmrgServer:
                 continue
             if (
                 isinstance(record, dict)
-                and record.get("role") == "user"
                 and record.get("request_id") == request_id
+                and (record.get("type") == record_type if record_type else record.get("role") == "user")
             ):
                 return True
         return False

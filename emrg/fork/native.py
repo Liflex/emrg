@@ -34,7 +34,9 @@ _reviewing = ContextVar("reviewing_original", default=False)
 _workspace = ContextVar("native_workspace", default=None)
 _read_episode = ContextVar("liflex_read_episode", default=None)
 _persona_socket = ContextVar("liflex_persona_socket", default=None)
+_private_queue_turn = ContextVar("liflex_private_queue_turn", default=False)
 _delegated = ContextVar("liflex_delegated", default=False)
+_PRIVATE_QUEUE_CANCELLED = "private_queue_cancelled"
 _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
 
@@ -196,7 +198,7 @@ class DesktopServer(EmrgServer):
         return protected
 
     async def _inject_pending_messages(self, session, messages):
-        if private_turn.get() is not None:
+        if private_turn.get() is not None or _private_queue_turn.get():
             return 0, False
         return await super()._inject_pending_messages(session, messages)
 
@@ -462,6 +464,12 @@ class DesktopServer(EmrgServer):
                 await client.close()
 
     def _inbox_offer(self, session, **kwargs):
+        if kwargs.get("host_input") and kwargs.get("input_history", True):
+            center = getattr(self.runtime, "persona", None)
+            kwargs["private_queue"] = (
+                self._history_has_request_id(session, kwargs["request_id"], record_type=_PRIVATE_QUEUE_CANCELLED)
+                or bool(center and center.queues_private(session))
+            )
         result = super()._inbox_offer(session, **kwargs)
         row = result.get("row")
         if row and result["appended"] and row["request_id"] == result["request_id"]:
@@ -470,7 +478,7 @@ class DesktopServer(EmrgServer):
 
     @staticmethod
     def _separate_turn(row):
-        return standalone(row.get("prompt") or "")
+        return row.get("private_queue") is True or standalone(row.get("prompt") or "")
 
     @staticmethod
     def _take_local_reply():
@@ -484,11 +492,13 @@ class DesktopServer(EmrgServer):
         req.owner_input = (row.get("owner_input") is True and row.get("input_history") is True
                            and row.get("sender") == self._host_sender_address())
         req.immediate_owner_input = bool(row.get("immediate_owner_input"))
+        req.private_queue = row.get("private_queue") is True
         return req
 
     def _remember_owner_connection(self, session, request_id, ws):
         # Runtime-only. A reconstructed or replayed request cannot inherit this grant.
-        if self._history_has_request_id(session, request_id):
+        if (self._history_has_request_id(session, request_id)
+                or self._history_has_request_id(session, request_id, record_type=_PRIVATE_QUEUE_CANCELLED)):
             return
         self._owner_connections[(session.dir_path, request_id)] = ws
         if len(self._owner_connections) > 2048:
@@ -496,30 +506,32 @@ class DesktopServer(EmrgServer):
 
     def _prompt_log_preview(self, req):
         center = getattr(self.runtime, "persona", None)
-        if center and getattr(req, "owner_input", None) is True and center.is_enabled():
+        if getattr(req, "private_queue", False) or (
+                center and getattr(req, "owner_input", None) is True and center.is_enabled()):
             return "[личный запрос]"
         return super()._prompt_log_preview(req)
 
     def _start_turn(self, session, req, ws=None, *, scheduled_route=None):
         # A queued inbox entry is a new turn even when its predecessor wakes it.
-        route = scheduled_route or self._route(session.session_id)
-        client = route.client(self.runtime.profiles)
+        remembered = self._owner_connections.pop((session.dir_path, req.id), None)
+        orphaned = getattr(req, "private_queue", False) and remembered not in self._all_connections
+        route = None if orphaned else scheduled_route or self._route(session.session_id)
+        client = route.client(self.runtime.profiles) if route else None
         if review := _reviewing.get():
             from .upstream_agent import ReviewClient
             client = review["client"] = ReviewClient(client, review["current"])
         activity = self.runtime.activity
         ticket = activity.enter("upstream_review" if _reviewing.get() else "chat", self._hold)
-        token = _binding.set((route, client))
+        token = _binding.set((route, client) if route else None)
         scheduled = _scheduled.set(scheduled_route is not None)
         private = private_turn.set(None)
         owner = turn.set(None)
         episode = _read_episode.set(None)
-        remembered = self._owner_connections.pop((session.dir_path, req.id), None)
         # A queued owner's request is bound to the connection that submitted it,
         # never to a different connection that happened to wake the inbox.
         socket = _persona_socket.set(remembered)
         try:
-            if not scheduled_route and getattr(req, "owner_input", True):
+            if not orphaned and not scheduled_route and getattr(req, "owner_input", True):
                 req.sandbox = resolve_client_tier(session, req.sandbox)
                 brief = None
                 if getattr(req, "owner_input", None) is True and not session.depth and not _delegated.get():
@@ -563,7 +575,8 @@ class DesktopServer(EmrgServer):
             task = super()._start_turn(session, req, ws)
         except BaseException:
             activity.leave(ticket)
-            asyncio.create_task(client.close())
+            if client is not None:
+                asyncio.create_task(client.close())
             raise
         finally:
             _persona_socket.reset(socket)
@@ -585,7 +598,8 @@ class DesktopServer(EmrgServer):
                 reflection = self._memory_tasks.get(session.session_id)
                 if reflection:
                     await asyncio.gather(reflection, return_exceptions=True)
-                await client.close()
+                if client is not None:
+                    await client.close()
             finally:
                 activity.leave(ticket)
         task.add_done_callback(lambda _: asyncio.create_task(finish()))
@@ -593,6 +607,9 @@ class DesktopServer(EmrgServer):
         return task
 
     async def _run_tool_loop_locked(self, req, ws, session, cancel_event=None, allow_tools=True):
+        if getattr(req, "private_queue", False) and _persona_socket.get() not in self._all_connections:
+            await super()._run_tool_loop_locked(req, ws, session, cancel_event, allow_tools)
+            return
         async with self._bind(session):
             chat = turn.get()
             origin = _persona_socket.get()
@@ -626,6 +643,36 @@ class DesktopServer(EmrgServer):
                 private.clear()
                 _binding.reset(binding)
                 private_turn.reset(policy)
+
+    async def _run_tool_loop(self, req, ws, session, cancel_event=None, allow_tools=True):
+        if not getattr(req, "private_queue", False):
+            return await super()._run_tool_loop(req, ws, session, cancel_event, allow_tools)
+        if _persona_socket.get() not in self._all_connections:
+            receipt = {"type": _PRIVATE_QUEUE_CANCELLED, "request_id": req.id}
+            if not self._history_has_request_id(session, req.id, record_type=_PRIVATE_QUEUE_CANCELLED):
+                session.append_message(receipt)
+            removed = self._inbox_remove(session, req.id)
+            if not removed and cancel_event is not None:
+                # If the row cannot be removed, prevent the wrapper from starting it again.
+                cancel_event.set()
+            sid = session.session_id
+            await self._broadcast(sid, {
+                "error": "Личный запрос отменён: исходное соединение с чатом закрыто.",
+                "session_id": sid, "request_id": req.id,
+            })
+            await self._broadcast(sid, {
+                "request_id": req.id, "session_id": sid, "content": "", "done": True, "cancelled": True,
+            })
+            if removed:
+                await self._broadcast_inbox(session)
+            return
+        # A live request can use the current ordinary route after opt-out or a model change.
+        # It still owns a separate turn and may not absorb the following letters.
+        isolated = _private_queue_turn.set(True)
+        try:
+            return await super()._run_tool_loop(req, ws, session, cancel_event, allow_tools)
+        finally:
+            _private_queue_turn.reset(isolated)
 
     async def _handle_compact(self, session, ws):
         center = getattr(self.runtime, "persona", None)
