@@ -30,6 +30,11 @@ _TEAM = re.compile(
     r"покажи|прочитай|открой|show|read|open) (?:(?:навык|skill) )?)?"
     r"(?:AI TEAM|`AI TEAM`|«AI TEAM»)(?: (?:для|for) (?P<subject>[^\r\n]{1,500}))?", re.I,
 )
+_TEAM_COMMAND = re.compile(
+    r"(?:запусти AI TEAM|задействуй AI TEAM|AI TEAM задействуй) для(?:[ \t]+|$)",
+    re.I,
+)
+_TEAM_EXTERNAL = re.compile(r"\b(?:через|в|via|in) (?:external )?Herdr\b", re.I)
 _HERDR = re.compile(
     r"(?:(?:покажи|используй|подключи|созови|запусти|show|use|connect(?: to)?|"
     r"run|convene) )?(?:(?:внешн(?:ий|юю)|external) )?"
@@ -45,6 +50,23 @@ _ROUTE = re.compile(
     r"[a-zA-Z0-9_-]{1,48} / (?:[a-zA-Z0-9][a-zA-Z0-9._-]{0,40}/){0,2}"
     r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}"
 )
+
+
+def team_brief(prompt):
+    """Only an imperative at the start of the actual owner message is a command."""
+    match = _TEAM_COMMAND.match(prompt) if isinstance(prompt, str) else None
+    return prompt[match.end():].strip() if match else None
+
+
+def team_brief_error(brief):
+    if _TEAM_EXTERNAL.search(brief):
+        return "Запрошен внешний Herdr."
+    if (not brief or len(brief) > 4000 or _LOCAL_PATH.search(brief)
+            or re.search(r"https?://|\[📄|[\w.+-]+@[\w.-]+\.[a-z]{2,}", brief, re.I)
+            or any(ord(char) < 32 and char not in "\r\n\t" for char in brief)
+            or redact_string(brief) != brief):
+        return "Вставьте краткое синтетическое задание прямо в сообщение, без вложений, путей и секретов."
+    return ""
 
 
 def _portable_name(name):
@@ -66,9 +88,11 @@ def request(action, quote, prompt, name):
             return "external"
         if match := _TEAM.fullmatch(command):
             subject = match["subject"] or ""
-            if re.search(r"\b(?:через|в|via|in) (?:external )?Herdr\b", subject, re.I):
+            if _TEAM_EXTERNAL.search(subject):
                 return "external"
-            return "team_review" if match["run"] and subject else "team"
+            return "team_review" if team_brief(prompt) else "team"
+        if team_brief(prompt):
+            return "team_review"
         return None
     if not _portable_name(name) or not (prefix := _READ.match(command)):
         return None
@@ -179,10 +203,9 @@ def read_skill(name):
     return dict(status="unavailable")
 
 
-def ai_team(pool, *, review_requested=False):
-    """Describe the native workflow. Model IDs come only from this turn's pool."""
+def team_reviewers(pool):
     roles = {
-        "SOL": "Проверь контракт, граничные случаи и регрессии. Укажи факты и пути относительно проекта.",
+        "SOL": "Проверь контракт, граничные случаи и регрессии. Укажи факты из задания.",
         "ASTRA": "Независимо проверь изоляцию, отказы и пробелы в доказательствах. Укажи способы проверки.",
     }
     reviewers = []
@@ -195,21 +218,20 @@ def ai_team(pool, *, review_requested=False):
         else:
             reviewers.append(dict(role=role, status="ambiguous" if choices else "unavailable",
                                   choices=choices[:5], truncated=len(choices) > 5))
+    return reviewers
+
+
+def ai_team(pool, *, review_requested=False):
+    """Describe the native workflow. Model IDs come only from this turn's pool."""
     return dict(
-        status="workflow", name=AI_TEAM, tool="subagent", reviewers=reviewers, reviews_run=0,
+        status="workflow", name=AI_TEAM, tool="subagent", reviewers=team_reviewers(pool), reviews_run=0,
         review_requested=review_requested,
         guidance=[
             "Встроенный процесс EMRG. В автономном EMRG подключение к Herdr отсутствует.",
-            "Показ плана не запускает ревью. Продолжай лишь при review_requested=true и только "
-            "из обычного чата с режимом «Только чтение» и доступным штатным subagent.",
-            "Перед запуском уточни недостающую или неоднозначную роль. Используй точное "
-            "имя «провайдер / модель» из пула. Не подставляй другую модель или модель чата.",
-            "Запускай по одной подзадаче с отдельным заданием для каждой роли. Передавай только "
-            "согласованные обезличенные выдержки или синтетические данные и одну редакцию. "
-            "Исключи профили, содержимое навыков, историю чата и вывод другого рецензента.",
-            "Рецензенты читают материалы, не меняют файлы и не делегируют. "
-            "Не запускай CLI, внешних агентов или подзадачи из личных, фоновых и дочерних сеансов.",
-            "Назови фактически ответивших рецензентов и только полученные выводы. "
-            "Отметь отсутствующие ответы, пределы проверки и расхождения. Решение принимает владелец.",
+            "Показ плана не запускает ревью. Для запуска владелец отправляет отдельное сообщение "
+            "«Запусти AI TEAM для <синтетическое задание>» в обычном чате в режиме «Только чтение».",
+            "EMRG запускает выбранные SOL и ASTRA напрямую. Не вызывай подзадачи по результату чтения навыка.",
+            "Каждый рецензент получает только задание и свою роль. Файлы, инструменты и история недоступны.",
+            "EMRG показывает ответы и отказы каждой модели. Решение принимает владелец.",
         ],
     )

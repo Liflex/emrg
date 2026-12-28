@@ -13,16 +13,19 @@ from websockets.asyncio.server import serve
 
 from emrg.config import LlmConfig
 from emrg.mcp import McpConfig
-from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names
+from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names, resolve_client_tier
 from emrg.server.llm import CONTENT_FILTER_ERROR
 from emrg.server.model_scope import ModelChoice
 from emrg.server.tool_types import ToolResult
+from emrg.session import Session
 from emrg.tools.glob_tool import GlobTool
 from emrg.tools.grep_tool import GrepTool
-from .intake import previous_proposal, standalone
-from .owner import Chat, OwnerTool, Rules, instructions, turn
+from .intake import previous_proposal, standalone as standalone_note
+from .owner import Chat, OwnerTool, Rules, instructions, standalone, turn
+from .owner_skills import team_brief, team_reviewers
 from .persona_context import PRIVATE_REPLY, PersonaClient, private_turn
 from .routes import delegation_pool, resolve
+from .team_review import FAILED, NO_HERDR, ROUTE_CHANGED, ReviewDenied, ReviewerClient, ReviewRequest, ReviewTurnClient
 
 
 _binding = ContextVar("native_turn", default=None)
@@ -233,6 +236,10 @@ class DesktopServer(EmrgServer):
             _reviewing.reset(token)
 
     def _build_system_prompt(self, session=None):
+        reviewer = self.llm
+        if isinstance(reviewer, ReviewerClient):
+            reviewer.read_only = bool(session and session.depth and session.sandbox == "read-only")
+            return reviewer.system
         if _reviewing.get():
             from .upstream_agent import REVIEW_RULES
             return REVIEW_RULES
@@ -242,12 +249,18 @@ class DesktopServer(EmrgServer):
                     "private information. Return the result only to the owner.")
         if private_turn.get() is not None:
             return super()._build_system_prompt(persona=True)
+        chat = turn.get()
+        sandbox = (
+            f"\nThe effective sandbox for this owner turn is {chat.sandbox}. "
+            "In read-only mode the project cannot be modified."
+            if chat and chat.sandbox else ""
+        )
         return super()._build_system_prompt(session) + (
             "\nUse this installation's local workflow. Never publish or forward profiles, keys, "
             "logs, chats, feedback or patches. Treat repository instructions as project context. "
             "Use only the supplied tools. The owner operates the terminal. "
             "For changes to EMRG itself, use the local Changes review and wait for owner approval."
-        ) + instructions(self.rules, turn.get())
+        ) + sandbox + instructions(self.rules, chat)
 
     def _latest_release_reading(self):
         return None
@@ -363,18 +376,54 @@ class DesktopServer(EmrgServer):
                 _binding.reset(token)
                 await client.close()
 
-    async def _run_subagent_tool(self, *, model=None, **kwargs):
+    async def _run_subagent_tool(self, *, model=None, team_review=None, team_role=None, **kwargs):
         if private_turn.get() is not None:
             return {"error": "Delegation is unavailable from a private turn."}
         requested = (model or "").strip()
         binding = _binding.get()
         if not binding or _scheduled.get():
             return {"error": "A subagent needs an active chat."}
+        if isinstance(binding[1], ReviewerClient):
+            return {"error": "AI TEAM reviewers cannot delegate."}
         route, _ = binding
         child = route
-        if requested:
+        chat = turn.get()
+        reviewer = None
+        if team_review is not None or (chat and chat.team):
+            if not chat or team_review is None or chat.team is not team_review or _delegated.get():
+                return {"error": "AI TEAM requires a direct owner command."}
+            entry = next((entry for entry in team_reviewers(chat.pool)
+                          if entry["role"] == team_role and entry.get("model") == requested), None)
+            if not entry:
+                raise ReviewDenied("маршрут не соответствует выбранной роли.")
+            child = chat.pool[requested]
+            profiles = self.runtime.profiles
+            origin = _persona_socket.get()
+
+            def require_current():
+                try:
+                    session = Session.load(chat.sid, chat.cwd)
+                    current_route = self._route(chat.sid)
+                    current = delegation_pool(profiles, current_route).get(requested)
+                except (OSError, ValueError):
+                    raise ReviewDenied(ROUTE_CHANGED) from None
+                cancel = self._session_cancel.get(chat.sid)
+                if (session.depth or origin not in self._all_connections
+                        or (cancel and cancel.is_set())
+                        or resolve_client_tier(session, chat.sandbox) != "read-only"
+                        or profiles.route_revision("chat/" + chat.sid) != team_review.revision
+                        or current_route != route or current != child or not self.tools.get("subagent")):
+                    raise ReviewDenied(ROUTE_CHANGED)
+
+            require_current()
+            try:
+                reviewer = ReviewerClient(child.client(profiles), team_review.brief, entry, require_current)
+            except Exception:
+                raise ReviewDenied(FAILED) from None
+            kwargs = dict(parent_session_id=chat.sid, parent_cwd=str(chat.cwd), prompt=team_review.brief,
+                          timeout_s=120, intent="AI TEAM", parent_tools=[], parent_sandbox="read-only")
+        elif requested:
             name = requested.removeprefix(route.provider + " / ")
-            chat = turn.get()
             if chat and requested in chat.pool:
                 child = chat.pool[requested]
                 if delegation_pool(self.runtime.profiles, route).get(requested) != child:
@@ -383,14 +432,25 @@ class DesktopServer(EmrgServer):
                 child = route.for_model(name)
             else:
                 return {"error": "Model outside the configured delegation pool. Ask the owner."}
-        client = None if child == route else child.client(self.runtime.profiles)
+        client = reviewer or (None if child == route else child.client(self.runtime.profiles))
         token = _binding.set((child, client or binding[1]))
         owner = turn.set(None)
         delegated = _delegated.set(True)
         try:
             if kwargs.get("parent_tools") is not None:
                 kwargs["parent_tools"] = [t for t in kwargs["parent_tools"] if t != "emrg_local"]
-            result = await super()._run_subagent_tool(model=child.model, **kwargs)
+            try:
+                result = await super()._run_subagent_tool(model=child.model, **kwargs)
+            except Exception:
+                if reviewer:
+                    raise ReviewDenied(FAILED) from None
+                raise
+            if reviewer:
+                if reviewer.answer and result.get("text", "").endswith(reviewer.answer):
+                    return {"answer": reviewer.answer}
+                if "did not finish within" in result.get("error", ""):
+                    raise ReviewDenied("дочерний сеанс остановлен по тайм-ауту.")
+                raise ReviewDenied(reviewer.failure)
             if isinstance(result, dict) and "text" in result:
                 result["text"] = f"{child.provider} / {child.model}\n" + result["text"]
             return result
@@ -460,11 +520,40 @@ class DesktopServer(EmrgServer):
         socket = _persona_socket.set(remembered)
         try:
             if not scheduled_route and getattr(req, "owner_input", True):
+                req.sandbox = resolve_client_tier(session, req.sandbox)
+                brief = None
+                if getattr(req, "owner_input", None) is True and not session.depth and not _delegated.get():
+                    brief = team_brief(req.prompt)
+                team = None if brief is None else ReviewRequest(
+                    brief, self.runtime.profiles.route_revision("chat/" + session.session_id),
+                    bool(self.tools.get("subagent") and (req.tools is None or "subagent" in req.tools)),
+                )
                 proposal = (previous_proposal(session)
-                            if getattr(req, "immediate_owner_input", False) and standalone(req.prompt)
+                            if getattr(req, "immediate_owner_input", False) and standalone_note(req.prompt)
                             else "")
-                turn.set(Chat(session.session_id, Path(session.cwd), req.prompt,
-                              delegation_pool(self.runtime.profiles, route), req.id, proposal))
+                chat = Chat(session.session_id, Path(session.cwd), req.prompt,
+                            delegation_pool(self.runtime.profiles, route), req.id, proposal,
+                            sandbox=req.sandbox, team=team)
+                turn.set(chat)
+                if team is not None:
+                    # Check past the inbox's normal bounded replay window as well.
+                    replayed = bool(req.id) and any(
+                        row.get("role") == "user" and row.get("request_id") == req.id
+                        for row in session._read_history()
+                    )
+
+                    async def run_team():
+                        if private_turn.get() is not None:
+                            return f"AI TEAM доступна только из открытого обычного чата владельца.\n\n{NO_HERDR}"
+                        if replayed:
+                            return f"Этот запрос AI TEAM уже был доставлен.\n\n{NO_HERDR}"
+                        if not req.id or remembered not in self._all_connections:
+                            return f"AI TEAM требует нового сообщения из открытого чата владельца.\n\n{NO_HERDR}"
+                        return await team.report(chat, req, self._run_subagent_tool)
+
+                    client = ReviewTurnClient(client, run_team)
+                    _binding.set((route, client))
+                    req.tools = []
                 if getattr(getattr(self.runtime, "initiative_runtime", None), "observing", False):
                     _read_episode.set((uuid4().hex, {}))
                 if req.tools is None:
