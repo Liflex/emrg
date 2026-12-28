@@ -113,6 +113,14 @@ def test_earlier_history_cannot_be_promoted_across_projects(desktop, tmp_path, m
     ("history", "Перепиши MEMORY", "Перепиши MEMORY", None, "owner_instruction_required"),
     ("history", "Откати SOUL", "Откати SOUL", None, "owner_instruction_required"),
     ("history", "Перепиши SOUL", "Перепиши SOUL.", None, "owner_instruction_required"),
+    ("history", "Перепиши абзац из чата. Не изменяй SOUL.",
+     "Перепиши абзац из чата. Не изменяй SOUL.", None, "owner_instruction_required"),
+    ("history", "Rewrite the chat paragraph about SOUL.",
+     "Rewrite the chat paragraph about SOUL.", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL or MEMORY.", "Rewrite SOUL or MEMORY.", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL. Do not edit SOUL.",
+     "Rewrite SOUL. Do not edit SOUL.", None, "owner_instruction_required"),
+    ("history", "Please rewrite the document SOUL.", "Please rewrite the document SOUL.", False, "cancelled"),
 ])
 def test_shared_edit_requires_matching_instruction_and_approval(
     desktop, tmp_path, monkeypatch, source, prompt, quote, approval, status,
@@ -153,6 +161,8 @@ def test_shared_edit_requires_matching_instruction_and_approval(
     ("Synthetic current", "Откати SOUL", False, False, "cancelled"),
     ("Synthetic current", "Откати SOUL", False, True, "ok"),
     ("Synthetic current", "Hello", False, None, "owner_instruction_required"),
+    ("Synthetic current", "Откати правку в чате. Не восстанавливай SOUL.", False, None, "owner_instruction_required"),
+    ("Synthetic current", "Restore the document SOUL", False, False, "cancelled"),
 ])
 def test_model_revert_requires_complete_current_document_and_exact_preview(
     desktop, tmp_path, monkeypatch, current, prompt, read_full, approval, status,

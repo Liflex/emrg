@@ -33,6 +33,7 @@ _SELF_CHECK_PATHS = {
     "persona_revert": ("emrg/fork/persona_context.py",),
 }
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
+_SELF_CHECK_ACTIONS = ("self_check", "list", "read")
 
 
 def _is_self_check_command(prompt):
@@ -117,7 +118,8 @@ def instructions(rules, chat):
         "without the displayed timestamp or any other metadata. "
         "It runs three synthetic checks locally. If unclear, ask the owner for a direct command. "
         "For findings, use emrg_local read on the listed tracked source paths to investigate. "
-        "Use propose only if the owner explicitly requests a change. Diagnose the production behavior "
+        "Only self_check, list and read are available through emrg_local for that command. "
+        "Use propose on a separate, explicit change request. Diagnose the production behavior "
         "without patching tests just to pass. Report unavailable checks and uncertainty. "
         "Never retry automatically, enable observations, or treat a finding as approval. "
         "When asked about upstream EMRG, inspect emrg_local upstream_status. Use upstream with "
@@ -184,7 +186,7 @@ class OwnerTool:
                 "chat messages or a customized PROJECT excerpt, or requesting PROJECT, needs owner confirmation. "
                 "Include the complete current owner instruction as quote. "
                 "Shared edits in that context and all reverts must explicitly name the "
-                "target as the first document named, e.g. «Перепиши SOUL» or «Откати SOUL». "
+                "target directly after the command verb, e.g. «Перепиши SOUL» or «Откати SOUL». "
                 "The owner_instruction_required status means the instruction or exact quote is missing or mismatched. "
                 "The cancelled status means approval did not occur. "
                 "Use the status from the tool to report success. A stale turn requires a new owner message." + knowledge,
@@ -248,7 +250,7 @@ class OwnerTool:
         # Round-trip the 16 characters inside the display brackets. The quote
         # supplies formatting only. Authority stays with the original prompt.
         matches_quote = quote == chat.prompt or (
-            chat.sandbox == "read-only" and isinstance(quote, str)
+            isinstance(quote, str)
             and quote == stamped_user_text(chat.prompt, quote[1:17])
         )
         if not _is_self_check_command(chat.prompt) or not matches_quote:
@@ -275,12 +277,14 @@ class OwnerTool:
         return dict(status="findings" if findings else "ok", findings=findings)
 
     async def run(self, chat, args):
+        action = args.get("action")
         private = private_turn.get()
+        if _is_self_check_command(chat.prompt) and (private is not None or action not in _SELF_CHECK_ACTIONS):
+            return dict(status="denied")
         if private is not None:
             if chat is not private.chat or args.get("action") in ("self_check", *owner_skills.ACTIONS):
                 return dict(status="denied")
             return await private.execute(args.get("ref"), self.confirm)
-        action = args["action"]
         if action == "self_check":
             return await self._run_self_check(chat, args)
         if action in owner_skills.ACTIONS:

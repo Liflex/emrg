@@ -187,9 +187,9 @@ generation. A stale generation cannot authorize another switch or review action.
 `emrg_local self_check` accepts `action` and `quote`. Quote the full current command
 in ordinary owner chat without display metadata. The host validates the original
 `chat.prompt` against the standalone command grammar, for example
-`Проведи самопроверку EMRG` or `Разбери диагностику EMRG`. In a read-only turn the
-quote can also include one valid `[YYYY-MM-DD HH:MM] ` display prefix. Its timestamp
-is formatting metadata. The remaining quote must match the current message exactly.
+`Проведи самопроверку EMRG` or `Разбери диагностику EMRG`. The quote can also
+include one valid `[YYYY-MM-DD HH:MM] ` display prefix in any owner sandbox.
+Its timestamp is formatting metadata. The remaining quote must match the current message exactly.
 Indirect requests require clarification. Private, delegated, scheduled and reflection
 turns cannot run it.
 It lazily runs the three built-in synthetic checks for the 24-hour usage window,
@@ -198,9 +198,9 @@ logs, chat history or observation settings. It reports `ok` for an empty failure
 map and returns only allowlisted `regression` or `unavailable` findings with fixed
 tracked source paths. An engine error or unexpected result yields `unavailable`.
 Each turn can start one run. A new explicit command requests a fresh run.
-The model may investigate the fixed paths with `read` and report uncertainty.
-Only an explicit change request permits `propose`, and applying it still needs
-the owner's local decision.
+The entire diagnostic turn allows only `self_check`, `list` and `read` through
+`emrg_local`. The model may investigate the fixed paths and report uncertainty.
+A separate explicit change request permits `propose`. Applying it needs the owner's local decision.
 
 The delegation_rules table stores scoped natural-language preferences. The model
 interprets intent, asks about uncertainty and can update a preference in conversation.
@@ -408,6 +408,8 @@ HTTP-режим резервирует один вызов и верхнюю о�
 Для полной замены модель должна получить всю текущую редакцию из карты или адресного чтения в этом же ходе. При одной выдержке операция возвращает `incomplete_document`. Длинный документ можно целиком править в панели владельца. Панель показывает действующую унаследованную самоправку. Её отзыв проверяет окно, область, получателя и поколение, снимает только право самоправки и обновляет поколение согласия. Делегированные ходы обходятся без вспомогательной рефлексии памяти.
 
 Если личный ход получает более ранние реплики чата или читает содержимое PROJECT, изменение общих SOUL, USER, MEMORY и TOOLS требует текущей команды с именем документа, её точной цитаты и подтверждения владельца в исходном окне. Это относится и к короткому продолжению предыдущего личного ответа. Для модельного отката также нужна полная текущая редакция в этом ходе. Любой такой откат требует явной команды с именем документа и подтверждения точного архивного текста в диалоге. При неподходящей команде или цитате инструмент возвращает `owner_instruction_required` без диалога. Панель и подтверждение допуска предупреждают, что ввод сохраняется и может перейти к другой выбранной модели.
+
+В этих командах имя целевого документа следует сразу за глаголом поручения, с необязательным словом «документ». Например, «Перепиши SOUL» или «Откати документ SOUL». При неоднозначной цели инструмент возвращает `owner_instruction_required`.
 
 `knowledge.py` разделяет локальное хранилище (`json` или `sqlite`) и подбор (`terms` или `cosine`). Владелец может читать и править записи при отключённой выдаче модели. Отдельный допуск модели к поиску связывает получателя, область, ревизию маршрутизации, поколение центра и запуска, экземпляр контроллера. После перезапуска контроллера допуск нужно выдать снова. Допуск общей области не даёт проектных знаний. Настройка или перенос адаптера меняет поколение поиска, прерывает старые операции и сохраняет допуск, если его привязка совпадает. Запись хранит источник, редакцию, причину и связь замещения. Устаревшие, удалённые и просроченные записи исключаются из текущей выдачи, а действующие противоречия видны как конфликт. Успешный подбор или краткое продолжение ответа, основанного на подборе, блокирует модельные записи в этом ходе. Результат с его происхождением остаётся внутри частного хода. Явные правки владельца в локальной панели доступны.
 

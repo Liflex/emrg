@@ -51,6 +51,12 @@ _OWNER_REVERT = re.compile(
     re.IGNORECASE,
 )
 _OWNER_DOCUMENT = re.compile(r"\b(?:" + "|".join(DOCUMENTS) + r")\b", re.IGNORECASE)
+_OWNER_DOCUMENT_TARGET = re.compile(
+    r"[ \t]+(?:(?:документ|(?:the[ \t]+)?document)[ \t]+)?"
+    r"(?P<name>" + "|".join(DOCUMENTS) + r")(?=$|[ \t\r\n.,:;!])",
+    re.IGNORECASE,
+)
+_ALTERNATIVE_TARGET = re.compile(r"[ \t]*(?:[,;:][ \t]*)?(?:or|или)\b", re.IGNORECASE)
 
 
 def _json(value):
@@ -821,10 +827,18 @@ class PersonaTurn:
     async def _approve(self, args, confirm, subject, current, proposed, reason, *,
                        instruction=_OWNER_UPDATE, document=None):
         prompt = self.chat.prompt
-        target = _OWNER_DOCUMENT.search(prompt) if document else None
-        if (args.get("quote") != prompt or not instruction.match(prompt.lstrip())
-                or document and (target is None or target.group().upper() != document)):
+        command = prompt.lstrip()
+        verb = instruction.match(command)
+        if args.get("quote") != prompt or verb is None:
             return "owner_instruction_required"
+        if document:
+            target = _OWNER_DOCUMENT_TARGET.match(command, verb.end())
+            if target is None or target["name"].upper() != document:
+                return "owner_instruction_required"
+            tail = command[target.end():]
+            if (_ALTERNATIVE_TARGET.match(tail)
+                    or any(name.group().upper() == document for name in _OWNER_DOCUMENT.finditer(tail))):
+                return "owner_instruction_required"
         if not self.current():
             return "stale"
         if confirm is None:
