@@ -265,6 +265,8 @@ class DesktopServer(EmrgServer):
             and not row.get("tool_calls")
         ]
         history = records_to_messages([row for row in records if row.get("content") != PRIVATE_REPLY])
+        # Earlier messages are chat-scoped even when the persona grant is installation-wide.
+        private.history_read = bool(history)
         if len(records) >= 2 and private.attach_previous(private.previous, *records[-2:], len(history) + 1):
             # Keep raw output out of the stock loop, including debug snapshots.
             history.append({"role": "assistant", "content": PRIVATE_REPLY})

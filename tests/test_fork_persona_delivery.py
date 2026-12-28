@@ -124,6 +124,7 @@ def test_companion_reply_requires_exact_post_write_binding(desktop, tmp_path, mo
 
 def test_codex_completed_answer_and_edit_companion_share_live_delivery(desktop, tmp_path, monkeypatch):
     calls = []
+    prompt = "Update SOUL and answer my other question."
 
     async def unreachable(request):
         pytest.fail("The synthetic Codex route must not use HTTP")
@@ -139,6 +140,16 @@ def test_codex_completed_answer_and_edit_companion_share_live_delivery(desktop, 
                               recipient=status["recipient"], rid="codex-consent",
                               expected_generation=status["settings"]["generation"]))["status"] == "ok"
     monkeypatch.setattr(Route, "client", lambda route, profiles: CodexClient(route))
+    original_send = ui.send
+
+    async def approve(raw):
+        await original_send(raw)
+        frame = json.loads(raw)
+        if frame.get("type") == "approval_request":
+            assert frame["question"].startswith("Изменение личной записи SOUL\n")
+            desktop._resolve_approval(dict(session_id=sid, request_id=frame["request_id"], approved=True), ui)
+
+    monkeypatch.setattr(ui, "send", approve)
 
     class Rpc:
         async def identity(self):
@@ -158,7 +169,7 @@ def test_codex_completed_answer_and_edit_companion_share_live_delivery(desktop, 
                 final = dict(action="emrg_local", answer="", arguments=json.dumps(dict(
                     action="persona_edit", document="SOUL", expected_snapshot=current["snapshot"],
                     expected_revision=current["documents"]["SOUL"]["revision"],
-                    text=EDIT, reason="Synthetic", reply="Synthetic companion answer",
+                    text=EDIT, reason="Synthetic", quote=prompt, reply="Synthetic companion answer",
                 )))
             self.events = iter([
                 ("item/completed", dict(item=dict(id="agent", type="agentMessage", text=json.dumps(final)))),
@@ -178,10 +189,11 @@ def test_codex_completed_answer_and_edit_companion_share_live_delivery(desktop, 
 
     async def exercise():
         await run(rid="codex-answer")
-        await run(rid="codex-edit", prompt="Update SOUL and answer my other question.")
+        await run(rid="codex-edit", prompt=prompt)
 
     asyncio.run(exercise())
     assert len(calls) == 2 and ANSWER in repr(calls[1])
+    assert sum(frame.get("type") == "approval_request" for frame in ui.frames) == 1
     first, second = [frame for frame in ui.frames if frame.get("private_reply")]
     assert first["content"] == ANSWER
     assert second["content"] == second["private_receipt"] + "\n\nSynthetic companion answer"

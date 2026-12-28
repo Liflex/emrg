@@ -42,9 +42,15 @@ RECENT_PAIR_TTL = 300
 RECENT_PROMPT_LIMIT = 32768
 _OWNER_UPDATE = re.compile(
     r"^(?:пожалуйста,?\s+|please\s+)?"
-    r"(?:запомни|запиши|исправь|поправь|измени|обнови|сохрани|remember|record|correct|change|update|save)\b",
+    r"(?:запомни|запиши|исправь|поправь|измени|обнови|сохрани|перепиши|замени|"
+    r"remember|record|correct|change|update|save|edit|rewrite|replace)\b",
     re.IGNORECASE,
 )
+_OWNER_REVERT = re.compile(
+    r"^(?:пожалуйста,?\s+|please\s+)?(?:откати|восстанови|верни|revert|restore|roll back)\b",
+    re.IGNORECASE,
+)
+_OWNER_DOCUMENT = re.compile(r"\b(?:" + "|".join(DOCUMENTS) + r")\b", re.IGNORECASE)
 
 
 def _json(value):
@@ -458,6 +464,7 @@ class PersonaTurn:
     complete_documents: set[str] = field(default_factory=set, repr=False)
     knowledge_snapshot: str | None = None
     project_read: bool = False
+    history_read: bool = False
     answer: str = field(default="", repr=False)
     edit_reply: tuple[str, str] | None = field(default=None, repr=False)
     delivery_attempted: bool = False
@@ -742,13 +749,13 @@ class PersonaTurn:
         base = self.view["documents"][document]
         if (base["revision"] != args["expected_revision"] or self.view["snapshot"] != args["expected_snapshot"]):
             return _status("stale")
+        if document not in self.complete_documents:
+            return _status("incomplete_document")
         reason = args["reason"]
         if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 1024 or "\x00" in reason:
             return _status("invalid")
         reason = reason.replace("\r\n", "\n").replace("\r", "\n").strip()
         if action == "persona_edit":
-            if document not in self.complete_documents:
-                return _status("incomplete_document")
             if not isinstance(args["text"], str):
                 return _status("invalid")
             text = args["text"].replace("\r\n", "\n").replace("\r", "\n")
@@ -768,10 +775,18 @@ class PersonaTurn:
             text = selected["entry"]["text"]
             operation = self.center.persona.revert
             proposed = dict(target_revision=target)
-        needs_owner = document == "USER" or (document != "PROJECT" and self.project_read)
-        label = "Откат личной записи" if action == "persona_revert" else "Изменение личной записи"
-        if needs_owner and not await self._approve(args, confirm, f"{label} {document}", base["text"], text, reason):
-            return _status("cancelled")
+        revert = action == "persona_revert"
+        shared_context = document != "PROJECT" and (self.history_read or self.project_read)
+        needs_owner = revert or document == "USER" or shared_context
+        if needs_owner:
+            label = "Откат личной записи" if revert else "Изменение личной записи"
+            status = await self._approve(
+                args, confirm, f"{label} {document}", base["text"], text, reason,
+                instruction=_OWNER_REVERT if revert else _OWNER_UPDATE,
+                document=document if revert or shared_context else None,
+            )
+            if status != "ok":
+                return _status(status)
         if not self.current():
             return _status("stale")
         result = operation(self.scope, document, expected_revision=base["revision"], reason=reason,
@@ -803,15 +818,22 @@ class PersonaTurn:
         self.results[ref] = kind, value
         return dict(status="ok", ref=ref)
 
-    async def _approve(self, args, confirm, subject, current, proposed, reason):
-        if (confirm is None or args.get("quote") != self.chat.prompt
-                or not _OWNER_UPDATE.match(self.chat.prompt.lstrip()) or not self.current()):
-            return False
+    async def _approve(self, args, confirm, subject, current, proposed, reason, *,
+                       instruction=_OWNER_UPDATE, document=None):
+        prompt = self.chat.prompt
+        target = _OWNER_DOCUMENT.search(prompt) if document else None
+        if (args.get("quote") != prompt or not instruction.match(prompt.lstrip())
+                or document and (target is None or target.group().upper() != document)):
+            return "owner_instruction_required"
+        if not self.current():
+            return "stale"
+        if confirm is None:
+            return "confirmation_required"
         blocks = [subject]
         for label, value in (("Текущая редакция", current), ("Предложение", proposed), ("Причина", reason)):
             preview = "\n".join(f"│ {line}" for line in _approval_text(value).split("\n"))
             blocks.append(label + "\n" + preview)
-        return await confirm(self.chat.sid, "\n\n".join(blocks)) is True
+        return "ok" if await confirm(self.chat.sid, "\n\n".join(blocks)) is True else "cancelled"
 
     async def _remember(self, ref, args, confirm):
         knowledge = self.center.knowledge
@@ -831,9 +853,10 @@ class PersonaTurn:
         previous = next((r for r in current["records"] if r["id"] == record_id), None)
         if record_id is not None and (not previous or previous["revision"] != args.get("expected_revision")):
             return _status("stale")
-        if not await self._approve(args, confirm, "Изменение записи знаний", _knowledge_preview(previous),
-                                   _knowledge_preview(options), options["reason"]):
-            return _status("cancelled")
+        status = await self._approve(args, confirm, "Изменение записи знаний", _knowledge_preview(previous),
+                                     _knowledge_preview(options), options["reason"])
+        if status != "ok":
+            return _status(status)
         if not self.current() or not self._knowledge_current(snapshot):
             return _status("stale")
         result = knowledge.put(self.scope, record_id=record_id, source="owner",
