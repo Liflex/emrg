@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from emrg.fork.owner import Chat, OwnerTool, private_turn, standalone, turn
+from emrg.fork.self_checks import _PersonaHistoryCase
 from emrg.session import stamped_user_text
 from tests.test_fork_persona_context import decision, desktop, event, stand
 from tests.test_fork_trees import repository
@@ -64,6 +65,32 @@ def test_diagnosis_names_only_the_observed_withdrawal_fixture(tmp_path, monkeypa
     assert "persona_history" not in clean["findings"]
 
 
+@pytest.mark.parametrize("subject, case", [
+    ("Изменение личной записи SOUL", "direct_edit_declined"),
+    ("Откат личной записи SOUL", "direct_revert_declined"),
+])
+def test_diagnosis_detects_lost_approval_for_direct_instruction(tmp_path, monkeypatch, subject, case):
+    from emrg.fork.persona_context import PersonaTurn
+
+    approve = PersonaTurn._approve
+
+    async def skip_one_approval(self, confirm, actual_subject, *fields):
+        if actual_subject == subject:
+            return "ok"
+        return await approve(self, confirm, actual_subject, *fields)
+
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(PersonaTurn, "_approve", skip_one_approval)
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty"))
+    finding = diagnosis["findings"]["persona_history"]
+    assert finding["status"] == "regression"
+    assert finding["case"] == case
+    assert diagnosis["edits"] is False
+    clean = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "clean"))
+    assert "persona_history" not in clean["findings"]
+
+
 def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, engine):
     tool = OwnerTool(None, None)
     actions = tool.definition().parameters["properties"]["action"]["enum"]
@@ -88,11 +115,33 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
     assert "emrg/fork/native.py" in findings["reflection_off"]["paths"]
     assert "emrg/server/daemon.py" in findings["cancel_scope"]["paths"]
     assert "emrg/fork/turn_checks.py" in findings["cancel_scope"]["paths"]
-    assert findings["task_replay"]["paths"] == ["emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py"]
+    replay = findings["task_replay"]
+    assert replay["paths"] == [
+        "emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py",
+    ]
+    assert "read-only" in replay["expected"] and "active writer" in replay["expected"]
+    assert "retained inbox" in replay["expected"] and "at most one" in replay["expected"]
+    assert "_separate_turn" in replay["verify"] and "_claim_inbox_injection" in replay["verify"]
     assert all(set(fields) == {"status", "paths", "source", "line", "fixture", "expected", "verify"}
                and fields["source"] and "::" in fields["fixture"]
                and fields["expected"] and fields["verify"] for fields in findings.values())
     assert engine.calls == 2
+
+
+@pytest.mark.parametrize("case", list(_PersonaHistoryCase))
+def test_every_trusted_persona_case_is_reported(tmp_path, engine, case):
+    engine.result = {"persona_history": "regression"}
+    engine.cases = {"persona_history": case.value}
+    chat = Chat("ordinary", tmp_path, COMMAND, {}, "current")
+    finding = invoke(OwnerTool(None, None), chat)["findings"]["persona_history"]
+    assert finding["case"] == case.value
+    if case is _PersonaHistoryCase.DIRECT_EDIT_DECLINED:
+        assert "one approval" in finding["expected"] and "SOUL replacement" in finding["expected"]
+        assert "cancelled" in finding["expected"] and "no archive read or edit" in finding["expected"]
+    elif case is _PersonaHistoryCase.DIRECT_REVERT_DECLINED:
+        assert "one archive read" in finding["expected"] and "one approval" in finding["expected"]
+        assert "archived" in finding["expected"] and "cancelled" in finding["expected"]
+        assert "no edit" in finding["expected"]
 
 
 def test_unknown_diagnostic_case_text_does_not_leave_the_tool(tmp_path, engine):

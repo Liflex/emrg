@@ -83,6 +83,8 @@ Named cancellation acts only on its matching request. A stale named request
 never falls back to the currently running turn. Ordinary task delivery checks
 the request ID in its canonical chat before binding a provider or running tools.
 A retry cannot execute a second copy of the task. See [turn integrity](turn-integrity.md).
+On Windows, daily history supports paths longer than 259 characters on local
+drives. See [daily history](daily-history.md) for the scope of this support.
 When the user selects read-only, the renderer must establish that choice as
 the effective sandbox before sending. This applies to the first message of a
 new chat as well. See [starting a chat](chat-start.md).
@@ -215,16 +217,25 @@ missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
 failure map. Findings include the allowlisted status `regression` or
 `unavailable`, a tracked source symbol, a fixture path and symbol, and the
-expected behavior. A persona history regression includes a static case ID and
-its expected outcome only when that case failed in the current batch before the
-deadline. An engine error or unexpected result yields `unavailable`. The
+expected behavior. A persona history regression includes a case ID from the local
+fixture's `_PersonaHistoryCase` enum and its expected outcome only when that case
+failed in the current batch before the deadline. Declining a direct edit leaves
+the document unchanged without reading the archive. A direct revert reads the
+archived revision once for the exact approval preview and leaves the document
+unchanged when declined. An engine error or unexpected result yields `unavailable`. The
 background collector receives only the aggregate check and outcome codes.
-Cancellation exercises the resolver and replay exercises receipt admission on
-in-memory SQLite. Transport and the full request loop require separate tests.
+Cancellation exercises the resolver. Replay starts with receipt admission on
+in-memory SQLite. For retained inbox rows, trace `_separate_turn` and
+`_claim_inbox_injection` in `native.py`. A read-only message must stay separate
+from an active writer and a stale row must not cause another dispatch. Each
+request in the same chat may dispatch at most once. Transport and the full
+request loop require separate tests. See [turn integrity](turn-integrity.md).
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
-`emrg_local`. The model may investigate the fixed paths and identify the first
-unverified step. Report the synthetic result separately from live acceptance.
+`emrg_local`. Find the named function in the reported source. The line hint is
+approximate. Start a little before the function for the `read` window of up to
+200 lines. Report the first unverified step and keep the synthetic result
+separate from live acceptance.
 A separate explicit change request permits `propose`. Applying it needs the owner's local decision.
 
 An exact quote in a private turn still needs a single document named immediately
@@ -245,9 +256,10 @@ installed plugins. It ignores candidate configuration and environment files.
 It does not run the app or test UI behavior.
 Python runtime proposals in `emrg/fork/**` and `emrg/server/**` report startup
 and synthetic behavior separately as `checks.startup` and `checks.behavior`.
-Trusted current self-checks exercise the candidate in a disposable Windows
-AppContainer. Failure blocks `checks.ok`. The owner tool reports each recorded
-pass separately. [Candidate behavior checks](behavior-checks.md).
+The behavior gate exercises the candidate in a disposable Windows AppContainer.
+Frozen checks preserve the accepted behavior, and prospective checks exercise
+the intended repair. Failure blocks `checks.ok`. The owner tool reports each
+recorded pass separately. See [candidate behavior checks](behavior-checks.md).
 Bootstrap, dependency, Electron main process and unsolicited UI updates stay manual.
 A rule never changes the provider pool, keys, deployment status or tool permissions.
 
