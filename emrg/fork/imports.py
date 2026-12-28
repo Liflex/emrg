@@ -45,11 +45,15 @@ def common_base(repo, first, second):
 
 
 def build_preview(previous, tip, *, repo, root, active, modules):
+    commit_id(tip)
     exclusions = _exclusions(previous, repo, active)
-    result = _compare(previous,tip,repo=repo,root=root,active=active,modules=modules,
+    obsolete = _obsolete_previews(previous, tip, repo, active, exclusions)
+    current = [card for card in previous if card["id"] not in obsolete]
+    result = _compare(current,tip,repo=repo,root=root,active=active,modules=modules,
                       exclusions=exclusions)
     if result:
         result.update(assess(repo,result["start"],tip,exclusions))
+        result["supersedes"] = obsolete
         for cid in result["dependencies"]:
             if cid not in result["blocked_by"]:
                 result["blocked_by"].append(cid)
@@ -84,9 +88,33 @@ def _restored(card, repo, active):
         return False
 
 
+def _obsolete_previews(previous, tip, repo, active, exclusions):
+    # Older controllers blocked all paths of a rolled-back card, even when its
+    # installation was running again. Only its explicit omissions still apply.
+    restored = {c["id"] for c in previous if c["state"] == "rolled_back"
+                and set(c["paths"]) - exclusions[c["id"]]}
+    if not restored:
+        return set()
+    obsolete = set()
+    history = decision_history(previous)
+    for card in previous:
+        if (card["tip"] != tip or card["base"] != active or card["state"] != "review"
+                or (card["rev"], card["version"]) != (1, 2)
+                or card.get("decision_history", []) != history):
+            continue
+        suspects = restored.intersection(card.get("blocked_by", []))
+        if not suspects:
+            continue
+        paths = set(git(repo,"diff","--no-renames","--name-only",commit_id(card["start"]),tip).splitlines())
+        dependencies = card.get("dependencies", {})
+        if any(exclusions[cid].isdisjoint(paths) and
+               exclusions[cid].isdisjoint(dependencies.get(cid, [])) for cid in suspects):
+            obsolete.add(card["id"])
+    return obsolete
+
+
 def _compare(previous, tip, *, repo, root, active, modules, exclusions):
     """Detached Git work and startup probes. No access to the controller database."""
-    commit_id(tip)
     if any(c["tip"] == tip and c["state"] != "outdated" and
            (c["state"] in RESOLVED or "base_changed" not in c["blockers"]) for c in previous):
         return None
@@ -161,6 +189,11 @@ def record_preview(cards, preview, previous, *, stale=False):
         if stale or upstream_cards(cards) != previous:
             blockers.append("base_changed")
             inspected["checks"] = {"ok": False}
+        elif supersedes := preview.get("supersedes"):
+            for card in previous:
+                if card["id"] in supersedes:
+                    expired = dict(card, state="outdated", checks={}, scope=None, blockers=["recheck_required"])
+                    cards.save(expired,"invalidated")
         cid = cards.create("upstream", preview["base"], f"Upstream {start[:8]} → {tip[:8]}",
                            tip=tip, start=start, blocked_by=preview["blocked_by"],
                            commits=preview.get("commits",[]),commit_count=preview.get("commit_count",0),
