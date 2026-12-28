@@ -21,6 +21,18 @@ const local = [
     history: [{status: 'shipped', at: '2026-12-27 02:11:00'}, {status: 'reverted', at: '2026-12-27 02:12:00'}]},
 ]
 const snapshot = {status: 'ok', catalog_version: 1, catalog: [catalogItem], local}
+const range = {start: 'd'.repeat(40), tip: 'e'.repeat(40), at: '2026-12-27 02:11:12'}
+const decisions = ['reject', 'cancel', 'skip_history']
+const skipped = decisions.map(decision => ({
+  ...local[2], id: `upstream-skip:${decision}`, status: 'skipped', summary: null, revision: null,
+  draft_revision: undefined, history: [], upstream: {...range, decision, active: false},
+}))
+const activeUpstream = {
+  ...local[2], id: 'card:4', status: 'shipped', summary: null, revision: 'c'.repeat(40),
+  upstream: {...range, decision: 'applied', active: true},
+  history: [{status: 'shipped', at: range.at},
+    {status: 'reverted', at: '2026-12-27 02:12:34', target_revision: 'f'.repeat(40)}],
+}
 
 beforeEach(() => localStorage.setItem('emrg.locale', 'ru'))
 afterEach(() => {
@@ -54,6 +66,77 @@ it('keeps catalog, pending, applied and reverted separate and filters reverted e
   expect(within(history).getByText(/Отменено откатом/)).toBeInTheDocument()
   await user.selectOptions(screen.getByLabelText('Источник'), 'fork')
   expect(reverted).not.toBeInTheDocument()
+})
+
+it.each([
+  {
+    locale: 'ru', journal: 'Журнал функций', status: 'Состояние', title: 'Обновление оригинала',
+    skippedGroup: 'Пропущенные обновления оригинала', shippedGroup: 'Применены',
+    outcomes: ['Отклонено', 'Отменено', 'Переписанная история пропущена'], applied: 'Применено',
+    rangeLabel: 'Диапазон оригинала', decision: 'Решение', merge: 'Локальный коммит интеграции',
+    active: 'Запущенная версия', history: 'История применения', rollback: 'Отменено откатом',
+    restored: 'Восстановленный коммит', shortlist: 'Только список для сообщества',
+  },
+  {
+    locale: 'en', journal: 'Feature journal', status: 'Status', title: 'Upstream update',
+    skippedGroup: 'Skipped upstream updates', shippedGroup: 'Applied changes',
+    outcomes: ['Rejected', 'Cancelled', 'Rewritten history skipped'], applied: 'Applied',
+    rangeLabel: 'Upstream range', decision: 'Decision', merge: 'Local merge commit',
+    active: 'Running version', history: 'Application history', rollback: 'Reverted',
+    restored: 'Restored commit', shortlist: 'Community shortlist only',
+  },
+  {
+    locale: 'zh', journal: '功能日志', status: '状态', title: '上游更新',
+    skippedGroup: '已跳过的上游更新', shippedGroup: '已应用的变更',
+    outcomes: ['已拒绝', '已取消', '已跳过改写的历史'], applied: '已应用',
+    rangeLabel: '上游提交范围', decision: '决定', merge: '本地合入提交',
+    active: '正在运行的版本', history: '应用历史', rollback: '已回退',
+    restored: '恢复的提交', shortlist: '仅显示社区提案候选清单',
+  },
+])('renders and filters each upstream outcome in $locale', async labels => {
+  localStorage.setItem('emrg.locale', labels.locale)
+  const user = userEvent.setup()
+  const send = vi.fn().mockResolvedValue({...snapshot, local: [...local, activeUpstream, ...skipped]})
+  render(<FeatureLog generation={7} active disabled={false} send={send}/>)
+  const disclosure = screen.getByRole('button', {name: labels.journal})
+  await user.click(disclosure)
+  await screen.findByRole('heading', {name: labels.skippedGroup})
+  const filter = screen.getByLabelText(labels.status)
+  await user.selectOptions(filter, 'skipped')
+  expect(screen.queryByRole('heading', {name: labels.shippedGroup})).not.toBeInTheDocument()
+  const entries = screen.getAllByRole('article', {name: labels.title})
+  expect(entries).toHaveLength(3)
+  entries.forEach((entry, index) => {
+    const item = within(entry)
+    expect(item.getByText(labels.rangeLabel)).toBeInTheDocument()
+    expect(item.getByText(range.start)).toBeInTheDocument()
+    expect(item.getByText(range.tip)).toBeInTheDocument()
+    expect(item.getByText(labels.decision)).toBeInTheDocument()
+    expect(item.getByText(labels.outcomes[index], {exact: false})).toBeInTheDocument()
+    expect(entry.querySelector('time')).toHaveAttribute('datetime', '2026-12-27T02:11:12Z')
+    expect(item.queryByText(labels.merge)).not.toBeInTheDocument()
+    expect(item.queryByRole('button')).not.toBeInTheDocument()
+  })
+  await user.click(screen.getByLabelText(labels.shortlist))
+  expect(screen.queryByRole('article', {name: labels.title})).not.toBeInTheDocument()
+  await user.click(disclosure)
+  await user.click(disclosure)
+  await screen.findByRole('heading', {name: labels.skippedGroup})
+  await user.selectOptions(screen.getByLabelText(labels.status), 'shipped')
+  expect(screen.queryByRole('heading', {name: labels.skippedGroup})).not.toBeInTheDocument()
+  const applied = within(screen.getByRole('article', {name: labels.title}))
+  expect(applied.getByText(labels.applied, {exact: false, selector: 'dd'})).toBeInTheDocument()
+  expect(applied.getByText(labels.active)).toBeInTheDocument()
+  expect(applied.getByText(labels.merge)).toBeInTheDocument()
+  expect(applied.getByText(activeUpstream.revision)).toBeInTheDocument()
+  await user.click(applied.getByText(labels.history))
+  const history = within(applied.getByRole('list', {name: labels.history}))
+  expect(history.getByText(labels.rollback, {exact: false})).toBeInTheDocument()
+  expect(history.getByText(labels.restored, {exact: false})).toBeInTheDocument()
+  expect(history.getByText('f'.repeat(40))).toBeInTheDocument()
+  expect(send.mock.calls).toEqual([
+    ['feature_log', {action: 'list', generation: 7}], ['feature_log', {action: 'list', generation: 7}],
+  ])
 })
 
 it('persists shortlist choices independently from explicit sanitized copy', async () => {

@@ -10,7 +10,7 @@ type Props = {
   send: (op: string, payload: Record<string, unknown>) => Promise<any>
 }
 
-const statuses = ['pending', 'shipped', 'reverted'] as const
+const statuses = ['pending', 'shipped', 'reverted', 'skipped'] as const
 const origins = ['fork', 'upstream', 'unknown'] as const
 const areas = ['core', 'module', 'mixed', 'unknown'] as const
 type Status = typeof statuses[number]
@@ -20,7 +20,7 @@ type Entry = {
   origin: typeof origins[number]
   area: typeof areas[number]
   revision: string | null
-  draft_revision: string
+  draft_revision?: string
   shortlisted: boolean
 }
 type CatalogEntry = Entry & {text: Record<Locale, {title: string; summary: string; verify: string}>}
@@ -28,7 +28,14 @@ type LocalEntry = Entry & {
   summary: string | null
   initiative: boolean
   redacted: boolean
-  history: {status: 'shipped' | 'reverted'; at: string}[]
+  history: {status: 'shipped' | 'reverted'; at: string; target_revision?: string | null}[]
+  upstream?: {
+    decision: keyof Labels['upstreamDecision']
+    at: string
+    start: string | null
+    tip: string | null
+    active: boolean
+  }
 }
 type Snapshot = {catalog_version: number | null; catalog: CatalogEntry[]; local: LocalEntry[]}
 type Labels = typeof featureLogLabels.en
@@ -130,13 +137,14 @@ function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 's
     return (status === 'all' || status === entry.status)
       && (origin === 'all' || origin === entry.origin)
       && (area === 'all' || area === entry.area)
-      && (!shortlistOnly || entry.shortlisted)
+      && (!shortlistOnly || entry.status !== 'skipped' && entry.shortlisted)
   }
 
   function card(entry: CatalogEntry | LocalEntry) {
     return <JournalEntry key={entry.id} entry={entry} lang={lang} labels={labels} busy={busy}
       shortlist={() => void run({action: 'shortlist', id: entry.id, selected: !entry.shortlisted})}
       openDraft={button => {
+        if (!entry.draft_revision) return
         draftButton.current = button
         void run({action: 'draft', id: entry.id, lang, expected_revision: entry.draft_revision})
       }}/>
@@ -218,7 +226,9 @@ function JournalEntry({entry, lang, labels, busy, shortlist, openDraft}: {
   const id = useId()
   const local = 'text' in entry ? undefined : entry
   const text = 'text' in entry ? entry.text[lang] : undefined
-  const title = text?.title ?? local?.summary?.trim() ?? (local?.redacted ? labels.redacted : labels.unnamed)
+  const upstream = local?.upstream
+  const title = upstream ? labels.upstreamUpdate : text?.title ?? local?.summary?.trim()
+    ?? (local?.redacted ? labels.redacted : labels.unnamed)
   const Heading = local ? 'h5' : 'h4'
   const verify = {pending: labels.verifyPending, shipped: labels.verifyShipped, reverted: labels.verifyReverted}
   return <article aria-labelledby={id}>
@@ -227,26 +237,43 @@ function JournalEntry({entry, lang, labels, busy, shortlist, openDraft}: {
       <span>{labels[entry.origin]}</span>
       <span>{labels[entry.area]}</span>
       {local?.initiative && <span>{labels.initiative}</span>}
-      {entry.revision && <span>{labels.revision} <code>{entry.revision}</code></span>}
+      {upstream?.active && <strong>{labels.activeRevision}</strong>}
+      {!upstream && entry.revision && <span>{labels.revision} <code>{entry.revision}</code></span>}
     </div>
+    {upstream && <dl className="feature-log-upstream">
+      <dt>{labels.upstreamRange}</dt>
+      <dd>{upstream.start ? <code>{upstream.start}</code> : labels.unknown}
+        {' → '}{upstream.tip ? <code>{upstream.tip}</code> : labels.unknown}</dd>
+      <dt>{labels.decision}</dt>
+      <dd>{labels.upstreamDecision[upstream.decision]} · <EventTime at={upstream.at} lang={lang} seconds/></dd>
+      {upstream.decision === 'applied' && <>
+        <dt>{labels.localMerge}</dt>
+        <dd>{entry.revision ? <code>{entry.revision}</code> : labels.unknown}</dd>
+      </>}
+    </dl>}
     {text && <p>{text.summary}</p>}
-    <p><strong>{labels.verify}</strong> · {text?.verify ?? verify[entry.status]}</p>
+    {entry.status !== 'skipped' && <p><strong>{labels.verify}</strong> · {text?.verify ?? verify[entry.status]}</p>}
     {!!local?.history.length && <details>
       <summary>{labels.history}</summary>
       <ol aria-label={labels.history}>
-        {local.history.map(({status, at}, index) => {
-          const dateTime = at.replace(' ', 'T') + 'Z'
-          return <li key={index}>{labels[status]} · <time dateTime={dateTime}>
-            {new Date(dateTime).toLocaleString(lang, {dateStyle: 'medium', timeStyle: 'short'})}
-          </time></li>
-        })}
+        {local.history.map(({status, at, target_revision}, index) => <li key={index}>
+          {labels[status]} · <EventTime at={at} lang={lang} seconds={!!upstream}/>
+          {target_revision && <> · {labels.restoredRevision} <code>{target_revision}</code></>}
+        </li>)}
       </ol>
     </details>}
-    <div className="feature-log-actions">
+    {entry.status !== 'skipped' && <div className="feature-log-actions">
       <button type="button" disabled={busy} aria-pressed={entry.shortlisted} onClick={shortlist}>
         {labels.shortlist}
       </button>
       <button type="button" disabled={busy} onClick={event => openDraft(event.currentTarget)}>{labels.draft}</button>
-    </div>
+    </div>}
   </article>
+}
+
+function EventTime({at, lang, seconds}: {at: string; lang: Locale; seconds: boolean}) {
+  const dateTime = at.replace(' ', 'T') + 'Z'
+  return <time dateTime={dateTime}>
+    {new Date(dateTime).toLocaleString(lang, {dateStyle: 'medium', timeStyle: seconds ? 'medium' : 'short'})}
+  </time>
 }

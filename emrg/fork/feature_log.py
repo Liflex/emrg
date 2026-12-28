@@ -13,6 +13,7 @@ _CATALOG_PATH = "docs/fork-features.json"
 _LANGUAGES = ("ru", "en", "zh")
 _HISTORY = {"applied": "shipped", "rolled_back": "reverted"}
 _LOCAL_STATUS = dict.fromkeys(PENDING | {"committed"}, "pending") | _HISTORY
+_SKIP_STATES = {"reject": "rejected", "cancel": "cancelled", "skip_history": "rejected"}
 _DRAFT = {
     "ru": {
         "title": "Предложение для EMRG",
@@ -89,34 +90,80 @@ def _area(paths):
     return "core" if core else "unknown"
 
 
-def _local(cards):
+def _full_revision(value):
+    return _revision(value) if isinstance(value, str) and len(value) in (40, 64) else None
+
+
+def _events(db):
     history = {}
-    for cid, at, action in cards.db.execute(
-        "SELECT cid, at, action FROM events WHERE action IN ('applied', 'rolled_back') ORDER BY rowid"
-    ):
-        history.setdefault(cid, []).append(dict(status=_HISTORY[action], at=at))
+    upstream = {}
+    for rowid, cid, at, action, source, state, start, tip, base, commit, installed in db.execute("""
+        SELECT rowid, cid, at, action, json_extract(snapshot, '$.source'), json_extract(snapshot, '$.state'),
+               json_extract(snapshot, '$.start'), json_extract(snapshot, '$.tip'),
+               json_extract(snapshot, '$.base'), json_extract(snapshot, '$.bundle.commit'),
+               json_extract(snapshot, '$.installed_commit')
+        FROM events WHERE action IN ('applied', 'rolled_back', 'reject', 'cancel', 'skip_history')
+        ORDER BY rowid
+    """):
+        if source != "upstream":
+            if action in _HISTORY:
+                history.setdefault(cid, []).append(dict(status=_HISTORY[action], at=at))
+            continue
+        if action in _SKIP_STATES and state == _SKIP_STATES[action]:
+            upstream[cid] = dict(decision=action, at=at, start=_full_revision(start),
+                                 tip=_full_revision(tip), id=f"upstream-skip:{rowid}")
+        elif action == state == "applied":
+            upstream[cid] = dict(decision=action, at=at, start=_full_revision(start),
+                                 tip=_full_revision(tip),
+                                 revision=_full_revision(commit) or _full_revision(installed))
+            history.setdefault(cid, []).append(dict(status="shipped", at=at))
+        elif action == state == "rolled_back" and upstream.get(cid, {}).get("decision") == "applied":
+            history.setdefault(cid, []).append(dict(status="reverted", at=at,
+                                                     target_revision=_full_revision(base)))
+    return history, upstream
+
+
+def _local(cards, active_commit):
+    history, outcomes = _events(cards.db)
 
     entries = []
     for card in cards.all():
+        cid = card["id"]
+        source = card["source"]
+        events = history.get(cid, [])
+        outcome = outcomes.get(cid) if source == "upstream" else None
         status = _LOCAL_STATUS.get(card["state"])
-        if status is None:
-            continue
         redacted = card.get("redacted") is True
         summary = card.get("summary")
         revision = None
-        if status != "pending":
+        upstream = None
+        if outcome:
+            revision = outcome.get("revision")
+            # Returning to a previously applied commit need not change its card state.
+            active = revision is not None and revision == active_commit
+            upstream = {key: outcome[key] for key in ("decision", "at", "start", "tip")} | {"active": active}
+            status = "skipped"
+            if outcome["decision"] == "applied":
+                status = "shipped" if active else events[-1]["status"]
+        elif status is None or (source == "upstream" and status != "pending"):
+            continue
+        elif status != "pending":
             bundle = card.get("bundle") or {}
             revision = _revision(bundle.get("commit")) or _revision(card.get("installed_commit"))
-        source = card["source"]
         origin = {"upstream": "upstream", "initiative": "fork",
                   "order": "fork", "feedback": "fork"}.get(source, "unknown")
-        entries.append(dict(
-            id=f"card:{card['id']}", status=status, origin=origin, initiative=source == "initiative",
+        entry = dict(
+            id=outcome["id"] if status == "skipped" else f"card:{cid}",
+            status=status, origin=origin, initiative=source == "initiative",
             area="unknown" if redacted else _area(card.get("paths")),
-            summary=summary[:500] if not redacted and isinstance(summary, str) else None,
-            revision=revision, draft_revision=str(card["version"]),
-            history=history.get(card["id"], []), redacted=redacted,
-        ))
+            summary=summary[:500] if not outcome and not redacted and isinstance(summary, str) else None,
+            revision=revision, history=events, redacted=redacted,
+        )
+        if upstream is not None:
+            entry["upstream"] = upstream
+        if status != "skipped":
+            entry["draft_revision"] = str(card["version"])
+        entries.append(entry)
     return entries
 
 
@@ -152,8 +199,11 @@ def _draft(db, commit, key, lang, expected):
     else:
         if prefix != "card":
             return dict(status="not_found")
-        row = db.execute("SELECT json_extract(body, '$.state'), json_extract(body, '$.version') "
+        row = db.execute("SELECT json_extract(body, '$.state'), json_extract(body, '$.version'), "
+                         "json_extract(body, '$.source') "
                          "FROM cards WHERE id=?", (cid,)).fetchone()
+        if row and row[2] == "upstream" and row[0] in _SKIP_STATES.values():
+            return dict(status="not_found")
         if row and str(row[1]) != expected:
             return dict(status="stale")
         status = _LOCAL_STATUS.get(row[0]) if row else None
@@ -196,13 +246,13 @@ def handle_feature_log(runtime, request):
     if action == "draft":
         return _draft(db, commit, key, lang, expected)
     version, catalog = _catalog(commit)
-    local = _local(runtime.cards)
+    local = _local(runtime.cards, commit)
     entries = catalog + local
     if action == "shortlist":
-        if not any(entry["id"] == key for entry in entries):
+        if not any(entry["id"] == key and "draft_revision" in entry for entry in entries):
             return dict(status="not_found")
         _set_shortlist(db, key, selected)
     shortlisted = _shortlist(db)
     for entry in entries:
-        entry["shortlisted"] = entry["id"] in shortlisted
+        entry["shortlisted"] = "draft_revision" in entry and entry["id"] in shortlisted
     return dict(status="ok", catalog_version=version, catalog=catalog, local=local)

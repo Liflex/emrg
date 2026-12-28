@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -5,9 +6,16 @@ from types import SimpleNamespace
 
 import pytest
 
+from bootstrap.launch import select_source
+from emrg.fork.activity import Activity
 from emrg.fork.cards import Cards
+from emrg.fork.delivery import Delivery
 from emrg.fork import feature_log
 from emrg.fork.feature_log import handle_feature_log
+from emrg.fork.imports import preview_import, record_preview, upstream_cards
+from emrg.fork.state import open_state
+from emrg.fork.trees import Trees, git
+from tests.test_fork_trees import repository
 
 
 COMMIT = "a" * 40
@@ -24,11 +32,15 @@ def stand(tmp_path, monkeypatch):
 
     def git(repo, *args):
         assert repo == Path(feature_log.__file__).resolve().parents[2]
-        assert args == ("--no-lazy-fetch", "cat-file", "blob", f"{COMMIT}:docs/fork-features.json")
+        assert args in [
+            ("--no-lazy-fetch", "cat-file", "blob", f"{commit}:docs/fork-features.json")
+            for commit in (COMMIT, OTHER)
+        ]
         return committed
 
     monkeypatch.setattr(feature_log, "git", git)
     with sqlite3.connect(tmp_path / "controller.sqlite3") as db:
+        db.row_factory = sqlite3.Row
         active = {"generation": 4, "phase": "running", "bundle": COMMIT}
         runtime = SimpleNamespace(cards=Cards(db), generation=4, observation_revision=COMMIT,
                                   journal=SimpleNamespace(current=lambda: active),
@@ -54,8 +66,9 @@ def test_real_delivery_states_and_reversion(stand):
     cards = runtime.cards
     initiative = cards.create("initiative", "base", "Private initiative", state="review",
                               paths=["modules/version-summary/panel.json"])
-    upstream = cards.create("upstream", "base", "Private upstream", state="committed",
-                            paths=["emrg/fork/foo.py"], bundle={"commit": "a" * 40})
+    upstream = cards.create("upstream", OTHER, "Private upstream", state="committed",
+                            paths=["emrg/fork/foo.py"], bundle={"commit": COMMIT},
+                            checks={"ok": True}, agent_review="Адаптировать")
     rejected = cards.create("order", "base", "Private rejected", state="rejected")
 
     def entries():
@@ -75,10 +88,127 @@ def test_real_delivery_states_and_reversion(stand):
     assert entries()[f"card:{initiative}"]["area"] == "module"
     assert entries()[f"card:{initiative}"]["origin"] == "fork"
     transition(cards, upstream, "rolled_back")
+    runtime.journal.current()["bundle"] = OTHER
+    runtime.observation_revision = OTHER
     reverted = entries()[f"card:{upstream}"]
     assert reverted["status"] == "reverted"
     assert reverted["revision"] == "a" * 40
     assert [event["status"] for event in reverted["history"]] == ["shipped", "reverted"]
+
+
+def test_upstream_skip_decisions_survive_reopen_and_allow_no_community_actions(stand):
+    runtime, send = stand
+    cards = runtime.cards
+    private = "PRIVATE-RECEIPT-ONLY"
+    expected = {}
+    skipped_card_ids = []
+    for action, state, tip in (("reject", "rejected", "c" * 40),
+                               ("cancel", "cancelled", "d" * 40),
+                               ("skip_history", "rejected", "e" * 40)):
+        conflict = ["history_changed"] if action == "skip_history" else []
+        cid = record_preview(cards, dict(start=OTHER, tip=tip, base=COMMIT, blocked_by=[],
+                             conflicts=conflict, work=f"C:/local/{private}",
+                             inspected=dict(checks={"ok": not conflict}, paths=[f"emrg/{private}.py"],
+                                            diff=private, bundle={"commit": "f" * 40, "root": private})),
+                             upstream_cards(cards))
+        card = cards.get(cid)
+        skipped_card_ids.append(cid)
+        key = f"card:{cid}"
+        if action == "cancel":
+            assert send("shortlist", id=key, selected=True)["status"] == "ok"
+            assert cards.decide(cid, card["rev"], card["version"], "accept", "wait") == "accepted"
+            card = cards.get(cid)
+        assert cards.decide(cid, card["rev"], card["version"], action, action, private) == state
+        at = cards.db.execute("SELECT at FROM events WHERE cid=? AND action=?", (cid, action)).fetchone()[0]
+        expected[action] = dict(start=OTHER, tip=tip, decision=action, at=at, active=False)
+        assert send("shortlist", id=key, selected=True) == {"status": "not_found"}
+        for revision in (str(card["version"]), str(cards.get(cid)["version"])):
+            assert send("draft", id=key, lang="ru", expected_revision=revision) == {"status": "not_found"}
+        cards.decide(cid, card["rev"], cards.get(cid)["version"], "comment", f"note-{action}", private)
+
+    unrelated = cards.create("order", COMMIT, private, state="review")
+    assert cards.decide(unrelated, 1, 1, "reject", "unrelated") == "rejected"
+    missing_application = cards.create("upstream", COMMIT, private, state="rolled_back", start=OTHER)
+    transition(cards, missing_application, "rolled_back", bundle={"commit": "f" * 40})
+
+    entries = send()["local"]
+    assert {entry["upstream"]["decision"]: entry["upstream"] for entry in entries} == expected
+    serialized = json.dumps(entries)
+    assert len(entries) == 3
+    assert all(value not in serialized for value in (private, *skipped_card_ids))
+    for entry in entries:
+        assert entry["status"] == "skipped"
+        assert entry["revision"] is None and entry["summary"] is None and entry["history"] == []
+        assert entry["shortlisted"] is False and "draft_revision" not in entry
+        assert send("draft", id=entry["id"], lang="en", expected_revision="1") == {"status": "not_found"}
+        assert send("shortlist", id=entry["id"], selected=True) == {"status": "not_found"}
+        assert send("import", id=entry["id"]) == {"status": "invalid"}
+
+    db_path = cards.db.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(db_path) as db:
+        reopened = SimpleNamespace(**{**vars(runtime), "cards": Cards(db)})
+        assert handle_feature_log(reopened, {
+            "desktop": True, "window_generation": 4, "generation": 4, "action": "list",
+        })["local"] == entries
+
+
+def test_upstream_merge_and_rollback_history_use_delivery_receipts(tmp_path):
+    repo, base = repository(tmp_path)
+    trees = tmp_path / "trees"
+    install = dict(source=True, repo=str(repo), initial=base)
+    db = open_state(tmp_path, "local")
+    delivery = Delivery(db, Activity(), repo, base, lambda: {})
+    delivery.source = True
+    work = Trees(repo, trees).prepare(base, "upstream")
+    (work / "owned.py").write_text("value=2\n", encoding="utf-8")
+    git(work, "commit", "-am", "Synthetic upstream revision")
+    tip = git(work, "rev-parse", "HEAD")
+    cid = preview_import(db, "upstream", tip, repo=repo, root=trees, active=base, modules={})
+    card = delivery.cards.get(cid)
+    merge = card["bundle"]["commit"]
+    assert merge not in (base, tip)
+
+    def list_entries():
+        active = delivery.journal.current()
+        generation = active["generation"]
+        runtime = SimpleNamespace(cards=delivery.cards, generation=generation, journal=delivery.journal,
+                                  observation_revision=active["bundle"], activity=delivery.activity,
+                                  window_busy=lambda: False)
+        return handle_feature_log(runtime, {
+            "desktop": True, "window_generation": generation, "generation": generation, "action": "list",
+        })
+
+    pending, = list_entries()["local"]
+    assert pending["status"] == "pending" and "upstream" not in pending and pending["revision"] is None
+    assert delivery.cards.decide(cid, card["rev"], card["version"], "accept", "owner") == "accepted"
+    assert asyncio.run(delivery.transition(cid, 1)) == "restoring"
+    assert delivery.cards.get(cid)["state"] == "committed"
+    assert list_entries() == {"status": "stale"}
+    select_source(tmp_path, install, 2)
+    delivery.ready(2)
+    applied, = list_entries()["local"]
+    assert applied["status"] == "shipped"
+    assert applied["revision"] == git(repo, "rev-parse", "HEAD") == merge
+    assert applied["upstream"] == dict(start=base, tip=tip, decision="applied",
+                                       at=applied["history"][0]["at"], active=True)
+
+    for generation, target in enumerate((base, merge, base, merge), start=2):
+        assert asyncio.run(delivery.rollback(target, generation)) == "restoring"
+        select_source(tmp_path, install, generation + 1)
+        delivery.ready(generation + 1)
+        entry, = list_entries()["local"]
+        assert entry["revision"] == merge
+        assert entry["upstream"]["active"] is (target == merge)
+        assert entry["status"] == ("shipped" if target == merge else "reverted")
+        shipped, rolled_back = entry["history"]
+        assert shipped == applied["history"][0]
+        assert rolled_back["status"] == "reverted" and rolled_back["target_revision"] == base
+
+    db.close()
+    with open_state(tmp_path, "local") as reopened:
+        delivery = Delivery(reopened, Activity(), repo, base, lambda: {})
+        assert list_entries()["local"] == [entry]
+    reopened.close()
 
 
 def test_local_fields_are_projected_and_never_used_for_the_draft(stand, monkeypatch):
