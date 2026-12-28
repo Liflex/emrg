@@ -9,7 +9,7 @@ from websockets.exceptions import ConnectionClosedOK
 from emrg.config import LlmConfig
 from emrg.fork import codex_client
 from emrg.fork.routes import LocalClient, Route, resolve
-from emrg.fork.team_review import ReviewerClient
+from emrg.fork.team_review import ReviewDenied, ReviewerClient
 from emrg.protocol import TaskRequest
 from tests.test_fork_native import Sink, desktop
 from tests.test_fork_persona_context import event
@@ -314,68 +314,115 @@ def test_cancelling_owner_turn_joins_both_reviewers(desktop, monkeypatch):
     assert not desktop._subagent_busy[parent.session_id]
 
 
-def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch):
+@pytest.mark.parametrize("both_managed", [False, True])
+def test_team_uses_the_managed_codex_binding_with_no_tools(desktop, monkeypatch, both_managed):
+    models, requests, closed = [], [], []
+    both_arrived, release = asyncio.Event(), asyncio.Event()
+
     class SyntheticCodex:
-        closed = False
-        models = []
-        requests = []
-
-        @asynccontextmanager
-        async def connect(self):
-            try:
-                yield self
-            finally:
-                self.closed = True
-
         async def identity(self):
             return "synthetic-binding"
 
         async def start(self, model, base, developer):
-            self.models.append(model)
+            self.model = model
+            models.append(model)
             assert "Ты независимый рецензент AI TEAM." in developer
+            assert ("Проверь контракт" if model == SOL else "Независимо проверь изоляцию") in developer
             assert "SYNTHETIC_OLD_HISTORY" not in developer + base
             return "thread"
 
         async def rpc(self, method, **arguments):
-            self.requests.append(arguments)
+            requests.append(arguments)
             assert method == "turn/start"
             assert arguments["outputSchema"]["properties"]["action"]["enum"] == ["answer"]
+            if both_managed:
+                if len(requests) == 2:
+                    both_arrived.set()
+                await asyncio.wait_for(release.wait(), 4)
+            answer = json.dumps(dict(action="answer", arguments="{}", answer=f"Проверено через {self.model}."))
+            self.events = iter([
+                dict(method="item/completed", params=dict(threadId="thread", turnId="turn",
+                     item=dict(type="agentMessage", id="answer", text=answer))),
+                dict(method="turn/completed", params=dict(threadId="thread", turnId="turn",
+                     turn=dict(id="turn", status="completed"))),
+            ])
             return {"turn": {"id": "turn"}}
 
         async def receive(self):
             return next(self.events)
 
-    codex = SyntheticCodex()
-    answer = json.dumps(dict(action="answer", arguments="{}", answer="Проверено через синтетический Codex."))
-    codex.events = iter([
-        dict(method="item/completed", params=dict(threadId="thread", turnId="turn",
-             item=dict(type="agentMessage", id="answer", text=answer))),
-        dict(method="turn/completed", params=dict(threadId="thread", turnId="turn",
-             turn=dict(id="turn", status="completed"))),
-    ])
+    @asynccontextmanager
+    async def connect_codex():
+        codex = SyntheticCodex()
+        try:
+            yield codex
+        finally:
+            closed.append(codex.model)
+
     original_client = Route.client
-    parent, _ = stand(desktop, monkeypatch, lambda _: event("Проверено через синтетический HTTP."))
+    parent, other = stand(desktop, monkeypatch, lambda _: event("Проверено через синтетический HTTP."))
     http_client = Route.client
     monkeypatch.setattr(Route, "client", lambda route, profiles:
                         original_client(route, profiles) if route.kind == "codex" else http_client(route, profiles))
-    monkeypatch.setattr(codex_client, "connect", codex.connect)
+    monkeypatch.setattr(codex_client, "connect", connect_codex)
     profiles = desktop.runtime.profiles
-    profiles.save_codex(dict(id="managed", models=[SOL]), "synthetic-binding", {SOL: ["low"]})
+    catalog = [SOL]
+    if both_managed:
+        profiles.save(dict(other, delegation=False), "")
+        catalog += ["gpt-6.1-sol", "gpt-6-sol", ASTRA, "gpt-6.2-astra", "gpt-6-astra"]
+    profiles.save_codex(dict(id="managed", models=catalog), "synthetic-binding",
+                        {model: ["low"] for model in catalog})
     profiles.select("default", "managed", SOL)
     parent.append_message(dict(type="message", role="user", content="SYNTHETIC_OLD_HISTORY"))
 
+    if both_managed:
+        native_dispatch = desktop._run_subagent_tool
+
+        async def verify_native_role(**kwargs):
+            if kwargs["team_role"] == "SOL":
+                for wrong in ("managed / gpt-6.1-sol", f"managed / {ASTRA}"):
+                    with pytest.raises(ReviewDenied, match="не соответствует выбранной роли"):
+                        await native_dispatch(**dict(kwargs, model=wrong))
+            return await native_dispatch(**kwargs)
+
+        monkeypatch.setattr(desktop, "_run_subagent_tool", verify_native_role)
+
     async def exercise():
         ui, transport = await connect(desktop)
+        retry_ui, retry_transport = None, None
         try:
             submit(ui, parent, "managed")
+            if both_managed:
+                await asyncio.wait_for(both_arrived.wait(), 3)
+                retry_ui, retry_transport = await connect(desktop)
+                submit(retry_ui, parent, "managed")
+                retry_ui.incoming.put_nowait(dict(type="ping"))
+                await retry_ui.wait_frame(lambda frame: "uptime_seconds" in frame)
+                release.set()
             output = await completed(ui, parent, "managed")
-            assert "Проверено через синтетический Codex." in output
-            assert "Проверено через синтетический HTTP." in output
+            assert f"**SOL · managed / {SOL}**" in output and f"Проверено через {SOL}." in output
+            if both_managed:
+                assert f"**ASTRA · managed / {ASTRA}**" in output and f"Проверено через {ASTRA}." in output
+                retry_done = await retry_ui.wait_frame(done=True, request_id="managed")
+                assert retry_done["content"] == output and retry_done["team_outcome"] == "complete"
+            else:
+                assert "Проверено через синтетический HTTP." in output
+            submit(ui, parent, "managed")
+            ui.incoming.put_nowait(dict(type="ping"))
+            await ui.wait_frame(lambda frame: "uptime_seconds" in frame)
+            assert sum(f.get("done") is True and f.get("request_id") == "managed" for f in ui.frames) == 1
         finally:
+            release.set()
+            if retry_ui is not None:
+                retry_ui.incoming.put_nowait(None)
+                await retry_transport
             ui.incoming.put_nowait(None)
             await transport
 
     asyncio.run(exercise())
-    assert codex.closed and codex.models == [SOL] and len(codex.requests) == 1
-    assert BRIEF in codex.requests[0]["input"][0]["text"]
-    assert "SYNTHETIC_OLD_HISTORY" not in codex.requests[0]["input"][0]["text"]
+    expected = [SOL, ASTRA] if both_managed else [SOL]
+    assert sorted(models) == sorted(closed) == sorted(expected)
+    assert len(requests) == len(expected)
+    for request in requests:
+        assert BRIEF in request["input"][0]["text"]
+        assert "SYNTHETIC_OLD_HISTORY" not in request["input"][0]["text"]

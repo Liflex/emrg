@@ -147,6 +147,16 @@ Only then does the controller release the reservation and the host delete the sn
 
 In ordinary foreground chat, `emrg_local` binds `skill_list` and `skill_read` to the full direct owner command. Listing checks the file entry. A named read separately checks portability and reads a bounded UTF-8 `SKILL.md` under `.codex/skills` or `.agents/skills`, in that order. The text is untrusted guidance and enters the ordinary conversation history visible to the configured model. Private, scheduled and delegated turns cannot use this owner interface. A live ordinary owner message that starts with `Запусти AI TEAM для`, `Задействуй AI TEAM для` or `AI TEAM задействуй для` starts a native turn in the effective read-only sandbox. The parent responds locally through the standard chat stream and history. The native subagent handler creates separate read-only SOL and ASTRA sessions for eligible exact routes. Each child receives only the direct synthetic brief and its fixed role, with no tools or memory reflection. Recipient opt-in and route validity are checked again before each model request. The parent shows individual responses and failures. Replays, automatic substitutions and external Herdr integration are unavailable. See [owner commands and limitations](owner-skills.md).
 
+The AI TEAM plan and dispatch use the same role selector over eligible routes. When
+a role has several candidates, the selector can choose the latest version only
+if all candidates belong to one verified managed Codex provider and each model
+matches that role's exact `gpt-M[.m]-sol` or `gpt-M[.m]-astra` format. Compare
+integer major and minor components and treat an omitted minor as zero. Ties,
+mixed providers, HTTP routes and unknown model formats preserve ambiguity.
+The native handler authorizes only the selected exact route for that role
+and rechecks the selection against the current pool before sending and accepting
+a result. Plans and reports show the exact provider and model.
+
 AI TEAM tracks each attempt in local SQLite by chat and request ID. The journal
 records only completed findings from admitted reviewers and reconciles a saved
 complete report by its digest. A retry reports the recorded outcome without

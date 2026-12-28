@@ -205,6 +205,52 @@ def test_built_in_uses_current_native_pool_without_substitution_or_dispatch(desk
     assert result == {"status": "unavailable", "message": "В автономном EMRG подключение к Herdr отсутствует."}
 
 
+@pytest.mark.parametrize("sol_models,other,chosen", [
+    (["gpt-6.2-sol", "gpt-6.10-sol", "gpt-6-sol", "gpt-6.1-sol"], None, "gpt-6.10-sol"),
+    (["gpt-6.10-sol", "gpt-10-sol", "gpt-9.99-sol"], None, "gpt-10-sol"),
+    (["gpt-6-sol", "gpt-6.0-sol"], None, None),
+    (["gpt-6.2-sol", "preview-sol"], None, None),
+    (["gpt-6.2-sol", "vendor/gpt-6.10-sol"], None, None),
+    (["gpt-6.2-sol", "gpt-6.1-sol"], "http-only", None),
+    (["gpt-6.2-sol", "gpt-6.1-sol"], "second-codex", None),
+    (["gpt-6.2-sol", "gpt-6.1-sol"], "second-http", None),
+])
+def test_team_plan_orders_only_one_verified_codex_catalog(desktop, sol_models, other, chosen):
+    profiles = desktop.runtime.profiles
+    astra_models = ["gpt-6.2-astra", "gpt-6.3-astra", "gpt-6-astra"]
+    catalog = [*sol_models, *astra_models, "lead"]
+    if other == "http-only":
+        profiles.save(dict(id="codex", url="https://synthetic.invalid/v1", models=catalog), "")
+    else:
+        profiles.save_codex(dict(id="codex", models=catalog), "synthetic-binding",
+                            {model: ["low"] for model in catalog})
+    profiles.select("default", "codex", "lead")
+    competing = "gpt-20-sol"
+    if other == "second-codex":
+        profiles.save_codex(dict(id="other", models=[competing], delegation=True),
+                            "synthetic-binding", {competing: ["low"]})
+    elif other == "second-http":
+        profiles.save(dict(id="other", url="https://synthetic.invalid/v1",
+                           models=[competing], delegation=True), "")
+    pool = delegation_pool(profiles, resolve(profiles, "default"))
+    chat = Chat("ordinary", desktop.runtime.repo, "Покажи AI TEAM", pool, "one")
+
+    sol, astra = invoke(chat, "skill_read", name="AI TEAM")["reviewers"]
+    assert (sol["role"], astra["role"]) == ("SOL", "ASTRA")
+    if chosen:
+        assert sol["model"] == f"codex / {chosen}"
+    else:
+        assert sol["status"] == "ambiguous"
+        choices = [f"codex / {model}" for model in sol_models]
+        if other in ("second-codex", "second-http"):
+            choices.append(f"other / {competing}")
+        assert sol["choices"] == sorted(choices)
+    if other == "http-only":
+        assert astra["status"] == "ambiguous"
+    else:
+        assert astra["model"] == "codex / gpt-6.3-astra"
+
+
 def test_native_foreground_owner_marker_controls_skill_access(desktop, home, monkeypatch):
     from emrg.server.daemon import EmrgServer
 

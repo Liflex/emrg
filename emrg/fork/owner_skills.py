@@ -6,6 +6,7 @@ import re
 import stat
 
 from emrg.server.redaction import redact_string
+from .routes import Route
 
 
 ACTIONS = ("skill_list", "skill_read")
@@ -203,7 +204,32 @@ def read_skill(name):
     return dict(status="unavailable")
 
 
-def team_reviewers(pool):
+def _latest_codex_route(pool: dict[str, Route], choices: list[str], role: str) -> str | None:
+    numeric_model = re.compile(r"gpt-([0-9]+)(?:\.([0-9]+))?-" + role.lower())
+    provider_binding = None
+    versions = {}
+    for label in choices:
+        route = pool[label]
+        # A managed Route carries the binding and model list admitted by
+        # save_codex. A provider ID or model spelling alone proves neither.
+        if (not isinstance(route, Route) or route.kind != "codex" or not route.account
+                or route.model not in route.models or label != f"{route.provider} / {route.model}"):
+            return None
+        binding = (route.provider, route.account)
+        if provider_binding is not None and binding != provider_binding:
+            return None
+        provider_binding = binding
+        match = numeric_model.fullmatch(route.model)
+        if match is None:
+            return None
+        version = (int(match[1]), int(match[2] or "0"))
+        if version in versions:
+            return None
+        versions[version] = label
+    return versions[max(versions)]
+
+
+def team_reviewers(pool: dict[str, Route]):
     roles = {
         "SOL": "Проверь контракт, граничные случаи и регрессии. Укажи факты из задания.",
         "ASTRA": "Независимо проверь изоляцию, отказы и пробелы в доказательствах. Укажи способы проверки.",
@@ -213,8 +239,11 @@ def team_reviewers(pool):
         suffix = re.compile(r"(?:^|[._-])" + role.lower() + r"$")
         choices = sorted(label for label in pool if _ROUTE.fullmatch(label)
                          and suffix.search(label.split(" / ", 1)[1].rsplit("/", 1)[-1].lower()))
-        if len(choices) == 1:
-            reviewers.append(dict(role=role, model=choices[0], brief=brief))
+        chosen = choices[0] if len(choices) == 1 else None
+        if len(choices) > 1:
+            chosen = _latest_codex_route(pool, choices, role)
+        if chosen is not None:
+            reviewers.append(dict(role=role, model=chosen, brief=brief))
         else:
             reviewers.append(dict(role=role, status="ambiguous" if choices else "unavailable",
                                   choices=choices[:5], truncated=len(choices) > 5))

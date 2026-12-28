@@ -521,8 +521,11 @@ class DesktopServer(EmrgServer):
         if team_review is not None or (chat and chat.team):
             if not chat or team_review is None or chat.team is not team_review or _delegated.get():
                 return {"error": "AI TEAM requires a direct owner command."}
-            entry = next((entry for entry in team_reviewers(chat.pool)
-                          if entry["role"] == team_role and entry.get("model") == requested), None)
+            def selected_reviewer(pool):
+                return next((entry for entry in team_reviewers(pool)
+                             if entry["role"] == team_role and entry.get("model") == requested), None)
+
+            entry = selected_reviewer(chat.pool)
             if not entry:
                 raise ReviewDenied("маршрут не соответствует выбранной роли.")
             child = chat.pool[requested]
@@ -533,7 +536,7 @@ class DesktopServer(EmrgServer):
                 try:
                     session = Session.load(chat.sid, chat.cwd)
                     current_route = self._route(chat.sid)
-                    current = delegation_pool(profiles, current_route).get(requested)
+                    current_pool = delegation_pool(profiles, current_route)
                 except (OSError, ValueError):
                     raise ReviewDenied(ROUTE_CHANGED) from None
                 cancel = self._session_cancel.get(chat.sid)
@@ -541,7 +544,9 @@ class DesktopServer(EmrgServer):
                         or (cancel and cancel.is_set())
                         or resolve_client_tier(session, chat.sandbox) != "read-only"
                         or profiles.route_revision("chat/" + chat.sid) != team_review.revision
-                        or current_route != route or current != child or not self.tools.get("subagent")):
+                        or current_route != route or current_pool.get(requested) != child
+                        or not selected_reviewer(current_pool)
+                        or not self.tools.get("subagent")):
                     raise ReviewDenied(ROUTE_CHANGED)
 
             require_current()
