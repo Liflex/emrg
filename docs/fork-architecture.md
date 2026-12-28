@@ -184,6 +184,20 @@ chat model sees requested source. No second provider receives the chat for this 
 Only the owner interface can apply changes. Desktop mutations carry a verified window
 generation. A stale generation cannot authorize another switch or review action.
 
+`emrg_local self_check` accepts `action` and `quote`, with `quote` equal to the full
+current message in ordinary owner chat. Use a direct command such as
+`Проведи самопроверку EMRG` or `Разбери диагностику EMRG`. Indirect requests require
+clarification. Private, delegated, scheduled and reflection turns cannot run it.
+It lazily runs the three built-in synthetic checks for the 24-hour usage window,
+persona history and persona revert. The action takes no paths and accesses no real
+logs, chat history or observation settings. It reports `ok` for an empty failure
+map and returns only allowlisted `regression` or `unavailable` findings with fixed
+tracked source paths. An engine error or unexpected result yields `unavailable`.
+Each turn can start one run. A new explicit command requests a fresh run.
+The model may investigate the fixed paths with `read` and report uncertainty.
+Only an explicit change request permits `propose`, and applying it still needs
+the owner's local decision.
+
 The delegation_rules table stores scoped natural-language preferences. The model
 interprets intent, asks about uncertainty and can update a preference in conversation.
 An excerpt ties a proposal to the request. Before persisting any rule from chat, the
@@ -331,6 +345,8 @@ Owners can append, prioritize, defer, suppress, cancel or delete through the aut
 ## Инициативы · наблюдение, исследование и доставка
 
 **4. Наблюдения.** `observations.py` собирает локально категории событий окна, запуска, провайдера и контроллера. Из журнала окна допускаются только распознаваемые признаки. Курсор и обработанные события сохраняются одной транзакцией. Отдельно считаются эпизоды, повторы и операции. Пробел в источнике виден в сводке. Срок хранения событий — до 7 дней, сводок — до 30 дней. Включение начнёт наблюдение с текущей позиции. Исходные строки, тексты поручений и локальные идентификаторы остаются в установке.
+
+[Самопроверки](self-checks.md) используют синтетические записи и штатные пути расчёта расхода и принятия решений о правке личных документов. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
 
 **5. Очередь.** `initiative.py` и `initiative_runtime.py` поддерживают `off` (по умолчанию), `local` (сводки) и `auto` (явный допуск фоновой модели, маршрутов и направлений). Контроллер отдаёт приоритет текущей работе, держит одну аренду на установку и по умолчанию ждёт пять минут простоя. Периодическая проверка — раз в шесть часов без накопления пропущенных запусков. Суточные пределы UTC — 20 вызовов, 100 000 зарезервированных токенов, один новый кандидат. На исследование выделяется до двух вариантов, по 900 секунд на вариант. Начатый расход сохраняется при сбое и возобновлении. Потеря основания, смена маршрута или поколения и «Стоп» делают поздний ответ непригодным. При автоматическом запросе к Codex результат `unbounded` останавливает вызов до отправки, поскольку верхняя граница токенов не подтверждена. Такой маршрут также исключается из подбора рецензентов. Отдельно разрешённый ручной стендовый опыт имеет свой способ ограничения и учёта.
 

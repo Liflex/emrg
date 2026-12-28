@@ -167,3 +167,33 @@ it.each([
   expect(panel.getByRole('combobox',{name:mode})).toHaveDisplayValue(off)
   expect(panel.getByRole('button',{name:refresh})).toBeEnabled()
 })
+
+it.each([
+  ['ru','Локальные наблюдения','Самопроверка','Расход за 24 часа','Личность',
+    'Нарушена проверяемая гарантия','Недоступно'],
+  ['en','Local observations','Self-check','24-hour usage','Persona','Behavior check failed','Unavailable'],
+  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用'],
+])('shows self-check regression and unavailable as distinct observation rows in %s',
+  (locale,title,component,usage,persona,regression,unavailable)=>{
+    localStorage.setItem('emrg.locale',locale)
+    const row={source:'app',component:'self_check',version:'abcdef0',episodes:1,repeats:0,operations:1,gap:false}
+    const status:InitiativeStatus={...initiative,mode:'local',observations:[
+      {...row,id:'1',operation:'usage_24h',outcome:'regression'},
+      {...row,id:'2',operation:'persona_history',outcome:'unavailable'},
+      {...row,id:'3',operation:'persona_revert',outcome:'regression'},
+    ]}
+    render(<Initiatives sid={null} active={false} send={vi.fn()} onChat={vi.fn()} initiative={status}/>)
+    const summary=screen.getByText(title+' · 3')
+    fireEvent.click(summary)
+    const details=summary.parentElement as HTMLDetailsElement
+    expect(details.open).toBe(true)
+    const rows=within(details).getAllByRole('listitem')
+    expect(rows).toHaveLength(3)
+    expect(rows[0]).toHaveTextContent(component+' · '+usage)
+    expect(rows[0]).toHaveTextContent(regression)
+    expect(rows[1]).toHaveTextContent(component+' · '+persona)
+    expect(rows[1]).toHaveTextContent(unavailable)
+    expect(rows[2]).toHaveTextContent(component+' · '+persona)
+    expect(rows[2]).toHaveTextContent(regression)
+    expect(rows[2]).not.toHaveTextContent('persona_revert')
+})

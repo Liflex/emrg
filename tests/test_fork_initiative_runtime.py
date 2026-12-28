@@ -55,6 +55,88 @@ def test_initiative_controls_and_route_revision(runtime):
     assert configure(runtime)["status"] == "needs_model"
 
 
+def test_self_checks_flow_through_collector_to_status_without_creating_work(runtime, monkeypatch):
+    from emrg.fork import self_checks
+
+    called = []
+
+    def unavailable():
+        called.append(True)
+        raise OSError("synthetic failure")
+
+    original = self_checks._persona_revert
+
+    async def regression():
+        from emrg.fork.persona_context import PersonaTurn
+
+        project = PersonaTurn.request_messages
+
+        def faulty_projection(self, messages):
+            result = project(self, messages)
+            self.complete_documents.add("SOUL")
+            return result
+
+        with monkeypatch.context() as fault:
+            fault.setattr(PersonaTurn, "request_messages", faulty_projection)
+            return await original()
+
+    monkeypatch.setattr(self_checks, "_persona_revert", regression)
+    monkeypatch.setattr(self_checks, "_usage_24h", unavailable)
+
+    async def verify():
+        layer = runtime.initiative_runtime
+        await runtime.tick()
+        assert layer.collector is None and not called
+        assert configure(runtime)["status"] == "ok"
+        await runtime.tick()
+        await layer.collector
+        state = runtime.snapshot()["initiative"]
+        rows = state["observations"]
+        assert {(r["component"], r["operation"], r["outcome"]) for r in rows} == {
+            ("self_check", "persona_revert", "regression"),
+            ("self_check", "usage_24h", "unavailable"),
+        }
+        assert not any(state["jobs"].values())
+        layer.collect_after = 0
+        await runtime.tick()
+        await layer.collector
+        assert called == [True]
+        assert runtime.snapshot()["initiative"]["observations"] == rows
+        assert configure(runtime, mode="off")["status"] == "ok"
+        await runtime.tick()
+        assert runtime.snapshot()["initiative"]["observations"] == []
+
+    asyncio.run(verify())
+
+
+def test_self_check_result_is_discarded_after_disable_and_reenable(runtime, monkeypatch):
+    from emrg.fork import initiative_runtime
+
+    # Use the same timestamp for both decisions so that the local mode epoch matters.
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    layer = runtime.initiative_runtime
+
+    async def verify():
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def run():
+            entered.set()
+            await finish.wait()
+            return {"usage_24h": "regression"}
+
+        monkeypatch.setattr(layer.self_checks, "run", run)
+        assert configure(runtime, mode="local")["status"] == "ok"
+        collection = asyncio.create_task(layer._collect_self_checks())
+        await entered.wait()
+        assert configure(runtime, mode="off")["status"] == "ok"
+        assert configure(runtime, mode="local")["status"] == "ok"
+        finish.set()
+        await collection
+        assert runtime.snapshot()["initiative"]["observations"] == []
+
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize("change", ["url", "credential"])
 def test_stale_route_snapshot_cannot_enable_automatic_mode(runtime, change):
     desktop = dict(desktop=True, window_generation=1)
