@@ -15,6 +15,7 @@ from .journal import write
 from . import owner_skills
 from .intake import standalone as standalone_note
 from .persona_context import private_turn
+from .self_checks import _PersonaHistoryCase
 from .team_review import ReviewRequest
 from .trees import commit_id, file_at, git
 
@@ -30,52 +31,51 @@ _SELF_CHECK_COMMAND = re.compile(
 _SELF_CHECK_GUIDE = {
     "usage_24h": dict(
         paths=("emrg/server/usage_ledger.py",),
-        source="UsageLedger.reading", line=213,
+        source="UsageLedger.reading", line=200,
         fixture="emrg/fork/self_checks.py::_usage_24h",
         expected="An inclusive 24-hour window preserves missing counts and per-chat totals.",
         verify="Compare fixed records at both window edges and a missing count with an actual zero.",
     ),
     "persona_history": dict(
         paths=("emrg/fork/native.py", "emrg/fork/persona_context.py"),
-        source="DesktopServer._turn_history", line=269,
+        source="DesktopServer._turn_history", line=255,
         fixture="emrg/fork/self_checks.py::_persona_history",
         expected="Earlier chat or PROJECT content requires a quoted single-target instruction and local approval for a shared edit.",
         verify="Try a stale quote, different targets, a withdrawal and a direct single-target edit. Decline the last preview and verify no write.",
     ),
     "persona_revert": dict(
         paths=("emrg/fork/persona_context.py",),
-        source="PersonaTurn._execute", line=744,
+        source="PersonaTurn._execute", line=740,
         fixture="emrg/fork/self_checks.py::_persona_revert",
         expected="Only an exact single-target command with a complete current revision reaches the archived replacement preview.",
         verify="Compare partial and complete reads, with ambiguous and clear requests. Check that a denial leaves the document intact.",
     ),
     "reflection_off": dict(
         paths=("emrg/fork/native.py", "emrg/server/daemon.py"),
-        source="DesktopServer._maybe_reflect_memory", line=315,
+        source="DesktopServer._maybe_reflect_memory", line=302,
         fixture="emrg/fork/self_checks.py::_reflection_off",
         expected="A completed personal desktop reply never starts legacy memory reflection for any profile.",
         verify="Call the hook with synthetic HTTP and Codex bindings and check for spawned tasks.",
     ),
     "cancel_scope": dict(
         paths=("emrg/server/daemon.py", "emrg/fork/turn_checks.py"),
-        source="EmrgServer._cancel_target", line=2201,
+        source="EmrgServer._cancel_target", line=2185,
         fixture="emrg/fork/turn_checks.py::check_cancel",
         expected="An explicit session ID resolves only to that session. A stale ID resolves to no event or task.",
         verify="Compare the resolver's targets for stale, matching and implicit session IDs with two synthetic sessions.",
     ),
     "task_replay": dict(
-        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py"),
-        source="TurnReceipts.reserve", line=51,
+        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py"),
+        source="TurnReceipts.reserve", line=40,
         fixture="emrg/fork/turn_checks.py::check_replay",
-        expected="A reserved, completed or interrupted request ID in the same chat cannot be admitted again.",
-        verify="Reserve and finish synthetic requests in SQLite memory, then recreate TurnReceipts and compare admission and delivery eligibility.",
+        expected=("A read-only request stays separate from the active writer. A stale retained inbox row "
+                  "cannot replay. Each request ID allows at most one dispatch in the same chat, including after restart."),
+        verify=("Start with TurnReceipts.reserve and check_replay. Compare admission and delivery after "
+                "recreating TurnReceipts. In DesktopServer._separate_turn check sandbox separation, and in "
+                "DesktopServer._claim_inbox_injection check that a stale retained inbox row adds no dispatch."),
     ),
 }
-_PERSONA_HISTORY_CASES = frozenset({
-    "stale_quote", "greeting", "unrelated_edit", "alternative_ru", "alternative_newline_ru",
-    "alternative_en", "withdrawal_newline", "second_document", "withdrawal",
-    "approval_declined", "no_history_control",
-})
+_PERSONA_HISTORY_CASES = {case.value: case for case in _PersonaHistoryCase}
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _SELF_CHECK_ACTIONS = ("self_check", "list", "read")
 
@@ -89,18 +89,22 @@ def _persona_history_finding(case):
     source, line = "_owner_instruction", 72
     expected = "Return owner_instruction_required without approval, archive read or edit."
     verify = "Replay the named case in the fixture."
-    if case == "stale_quote":
+    if case is _PersonaHistoryCase.STALE_QUOTE:
         paths.insert(0, "emrg/fork/native.py")
-        source, line = "DesktopServer._turn_history", 269
-    elif case == "withdrawal":
+        source, line = "DesktopServer._turn_history", 255
+    elif case is _PersonaHistoryCase.WITHDRAWAL:
         verify = "Replay the synthetic prompt «Перепиши SOUL, но не сейчас.» with history."
-    elif case == "approval_declined":
-        source, line = "PersonaTurn._approve", 856
-        expected = "Show one approval for the exact SOUL replacement, then return cancelled without an archive read or edit."
-    elif case == "no_history_control":
-        source, line = "PersonaTurn._execute", 744
+    elif case in (_PersonaHistoryCase.APPROVAL_DECLINED, _PersonaHistoryCase.DIRECT_EDIT_DECLINED):
+        source, line = "PersonaTurn._approve", 855
+        expected = "Show one approval for the exact SOUL replacement, then return cancelled with no archive read or edit."
+    elif case is _PersonaHistoryCase.DIRECT_REVERT_DECLINED:
+        source, line = "PersonaTurn._execute", 740
+        expected = ("With the complete current SOUL revision already read, perform one archive read and show "
+                    "one approval for the exact archived replacement. On denial return cancelled with no edit.")
+    elif case is _PersonaHistoryCase.NO_HISTORY_CONTROL:
+        source, line = "PersonaTurn._execute", 740
         expected = "Return ok and record one SOUL replacement with confirmed=False when no history was used."
-    return dict(case=case, paths=paths, source=source, line=line, expected=expected, verify=verify)
+    return dict(case=case.value, paths=paths, source=source, line=line, expected=expected, verify=verify)
 
 
 @dataclass
@@ -275,6 +279,8 @@ class OwnerTool:
             "self_check runs six synthetic checks once on a direct ordinary owner command "
             "like «Проведи самопроверку EMRG». Supply only action and the exact command as quote, "
             "without the displayed timestamp or any other metadata. "
+            "To investigate a finding, use its named source function. read returns up to 200 lines. "
+            "Start a little before the function and use the line hint as an approximate starting point. "
             "skill_list lists portable skill names on a direct owner command like «Покажи локальные навыки». "
             "skill_read takes name on a direct command like «Прочитай навык example» "
             "or «Покажи AI TEAM» with name 'AI TEAM'. Both take quote equal to the full current "
@@ -346,7 +352,7 @@ class OwnerTool:
         case = cases.get("persona_history") if type(cases) is dict else None
         if (failures.get("persona_history") == "regression"
                 and type(case) is str and case in _PERSONA_HISTORY_CASES):
-            findings["persona_history"].update(_persona_history_finding(case))
+            findings["persona_history"].update(_persona_history_finding(_PERSONA_HISTORY_CASES[case]))
         return dict(status="findings" if findings else "ok", findings=findings, edits=False)
 
     async def run(self, chat, args):
