@@ -361,6 +361,73 @@
           "verify": "创建标题相同的测试会话，按已知的地址部分搜索并打开匹配结果。"
         }
       }
+    },
+    {
+      "id": "behavioral-self-checks",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Поведенческие самопроверки",
+          "summary": "EMRG проверяет учёт за 24 часа и два правила Личности на синтетических данных. Обычный чат владельца возвращает свежий результат по прямой команде. При включённых наблюдениях локальная сводка показывает нарушения и недоступность проверок.",
+          "verify": "Проверьте штатный путь и внесённый дефект на синтетическом стенде. Сверьте результат команды «Проведи самопроверку EMRG» и категорию в разделе «На разбор» при включённых наблюдениях."
+        },
+        "en": {
+          "title": "Behavioral self-checks",
+          "summary": "EMRG checks 24-hour usage accounting and two Persona rules with synthetic data. A direct command in ordinary owner chat returns a fresh result. With observations enabled, the local summary shows regressions and unavailable checks.",
+          "verify": "Exercise the normal path and an injected fault in a synthetic setup. Check the result of “Run the EMRG self-check” and the category under For review with observations enabled."
+        },
+        "zh": {
+          "title": "行为自检",
+          "summary": "EMRG 使用合成数据检查 24 小时用量统计和两条人格规则。在所有者普通聊天中直接下达命令即可获得本次结果。启用观察后，本地摘要会显示回归问题及无法完成的检查。",
+          "verify": "在合成测试环境中验证正常流程和人为注入的故障。启用观察后，核对命令“Run the EMRG self-check”的返回结果及待审查页面中的分类。"
+        }
+      }
+    },
+    {
+      "id": "persona-edit-safeguards",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Защита правок и откатов Личности",
+          "summary": "Когда личный ход использовал предыдущие сообщения или содержимое PROJECT, для правки общего документа требуются текущее поручение с именем документа и локальное подтверждение. Для отката по запросу модели нужны полная текущая редакция и подтверждение точной архивной замены.",
+          "verify": "На вымышленных документах проверьте отказ при отсутствии точного поручения после чтения истории и отказ при неполном чтении перед откатом. Проверьте запрос подтверждения при соблюдении условий."
+        },
+        "en": {
+          "title": "Persona edit and restore safeguards",
+          "summary": "When a private turn uses earlier chat messages or PROJECT content, editing a shared document requires a current instruction naming it and local approval. A model-requested restore requires the complete current revision and approval of the exact archived replacement.",
+          "verify": "With synthetic documents, check that an edit is denied after history use without the exact instruction, and that a restore is denied after a partial read. Check for an approval prompt when the requirements are met."
+        },
+        "zh": {
+          "title": "人格文档编辑与恢复保护",
+          "summary": "私密轮次使用先前的聊天消息或 PROJECT 内容时，编辑共享文档需要所有者在当前指令中明确点名文档，并在本地确认。模型请求恢复文档时，须读取完整的当前版本，并确认将用于替换的确切存档版本。",
+          "verify": "使用合成文档验证两种拒绝情况：使用历史消息后缺少明确指令，以及恢复前只读取了部分文档。满足条件时检查是否出现确认提示。"
+        }
+      }
+    },
+    {
+      "id": "no-implicit-lark-grants",
+      "origin": "fork",
+      "area": "core",
+      "revision": "e8d4adc0",
+      "text": {
+        "ru": {
+          "title": "Lark без неявного доступа",
+          "summary": "Начиная с e8d4adc0, режим Liflex пропускает список унаследованных разрешений до раскрытия путей и проверки каталогов или реестра. Данные Lark из этого списка не попадают в разрешения на запись и контекст модели. Явные разрешения сеанса доступны по обычным правилам.",
+          "verify": "На синтетических путях проверьте отсутствие неявного разрешения и связанных записей в контексте Liflex. Проверьте выдачу и отзыв явного разрешения и контрольный запуск в режиме исходного CLI."
+        },
+        "en": {
+          "title": "Lark without implicit access",
+          "summary": "As of e8d4adc0, Liflex mode skips the inherited grant manifest before expanding paths or probing directories or the registry. Its Lark entries stay out of writable grants and model context. Explicit session grants follow the usual policy.",
+          "verify": "Use synthetic paths to check that Liflex omits the implicit grant and its context entries. Check explicit grant and revocation, with the original CLI mode as a control."
+        },
+        "zh": {
+          "title": "Lark 不再获得隐式访问权限",
+          "summary": "从 e8d4adc0 起，Liflex 模式在展开路径或探测目录和注册表之前跳过继承的授权清单。清单中的 Lark 条目不会进入可写权限或模型上下文。显式会话授权仍按现有规则处理。",
+          "verify": "用合成路径验证 Liflex 省略了隐式授权及其上下文条目。检查显式授权与撤销，并以原始命令行模式作为对照。"
+        }
+      }
     }
   ]
 }
