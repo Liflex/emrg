@@ -1,0 +1,43 @@
+.persona-mode-indicator {
+  display: flow-root;
+  min-width: 0;
+  margin-bottom: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-inline-start-width: 3px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.persona-mode-indicator[data-mode="active"] {
+  border-inline-start-color: #9663f5;
+  background: color-mix(in srgb, #9663f5 15%, var(--bg-panel));
+}
+
+.persona-mode-indicator[data-mode="uncertain"] {
+  border-inline-start-color: #bd7800;
+  background: color-mix(in srgb, #bd7800 12%, var(--bg-panel));
+}
+
+.persona-mode-details {
+  overflow-wrap: anywhere;
+}
+
+.persona-mode-recipient {
+  margin-inline-start: 0.6em;
+}
+
+.persona-mode-indicator > button {
+  float: inline-end;
+  margin-inline-start: 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0 4px;
+}

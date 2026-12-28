@@ -42,7 +42,7 @@ export interface DaemonBridgeContextValue {
   reinit: () => void;
 }
 
-const DaemonBridgeContext = createContext<DaemonBridgeContextValue | null>(null);
+export const DaemonBridgeContext = createContext<DaemonBridgeContextValue | null>(null);
 
 /** preload.js 暴露的 window.emrg 最小形状（init/onEvent/sendMessage 三个通道） */
 interface EmrgWindow {

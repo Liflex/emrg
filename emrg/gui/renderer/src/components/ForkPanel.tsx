@@ -88,8 +88,10 @@ export function ForkPanel({sid,onChat}:{sid:string|null;onChat:(id:string,messag
   useEffect(()=>{
     function providers(){show(1)}
     function changes(){show(0)}
+    function persona(){show(4)}
     window.addEventListener('liflex-changes',changes)
     window.addEventListener('liflex-providers',providers)
+    window.addEventListener('liflex-persona',persona)
     if(saved.open && !dialog.current?.open){markOpen(true);dialog.current?.showModal()}
     void refresh()
     const timer=setInterval(refresh,2000)
@@ -97,6 +99,7 @@ export function ForkPanel({sid,onChat}:{sid:string|null;onChat:(id:string,messag
       clearInterval(timer)
       window.removeEventListener('liflex-changes',changes)
       window.removeEventListener('liflex-providers',providers)
+      window.removeEventListener('liflex-persona',persona)
     }
   },[])
   async function call(op:string,payload:Data={},localNotice=false){

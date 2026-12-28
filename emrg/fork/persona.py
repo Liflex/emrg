@@ -130,7 +130,7 @@ class Persona:
         data = _json(dict(binding=self._binding, current=current, pending=pending))
         files.write(self._scratch, self._checkpoint, data)
 
-    def _read_journal(self):
+    def _read_journal(self, *, reconcile=True):
         data = files.read(self._journal)
         checkpoint = files.read(self._checkpoint)
         if data is None and checkpoint is None:
@@ -143,6 +143,8 @@ class Persona:
         if pin["binding"] != self._binding or digest not in (current, pending):
             raise files.UnsafeFile("Persona journal does not match its checkpoint")
         if pending is not None:
+            if not reconcile:
+                raise files.UnsafeFile("Persona journal needs reconciliation")
             # The atomic journal replacement is the commit boundary. A stopped
             # writer can leave either side of it, but no other revision is valid.
             self._pin(digest)
@@ -219,6 +221,17 @@ class Persona:
     def _allowed(state, fingerprint):
         settings = state["settings"]
         return _route(fingerprint) and settings["enabled"] and settings["route"] == fingerprint
+
+    @_safe
+    def composer_settings(self):
+        # Match the foreground turn's fast path before touching the private store.
+        if not self._journal.is_file():
+            return dict(status="ok", enabled=False)
+        with files.locked(self._folder, create=False):
+            state = json.loads(self._read_journal(reconcile=False))
+            if state["schema"] != 1 or state["binding"] != self._binding or state["pending"]:
+                return _status("blocked")
+            return dict(status="ok", **self._settings(state, owner=True))
 
     @_safe
     def configure(self, *, enabled, route_fingerprint=None, self_edit=False, expected_generation=None, renew=False):
