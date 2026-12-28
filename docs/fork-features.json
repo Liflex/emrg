@@ -5,21 +5,45 @@
       "id": "feature-journal",
       "origin": "fork",
       "area": "core",
+      "revision": "1449c27c",
       "text": {
         "ru": {
           "title": "Журнал функций",
-          "summary": "В «Изменениях» видны возможности активной версии, состояние локальных правок и список для подготовки местных черновиков для сообщества.",
-          "verify": "Откройте «Изменения», отметьте функцию, закройте и снова откройте журнал. Проверьте пометку и предпросмотр черновика."
+          "summary": "Журнал показывает функции активной версии, локальные решения по обновлениям оригинала и записанные откаты. Для поддерживаемых записей доступны местные черновики для сообщества.",
+          "verify": "В тестовой установке откройте журнал, проверьте SHA применённого обновления и историю отката. В фильтре «Пропущено» сверьте решение и доступность только просмотра."
         },
         "en": {
           "title": "Feature journal",
-          "summary": "Changes shows features from the active revision, the state of local changes and a shortlist for local community drafts.",
-          "verify": "Open Changes and shortlist a feature. Close and reopen the journal, then check the selection and preview the draft."
+          "summary": "The journal shows features from the running revision, local decisions on upstream updates and recorded rollbacks. Eligible entries support local community drafts.",
+          "verify": "In a test installation, open the journal and check the applied commit SHA and rollback history. Filter for Skipped and verify the decision and read-only entry."
         },
         "zh": {
           "title": "功能日志",
-          "summary": "在“变更”中可查看运行版本的功能、本地变更状态和用于准备本地社区草稿的候选清单。",
-          "verify": "打开“变更”并将一项功能加入候选清单。关闭并重新打开日志，检查标记并预览草稿。"
+          "summary": "日志显示运行版本的功能、上游更新的本地决定和已记录的回退。符合条件的条目可用于在本地准备社区草稿。",
+          "verify": "在测试安装中打开日志，核对已应用的提交 SHA 和回退历史。筛选“已跳过”，核对决定并确认条目只读。"
+        }
+      }
+    },
+    {
+      "id": "owner-skill-access",
+      "origin": "fork",
+      "area": "core",
+      "revision": "3dac10c6",
+      "text": {
+        "ru": {
+          "title": "Локальные навыки в чате владельца",
+          "summary": "В обычном чате можно явно запросить список навыков или текст переносимого навыка по имени. Прочитанный текст доступен выбранной модели в истории чата.",
+          "verify": "В тестовой установке запросите список и чтение вымышленного навыка по имени. Проверьте результат в обычном чате и отказ в личном режиме."
+        },
+        "en": {
+          "title": "Local skills in owner chat",
+          "summary": "Ordinary owner chat can list skills or read a portable skill by name on an explicit request. The text enters chat history visible to the selected model.",
+          "verify": "In a test installation, list skills and read a synthetic skill by name. Check the result in ordinary chat and that private mode denies the request."
+        },
+        "zh": {
+          "title": "所有者聊天中的本地技能",
+          "summary": "所有者可在普通聊天中明确请求列出技能，或按名称读取可移植技能。读取的文本进入聊天记录，所选模型可以看到。",
+          "verify": "在测试安装中列出技能并按名称读取一项虚构技能。检查普通聊天中的结果，再确认私密模式会拒绝该请求。"
         }
       }
     },
@@ -31,18 +55,40 @@
       "text": {
         "ru": {
           "title": "Поручения на разбор",
-          "summary": "Поручение можно сохранить локально из чата, окна или терминала. Запись переживает перезапуск. В автоматическом режиме повышение приоритета может поставить в очередь поддерживаемую диагностическую задачу.",
+          "summary": "Поручение можно сохранить локально из чата, окна или терминала. Запись переживает перезапуск. Повышение приоритета может поставить распознанную диагностику в очередь при действующем автоматическом допуске.",
           "verify": "В тестовой установке добавьте вымышленное поручение в «На разбор» без модели. Перезапустите приложение и сверьте номер и статус записи."
         },
         "en": {
           "title": "Deferred requests",
-          "summary": "Save a request locally from chat, the desktop or the terminal. The record survives a restart. In automatic mode, prioritizing it can queue a supported diagnostic objective.",
+          "summary": "Save a request locally from chat, the desktop or the terminal. The record survives a restart. Prioritizing a supported diagnostic can enqueue it when automatic research is authorized.",
           "verify": "In a test installation, add a synthetic request under Deferred without a model. Restart and check its number and status."
         },
         "zh": {
           "title": "待处理请求",
-          "summary": "可从聊天、桌面或终端在本地保存请求，重启后仍保留记录。在自动模式下，提高优先级可将受支持的诊断目标加入队列。",
+          "summary": "可从聊天、桌面或终端在本地保存请求，重启后仍保留记录。获得自动研究授权后，提高优先级可将受支持的诊断任务加入队列。",
           "verify": "在测试安装中，不使用模型，在“待处理”中添加一条虚构请求。重启后检查编号和状态。"
+        }
+      }
+    },
+    {
+      "id": "initiative-queue-recovery",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Восстановление очереди инициатив",
+          "summary": "После сбоя постановка восстанавливается по проверенному подписанному намерению без дубликата. Устаревшие основания снимаются перед захватом задачи. Для старого приоритета без действительного намерения требуется новое действие владельца.",
+          "verify": "На стенде прервите постановку после квитанции, перезапустите контроллер и проверьте единственную задачу. Отложите поручение до захвата и проверьте отзыв основания."
+        },
+        "en": {
+          "title": "Initiative queue recovery",
+          "summary": "After an interruption the queue can recover a submission from a validated signed intent without duplication. Stale sources are removed before a claim. A legacy priority without a valid intent requires a fresh owner action.",
+          "verify": "In a test installation, interrupt enqueue after the receipt, restart the controller and check for one job. Defer the request before a claim and check that its source is withdrawn."
+        },
+        "zh": {
+          "title": "主动研究队列恢复",
+          "summary": "中断后，队列可凭验证通过的签名意图恢复入队，避免重复提交。领取任务前会移除过期的任务依据。缺少有效意图的旧优先级需要所有者重新操作。",
+          "verify": "在测试安装中于生成回执后中断入队，重启控制器并确认只有一个任务。在领取前暂缓请求，确认其任务依据已撤销。"
         }
       }
     },

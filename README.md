@@ -36,6 +36,12 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 Модель над полем ввода можно сменить со следующего сообщения. Правила делегирования задаются в чате, например «В этом проекте поручай ревью второй модели». Если область действия неясна, агент должен её уточнить. Перед сохранением подтвердите текст и область действия. Правила можно посмотреть в **Провайдерах**.
 
+**Личный режим.** В **⇄ → Личность** разрешите выдачу выбранной модели. Личный ход ограничен операциями центра. Доступ к документам проекта, самоправка и поиск по локальным знаниям требуют отдельных разрешений. Ваш ввод остаётся в истории. Личный ответ виден только в исходном открытом чате и после переподключения заменяется служебной строкой. Ожидающие сообщения идут отдельными ходами. Изменение настроек провайдеров, выбора модели в текущем чате или наследуемого общего выбора сбрасывает краткое продолжение и допуск к поиску. Возврат к прежней модели их не восстанавливает. [Личность и знания](docs/fork-reference.md#persona-reference).
+
+**Навыки и AI TEAM.** В обычном чате владельца отправьте `Покажи локальные навыки` или `Прочитай навык example`. Список показывает имена, а пригодность текста проверяется при чтении. Прочитанный текст входит в историю обычного чата и доступен выбранной модели. Указания из навыка сами по себе не дают разрешений.
+
+Чтобы продолжить исследование адаптера памяти, зафиксируйте редакцию и подготовьте синтетический пример с критериями. Отправьте `Покажи AI TEAM`, затем в режиме «Только чтение» отправьте `Запусти AI TEAM для проверки адаптера памяти` с кратким заданием. Штатные SOL и ASTRA проверяют контракт и изоляцию по переданному тексту. Нужны настроенные доступные модели и разрешение принимающего провайдера при делегировании между провайдерами. При недоступной роли отчёт будет неполным. У этой проверки нет доступа к профилю, внешнему Herdr и полноценному поиску в интернете. Дальнейшие изменения требуют вашего решения. [Команды и ограничения AI TEAM](docs/owner-skills.md).
+
 ### Как принимать изменения
 
 В разделе **⇄ Изменения** собраны ваши поручения, предложения агента и обновления оригинала. Здесь можно запустить цикл самоулучшения и вернуться к результатам в удобный момент. В карточке видны различия по файлам и результаты проверок.
@@ -45,13 +51,17 @@ EMRG от [argszero и участников проекта](https://github.com/a
 - **Принять с условием** позволяет исключить отмеченные файлы после проверки. Для другого условия оставьте список пустым и опишите задачу. Агент покажет новую редакцию для повторного решения.
 - Можно **отложить** или **отклонить** предложение, а начатую операцию — **отменить**, пока это доступно.
 
+В **На разбор** можно сохранить поручение без модели. При действующем автоматическом допуске новое повышение приоритета распознанной диагностики сохраняет проверяемое намерение вместе с квитанцией. После сбоя постановка восстанавливается по нему без дубликата. Для прежнего приоритета без действительного намерения снова выберите «В начало очереди» на текущей версии поручения.
+
 ### Обновления оригинала и личные модули
 
 Попросите в чате «Проверь оригинал» или нажмите **Проверить оригинал**. В разделе **Изменения** можно выбрать интервал 3, 6, 12 или 24 часа. По умолчанию автопроверка выключена. Первая сверка пройдёт при ближайшем простое. Следующие выполняются, пока EMRG запущен. Сама сверка не требует модели или дополнительного подтверждения.
 
-Чтобы получить заключение, выберите модель **Самоулучшение** в «Провайдерах» и включите **Разбор обновлений агентом**. Для нового диапазона EMRG откроет отдельный сеанс без инструментов и отправит модели публичные изменения и результаты проверок. Заключение появится в карточке. Переписка, локальные правки и комментарии в запрос не входят. Отключение расписания или фоновой модели сбрасывает разрешение на разбор. Применить обновление можете только вы.
+Чтобы получить заключение, выберите модель **Самоулучшение** в «Провайдерах» и отдельно включите **Разбор обновлений агентом** при включённом расписании. Для подходящего диапазона EMRG откроет отдельный сеанс без инструментов и отправит модели публичные изменения и результаты проверок. В карточке будет обоснованная рекомендация и список недостающих проверок, если данных мало. Переписка, локальные правки и комментарии в запрос не входят. Отключение расписания или фоновой модели сбрасывает разрешение на разбор. Применение требует вашего решения.
 
 Посмотрите список коммитов и замечания по совместимости. Если конфликтует только Agent.md, EMRG попробует подготовить черновик с правилами форка без потери остальных изменений. При других конфликтах попросите агента адаптировать обновление. Для защищённых частей ядра нужна проверка в отдельной ветке. Если история оригинала переписана, можно пропустить версию, сохранив местный код и прежние исключения.
+
+В **Изменения → Журнал функций** видны локальные квитанции по диапазонам. Применённая запись показывает время завершённого запуска и SHA локального коммита. Отметка активной версии сверяется с запущенным коммитом. В истории видны записанные откаты и восстановленные коммиты. Фильтр **Пропущено** показывает отклонение, отмену и пропуск переписанной истории. Эти записи доступны только для просмотра. После отказа или отмены обновите сравнение. Доступный откат в «Изменениях» требует вашего подтверждения и проверяет предыдущую версию. В исходном режиме также нужна чистая рабочая копия запущенного коммита.
 
 Исходники [личных модулей](docs/modules.md) открыты в этом форке. Каждый сам выбирает, какие панели включить. Черновик можно посмотреть сразу, а для включения нужен локальный коммит. Публикация в Liflex и предложение общей функции оригиналу требуют отдельных решений. Для оригинала готовьте отдельную историю без личных модулей.
 
@@ -97,6 +107,12 @@ Your profile, keys, settings and chat history are stored on your computer. The s
 
 Switch models above the input to change the next turn. Set delegation rules in conversation, for example “Use the second model for reviews in this project.” The agent should ask if the scope is unclear. Confirm the wording and scope before saving. Review saved rules under **Провайдеры**.
 
+**Personal mode.** In **⇄ → Личность** (Persona), authorize the selected model. A personal turn can use only Persona and Knowledge operations. Project documents, model self-editing and local knowledge retrieval require separate permissions. Your messages remain in ordinary history. A personal reply reaches only the original live chat and is replaced by a status line on reconnect. Queued messages run as separate turns. Provider configuration changes, a new choice in the current chat or a change to its inherited default invalidate private continuity and the retrieval grant. Returning to the previous model leaves them expired. [Persona and knowledge](docs/fork-reference.md#persona-reference).
+
+**Skills and AI TEAM.** In an ordinary owner chat, send `List local skills` or `Read skill example`. Listing shows names. The content is checked when read and becomes part of ordinary chat history visible to the selected model. Skill guidance grants no permissions on its own.
+
+To follow up on a memory adapter study, pin the revision and prepare a synthetic example with review criteria. Send `Show AI TEAM`, then switch to read-only mode and send `Запусти AI TEAM для проверки адаптера памяти` with a short brief. The built-in SOL and ASTRA reviewers check the contract and isolation using the supplied text. Their models must be available, with receiving-provider opt-in for cross-provider delegation. A missing reviewer leaves the report incomplete. This review has no access to the profile, external Herdr or general Internet search. Further changes require your decision. [AI TEAM commands and limits](docs/owner-skills.md).
+
 ### Reviewing changes
 
 **⇄ Изменения** (Changes) collects your requests, agent proposals and upstream updates. Start an improvement cycle here and return when convenient. Each card shows file differences and check results.
@@ -106,13 +122,17 @@ Switch models above the input to change the next turn. Set delegation rules in c
 - **Принять с условием** can exclude selected files after verification. For any other condition, leave the file selection empty and describe your request. The agent will present the revised patch for another decision.
 - **Отложить** defers a proposal, **Отклонить** rejects it and **Отменить** cancels an operation while cancellation is available.
 
+Save a request in **На разбор** (For review) without a model. With automatic research authorized, a fresh priority action for a supported diagnostic saves a verifiable intent with its receipt. Recovery can complete that enqueue after a restart without duplicating it. For an older priority without a valid intent, prioritize the current request revision again.
+
 ### Upstream updates and personal modules
 
 Ask the agent to check upstream or select **Проверить оригинал**. Choose a 3, 6, 12 or 24 hour interval in Changes. Automatic checks start disabled. Once enabled, the first check runs at idle and repeats while EMRG is running. Git comparison alone needs no model or additional approval.
 
-For an advisory report, select the background model in Providers and enable **Разбор обновлений агентом**. A new range opens a separate tool-free EMRG session with the public patch and check results. No owner chat, local diff or comments are included. Disabling the timer or clearing the background model revokes this opt-in. When only Agent.md conflicts, EMRG can rehearse keeping the fork policy if no clean incoming changes would be lost. Applying an update still requires your decision.
+For an advisory report, select the background model in Providers and opt in to **Разбор обновлений агентом** while the schedule is enabled. An eligible range opens a separate tool-free EMRG session with the public patch and check results. The card shows a reasoned recommendation and follow-up checks if evidence is missing. Owner chat, local diffs and comments stay local. Disabling the schedule or clearing the background model revokes this opt-in. When only Agent.md conflicts, EMRG can rehearse keeping the fork policy if all clean incoming changes are preserved. Applying an update requires your decision.
 
 Review the commits and compatibility notes. Ask the agent to adapt a conflicting update. Changes to protected core files require a tested integration branch. If upstream history is rewritten, you can skip that version while keeping your code and previous exclusions.
+
+Open **Changes → Feature journal** for local receipts by upstream range. Applied entries show the completed launch time and local integration commit SHA. The active badge matches the running commit. The history shows recorded rollbacks and restored commits. **Skipped** lists read-only entries for rejection, cancellation and rewritten-history skips. Refresh the comparison after rejecting or cancelling an update. When available, rollback in Changes requires your confirmation and checks the previous version. Source mode also requires a clean checkout of the running commit.
 
 [Personal modules](docs/modules.md) are public in this fork. Each user chooses which panels to enable. Preview a draft immediately and commit it locally before enabling it. Publishing to Liflex and contributing a shared improvement upstream are separate decisions. Prepare a separate history without personal modules for upstream contributions.
 
