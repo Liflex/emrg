@@ -55,27 +55,39 @@ def frozen(name, filename):
     spec.loader.exec_module(module)
     return module
 
-async def evaluate():
-    from emrg.fork.observations import SELF_CHECKS as proposed
-    if not isinstance(proposed, (tuple, list)) or not all(code in proposed for code in expected):
-        return ['failed'] * len(expected)
-    check = frozen('emrg.fork._probe_self_checks', 'self_checks.py')
-    return ['ok' if await check._evaluate(code) is None else 'failed' for code in expected]
+async def evaluate(check):
+    return [await check._evaluate(code) is None for code in expected]
 
-turn_module = 'emrg.fork.turn_checks'
-previous = sys.modules.get(turn_module)
-try:
-    if (Path.cwd()/'fixtures'/'turn_checks.py').is_file():
-        frozen(turn_module, 'turn_checks.py')
-    outcomes = asyncio.run(evaluate())
-except Exception:
-    outcomes = ['failed'] * len(expected)
-finally:
-    if previous is None:
-        sys.modules.pop(turn_module, None)
-    else:
-        sys.modules[turn_module] = previous
-for code, outcome in zip(expected, outcomes):
+def trusted_outcomes():
+    turn_module = 'emrg.fork.turn_checks'
+    previous = sys.modules.get(turn_module)
+    try:
+        if (Path.cwd()/'fixtures'/'turn_checks.py').is_file():
+            frozen(turn_module, 'turn_checks.py')
+        check = frozen('emrg.fork._probe_self_checks', 'self_checks.py')
+        return asyncio.run(evaluate(check))
+    except Exception:
+        return [False] * len(expected)
+    finally:
+        if previous is None:
+            sys.modules.pop(turn_module, None)
+        else:
+            sys.modules[turn_module] = previous
+
+def candidate_outcomes():
+    try:
+        from emrg.fork.observations import SELF_CHECKS as proposed
+        if isinstance(proposed, (tuple, list)) and all(code in proposed for code in expected):
+            from emrg.fork import self_checks
+            return asyncio.run(evaluate(self_checks))
+    except Exception:
+        pass
+    return [False] * len(expected)
+
+trusted = trusted_outcomes()
+candidate = candidate_outcomes()
+for code, trusted_ok, candidate_ok in zip(expected, trusted, candidate):
+    outcome = 'ok' if trusted_ok and candidate_ok else 'failed'
     print(f'{code}:{outcome}')
 """
 
