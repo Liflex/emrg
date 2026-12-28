@@ -247,6 +247,11 @@ def test_check_replay_rejects_reintroduced_duplicate_admission(monkeypatch):
     assert not asyncio.run(turn_checks.check_replay())
 
 
+def test_healthy_queue_check_does_not_log_synthetic_lock(caplog):
+    assert asyncio.run(turn_checks.check_replay())
+    assert "Could not remove discarded inbox rows" not in caplog.text
+
+
 @pytest.mark.parametrize("defect", ["redelivery", "mixed_sandbox", "ignored_downgrade", "lost_drop"])
 def test_check_replay_detects_broken_queue_guard(monkeypatch, defect):
     assert asyncio.run(turn_checks.check_replay())
@@ -437,6 +442,44 @@ def test_queued_request_gets_its_own_tool_list(desktop, monkeypatch):
     asyncio.run(exercise())
 
 
+def test_clean_end_preserves_ordinary_message_waiting_for_wake(desktop, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    rounds = []
+
+    async def respond(request):
+        rounds.append(str(json.loads(request.content)["messages"]))
+        if len(rounds) == 1:
+            entered.set()
+            await release.wait()
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        async with connection(desktop) as ui:
+            try:
+                submit(ui, session, "first", "SYNTH_FIRST", tools=["read"])
+                await asyncio.wait_for(entered.wait(), 2)
+                queued = desktop._inbox_offer(
+                    session, request_id="sleeping", prompt="SYNTH_SLEEPING", host_input=True,
+                    sender=desktop._host_sender_address(), recipient="synthetic", tools=[],
+                )
+                assert queued["queued"]
+                release.set()
+                await completed(ui, session, "first")
+                scope = receipt_scope(session.dir_path.resolve())
+                assert desktop._turn_receipts.outcome(scope, "sleeping") == "in_progress"
+                assert [row["request_id"] for row in desktop._inbox_queue(session)] == ["sleeping"]
+                submit(ui, session, "wake", "SYNTH_WAKE", tools=["read"])
+                await completed(ui, session, "sleeping")
+                await completed(ui, session, "wake")
+                assert ["SYNTH_SLEEPING" in body for body in rounds] == [False, True, True]
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+
+
 @pytest.mark.parametrize("action", ["clear_session", "withdraw_message"])
 def test_discarded_waiting_request_is_cancelled(desktop, monkeypatch, action):
     entered, release = asyncio.Event(), asyncio.Event()
@@ -561,8 +604,10 @@ def test_downgrade_restricts_active_and_waiting_writes(desktop, monkeypatch, sep
     asyncio.run(exercise())
 
 
-def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, monkeypatch):
+@pytest.mark.parametrize("repeated", [False, True])
+def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, monkeypatch, caplog, repeated):
     entered, release = asyncio.Event(), asyncio.Event()
+    sending, terminal_release = asyncio.Event(), asyncio.Event()
     calls = []
 
     async def respond(request):
@@ -575,6 +620,21 @@ def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, mon
         raise PermissionError("synthetic inbox lock")
 
     session, _ = stand(desktop, monkeypatch, respond)
+    other = desktop._get_or_create_session("unrelated", session.cwd)
+    other_scope = receipt_scope(other.dir_path.resolve())
+    original_send = desktop._send
+
+    async def hold_terminal(ws, frame):
+        if repeated and frame.get("done") and frame.get("request_id") == "active":
+            sending.set()
+            await terminal_release.wait()
+        await original_send(ws, frame)
+
+    monkeypatch.setattr(desktop, "_send", hold_terminal)
+    desktop._inbox_offer(
+        other, request_id="waiting", prompt="SYNTH_OTHER", host_input=True,
+        sender=desktop._host_sender_address(), recipient="synthetic", tools=[],
+    )
 
     async def exercise():
         async with connection(desktop) as ui, connection(desktop) as peer:
@@ -589,7 +649,18 @@ def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, mon
                 with monkeypatch.context() as patch:
                     patch.setattr(inbox, "drop_touched", locked)
                     ui.incoming.put_nowait(dict(type="cancel", session_id=session.session_id))
+                    if repeated:
+                        await asyncio.wait_for(sending.wait(), 2)
+                        scope = receipt_scope(session.dir_path.resolve())
+                        assert desktop._turn_receipts.outcome(scope, "waiting") == "cancelled"
+                        peer.incoming.put_nowait(dict(type="cancel", session_id=session.session_id))
+                        await ui.wait_frame(type="cancelled")
+                        terminal_release.set()
+                        terminal = await ui.wait_frame(done=True, request_id="active")
+                        assert terminal["cancelled"]
+                        await ui.wait_frame(type="turn_end")
                     await ui.wait_frame(type="cancelled")
+                    assert desktop._turn_receipts.outcome(other_scope, "waiting") == "in_progress"
                     release.set()
                     submit(ui, session, "next", "SYNTH_NEXT", tools=[])
                     await completed(ui, session, "next")
@@ -603,6 +674,7 @@ def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, mon
                                for row in inbox.read_rows(inbox.inbox_path(session.dir_path)))
             finally:
                 release.set()
+                terminal_release.set()
 
         async with reopen(desktop, monkeypatch) as server, connection(server) as ui:
             submit(ui, session, "waiting", "SYNTH_RETRY", tools=[])
@@ -610,6 +682,7 @@ def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, mon
             submit(ui, session, "after-reopen", "SYNTH_REOPEN", tools=[])
             await completed(ui, session, "after-reopen")
         assert len(calls) == 3 and not any("SYNTH_WAITING" in call for call in calls)
+        assert "Could not remove discarded inbox rows" in caplog.text
 
     asyncio.run(exercise())
 

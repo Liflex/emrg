@@ -132,6 +132,12 @@ async def _check_revoked_queue(receipts):
         async def _notify_ordinary(self, sid, settled, outcome):
             notifications.append((sid, tuple(settled), outcome))
 
+        def _touched_inbox_rows(self, current):
+            return [{"request_id": "waiting"}]
+
+        def _warn_inbox_drop_failure(self):
+            pass  # The lock is deliberate in this fixture.
+
     inbox = LockedInbox()
     inbox._set_session_sandbox(settings, "read-only")
     revoked = session.sandbox == request.sandbox == "read-only"

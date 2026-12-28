@@ -2207,6 +2207,16 @@ class EmrgServer:
             return sid, events.get(sid), task
         return sid, local_event, local_task
 
+    def _request_turn_cancel(self, task, event):
+        if task.cancelling():
+            return  # A second interrupt could abort terminal delivery and cleanup.
+        before_cancel = getattr(self, "_before_cancel", None)
+        if before_cancel:
+            before_cancel(task)
+        if event is not None:
+            event.set()
+        task.cancel()
+
     async def _handle_client(self, ws) -> None:
         """Handle a single WebSocket client connection.
 
@@ -2352,12 +2362,7 @@ class EmrgServer:
                     continue
                 if cancel_target is not None:
                     cancel_sid, event, cancel_task = cancel_target
-                    before_cancel = getattr(self, "_before_cancel", None)
-                    if before_cancel:
-                        before_cancel(cancel_task)
-                    if event:
-                        event.set()
-                    cancel_task.cancel()
+                    self._request_turn_cancel(cancel_task, event)
                     # Awaiting a peer's turn would block this connection's read loop.
                     if cancel_task is _tool_task:
                         try:
@@ -2502,9 +2507,7 @@ class EmrgServer:
                     pass
             # Cancel any running tool task on disconnect
             if _tool_task and not _tool_task.done():
-                if _cancel_event:
-                    _cancel_event.set()
-                _tool_task.cancel()
+                self._request_turn_cancel(_tool_task, _cancel_event)
                 try:
                     await _tool_task
                 except asyncio.CancelledError:
