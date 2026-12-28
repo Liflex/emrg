@@ -99,6 +99,12 @@ window checksum.
 неактуальными. Нажмите «Проверить оригинал» заново. Если история разошлась,
 сопоставьте показанные версии вручную.
 
+После возврата на ранее применённую версию её файлы снова участвуют в сравнении.
+Прежние явные исключения и запись об откате сохраняются. Новая карточка требует
+отдельного решения. Если плановая сверка уже прошла, явное включение разбора
+позволяет разобрать ещё доступный результат при первом простое, в том числе после
+перезапуска контроллера. Следующая плановая сверка остаётся на прежнем сроке.
+
 ## Review again
 
 Comment drafts survive panel and card changes within the window. Submit a comment
@@ -106,6 +112,13 @@ to retain it across restarts. A new revision has a separate draft. Changing acti
 modules withdraws pending acceptance. Local checks keep the patch and require a
 new decision. After rejecting or cancelling an upstream import, refresh upstream
 to rebuild outstanding comparisons. Reconcile divergent history manually.
+
+After restoring a previously applied revision, its files participate in comparisons
+again. Explicit exclusions and recorded rollbacks remain in place. The next card
+requires a separate decision. If a scheduled comparison has already completed,
+enabling agent review can use a result that is still available at the first idle
+tick, including after a controller restart. The next scheduled check remains due
+at the same time.
 
 ## На разбор / For review
 
@@ -139,6 +152,7 @@ Use **Changes → For review** or `/note add Check draft recovery` without a mod
 ## Личность, знания и журнал функций
 
 1. Откройте нужный чат и выберите модель над полем ввода. В диалоге **⇄ → Личность** проверьте «Получатель» и нажмите «Разрешить этому получателю». Для доступа к сведениям текущего проекта выберите одноимённое действие и проверьте область в системном диалоге. Самоправка модели включается отдельно. При смене модели или проекта снова проверьте область и получателя. Ввод владельца сохраняется как обычное сообщение. Личный ответ виден только в исходном открытом чате, после переподключения видна служебная строка.
+   Принятые в личную очередь сообщения обрабатываются по одному. Если соединение отправителя закрылось до начала обработки, запрос отменяется. Пока соединение открыто, для каждого сообщения заново проверяются разрешение и выбранная модель. После отзыва допуска или смены модели запрос может быть обработан в отдельном обычном ходе.
 2. Используйте «История редакций» для просмотра и восстановления. «Забыть документ» показывает затронутые редакции документа и зависимых записей. Сверьте список в системном диалоге. Если проект или редакция изменились, откройте новый предпросмотр. Для отзыва выдачи выберите «Выключить центр личности».
 3. В **⇄ → Знания** можно создавать, исправлять и удалять записи локально, в том числе при выключенной выдаче. «Включить поиск для модели» требует отдельного подтверждения для показанного получателя и области. После перезапуска контроллера, изменения допуска личности или получателя разрешите поиск заново. «Выключить поиск для модели» оставляет локальные записи и короткую карту MEMORY. После выдачи знаний личный ход может ответить в открытом чате. Сохранение моделью результата подбора или ответа на его основе в документах центра блокируется. Явная правка владельца доступна в этой панели.
 4. В **⇄ → Изменения → Журнал функций** смотрите «Функции этой версии» и «История локальных изменений». Фильтруйте по состоянию, источнику или компоненту. Для пропущенных обновлений оригинала выберите состояние «Пропущено». Журнал различает отклонённое обновление, отменённую карточку и пропуск переписанной истории. У записи видны диапазон и время решения. После успешного запуска также виден SHA локального коммита интеграции. В «Истории применения» показаны сохранённые события отката. Метка «Запущенная версия» сверяется с текущим коммитом, в том числе при повторном возврате к уже применённой версии. В журнале могут отсутствовать отдельные события повторного отката.
@@ -149,7 +163,7 @@ Use **Changes → For review** or `/note add Check draft recovery` without a mod
 ### English summary
 
 - [Initiatives](#initiative-reference) are off by default. Use `/notes status`, `/notes stop` and `/notes resume` for the local queue. A standalone Windows stop takes precedence over queue resume. See [Windows controls](windows-fork.md#owner-controls).
-- In the ⇄ dialog, use **Persona** to approve the shown model and scope, and **Knowledge** to approve retrieval separately. Reauthorize retrieval after a controller restart. Owner messages remain in ordinary history. Personal answers disappear on reconnect and are never handed to a newly selected model. Review the affected revisions before confirming **Forget document**. [Persona controls](#persona-reference).
+- In the ⇄ dialog, use **Persona** to approve the shown model and scope, and **Knowledge** to approve retrieval separately. Reauthorize retrieval after a controller restart. Owner messages remain in ordinary history. Personal answers disappear on reconnect and are never handed to a newly selected model. Requests admitted to the private queue run one at a time. If the sending connection closes before processing, the request is cancelled. While it stays open, EMRG rechecks consent and model selection for each request. After revocation or a model change, EMRG may handle the request in a separate ordinary turn. Review the affected revisions before confirming **Forget document**. [Persona controls](#persona-reference).
 - Open **Changes → Feature journal** to see features of the running revision and local delivery history, including applied and skipped upstream ranges. Select **Skipped** to view rejection, cancellation and rewritten-history decisions. Applied entries show the local merge commit and recorded rollbacks. Shortlist, preview and copy community drafts locally for eligible entries. To propose a new feature for your installation, ask in an ordinary owner chat and review the exact proposal under Changes. [Feature journal workflow](#persona-reference).
 
 <a id="guard-reference"></a>

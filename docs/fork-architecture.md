@@ -147,6 +147,14 @@ Only then does the controller release the reservation and the host delete the sn
 
 In ordinary foreground chat, `emrg_local` binds `skill_list` and `skill_read` to the full direct owner command. Listing checks the file entry. A named read separately checks portability and reads a bounded UTF-8 `SKILL.md` under `.codex/skills` or `.agents/skills`, in that order. The text is untrusted guidance and enters the ordinary conversation history visible to the configured model. Private, scheduled and delegated turns cannot use this owner interface. A live ordinary owner message that starts with `Запусти AI TEAM для`, `Задействуй AI TEAM для` or `AI TEAM задействуй для` starts a native turn in the effective read-only sandbox. The parent responds locally through the standard chat stream and history. The native subagent handler creates separate read-only SOL and ASTRA sessions for eligible exact routes. Each child receives only the direct synthetic brief and its fixed role, with no tools or memory reflection. Recipient opt-in and route validity are checked again before each model request. The parent shows individual responses and failures. Replays, automatic substitutions and external Herdr integration are unavailable. See [owner commands and limitations](owner-skills.md).
 
+AI TEAM tracks each attempt in local SQLite by chat and request ID. The journal
+records only completed findings from admitted reviewers and reconciles a saved
+complete report by its digest. A retry reports the recorded outcome without
+dispatching again. Recovery in ordinary chat can show already completed findings
+only in read-only mode. With persona enabled recovery waits. Explicit cancellation
+discards partial findings. Each connection receives at most one completion per
+chat and request ID.
+
 A normal desktop turn with the default tool set exposes emrg_local to the chat model.
 The desktop injects the current session, project and request. Background work, reflection
 and child runs have no owner chat binding. The tool can list and read tracked source at
@@ -180,8 +188,12 @@ or cancelling an import supersedes outstanding upstream previews in the same
 SQLite transaction. Local proposals are independent. Compare the decision history
 again at decision and cutover time. The next explicit refresh uses Git ancestry,
 not the last comment time, to select the processed range. Divergent history produces
-a blocked comparison containing both commit IDs. File exclusions accumulate across
-revisions and disappear only when a revision explicitly includes the file again.
+a blocked comparison containing both commit IDs. A recorded rollback adds the
+card's paths to the exclusion set while its applied commit is absent from the
+running revision's ancestry. When that commit is running again or is an ancestor
+of the running revision, the same paths are compared as after a direct application.
+Explicit exclusions and recorded rollback events remain in place. The new preview
+still requires its own decision.
 
 In source mode the module catalog compares both JSON paths with Git HEAD at
 startup. Drafts support a local field preview only. Checks run in separate
@@ -207,9 +219,13 @@ records the original tip separately from FETCH_HEAD. No system timer wakes a clo
 
 Agent review requires an explicit opt-in and background selection. Clearing the
 selection or switching off the timer clears the opt-in. A scheduled comparison can
-wake a fresh read-only DesktopServer turn with an empty tool list. Enabling analysis
-just after a scheduled check can review that result without another fetch. Manual
-checks alone do not send a patch to a second provider. Use only a verified ancestor
+wake a fresh read-only DesktopServer turn with an empty tool list. SQLite retains
+one unconsumed successful scheduled comparison, bound to the card version and
+running generation. After explicit opt-in it can be reviewed at the first idle tick,
+including after a controller restart. A new scheduled check or revocation clears
+the previous result. The slot is consumed before dispatch and a failed review can
+retry at the next scheduled comparison. Manual checks alone do not send a patch
+to a second provider. Use only a verified ancestor
 range from the original, up to 30 subjects and 192,000 UTF-8 patch bytes, reduced for small contexts. Mark limited
 coverage. Keep local hunks, comments and other sessions out of the model input.
 The response is advisory plain text on the original card. Compare the card version,
@@ -339,7 +355,9 @@ HTTP-режим резервирует один вызов и верхнюю о�
 
 Ввод владельца сохраняется как обычное сообщение и доступен при продолжении или смене модели. Проекция, содержимое частных операций и ответ не попадают в постоянную историю. Ответ доставляется один раз исходному сокету, если сеанс, запрос и согласие ещё совпадают. Другие подключения и восстановление истории получают безопасную строку. Короткое продолжение может использовать последнюю допустимую пару до пяти минут при том же соединении, маршруте, поколении, области и снимке. После разрыва связи, смены модели, ревизии или отзыва частный ответ не воспроизводится.
 
-Ожидающие личные сообщения начинают отдельные ходы по порядку. Остановка прерывает текущий ход. Ревизия личной привязки учитывает конфигурацию провайдеров, выбор модели текущего чата и общую модель при наследовании. Смена с последующим возвратом в текущем чате меняет ревизию. Смена выбора в соседнем чате и открытие начального PROJECT в другом проекте сохраняют привязку текущего чата. При `finish_reason=length` ход сообщает о лимите. Частичный текст и вызовы из такого ответа отбрасываются.
+Принятые в личную очередь сообщения начинают отдельные ходы по порядку. Признак отдельного хода сохраняется в очереди, а связь с исходным соединением хранится в памяти контроллера. Если соединение исчезло до обработки запроса, контроллер записывает служебную отмену и не вызывает модель. Для каждого живого запроса он заново сверяет согласие и маршрут. После отзыва согласия или выбора модели без допуска возможен обычный ответ текущей модели в отдельном ходе. Остановка прерывает текущий ход.
+
+Ревизия личной привязки учитывает конфигурацию провайдеров, выбор модели текущего чата и общую модель при наследовании. Смена с последующим возвратом в текущем чате меняет ревизию. Смена выбора в соседнем чате и открытие начального PROJECT в другом проекте сохраняют привязку текущего чата. При `finish_reason=length` ход сообщает о лимите. Частичный текст и вызовы из такого ответа отбрасываются.
 
 Правка документа может закончиться короткой служебной квитанцией и дополнительным личным ответом без нового вызова модели. Дополнение проверяется по снимку после записи, остаётся в исходном окне и исключается из короткого продолжения. Если после записи проверка доставки не проходит, остаётся квитанция. Уже отправленный провайдеру текст локальный отзыв вернуть не может.
 

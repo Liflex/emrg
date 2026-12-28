@@ -99,17 +99,17 @@
       "text": {
         "ru": {
           "title": "Центр личности",
-          "summary": "Версионируемые документы и компактный контекст для явно допущенной модели. Проектные сведения требуют отдельного согласия.",
+          "summary": "Версионируемые документы и компактный контекст для явно допущенной модели. Проектные сведения требуют отдельного согласия. Сообщения из личной очереди обрабатываются по одному. Ожидающий запрос отменяется при разрыве соединения отправителя.",
           "verify": "В тестовой установке выберите получателя, измените вымышленную запись, восстановите редакцию и выключите центр. Проверьте другой проект и получателя."
         },
         "en": {
           "title": "Persona center",
-          "summary": "Versioned documents and compact context for an explicitly authorized model. Project context requires separate consent.",
+          "summary": "Versioned documents and compact context for an explicitly authorized model. Project context requires separate consent. Private requests run one at a time. A waiting request is cancelled if its sending connection closes.",
           "verify": "On a test installation, authorize a recipient, edit a synthetic entry, restore a revision and disable the center. Check another project and recipient."
         },
         "zh": {
           "title": "个性中心",
-          "summary": "为明确获准的模型提供有版本记录的文档和精简上下文。项目上下文需要单独同意。",
+          "summary": "为明确获准的模型提供有版本记录的文档和精简上下文。项目上下文需要单独同意。私密请求按顺序逐条处理。发送请求的连接关闭时，仍在等待的请求会被取消。",
           "verify": "在测试安装中授权接收方，编辑虚构条目、恢复版本并关闭中心。随后检查其他项目和接收方。"
         }
       }
@@ -279,17 +279,17 @@
       "text": {
         "ru": {
           "title": "Проверка обновлений оригинала",
-          "summary": "По запросу владельца EMRG готовит сравнение публичных изменений. Решение о переносе принимается отдельно в окне.",
+          "summary": "EMRG сравнивает публичные изменения по запросу владельца или по включённому им расписанию. После возврата на применённую версию её файлы снова участвуют в сравнении, а явные исключения сохраняются. Решение о переносе принимается отдельно в окне.",
           "verify": "На тестовой установке запросите сравнение подготовленных версий оригинала. Проверьте карточку «Изменений» и сверьте активную версию до и после проверки."
         },
         "en": {
           "title": "Upstream update review",
-          "summary": "At the owner's request, EMRG prepares a comparison of public changes. The desktop asks for a separate decision before integration.",
+          "summary": "EMRG compares public changes on the owner's request or an enabled schedule. Restoring an applied revision brings its files back into comparisons and preserves explicit exclusions. The desktop asks for a separate decision before integration.",
           "verify": "In a test installation, request a comparison of fixture upstream revisions. Check the Changes card and compare the active revision before and after the review."
         },
         "zh": {
           "title": "上游更新评审",
-          "summary": "按所有者请求，EMRG 会比较公开变更。是否集成由桌面窗口另行确认。",
+          "summary": "EMRG 根据所有者请求或已启用的计划比较公开变更。恢复先前已应用的版本后，其文件会重新参与比较，明确排除的文件仍然保留为排除项。是否集成由桌面窗口另行确认。",
           "verify": "在测试安装中请求比较预设的上游版本。检查“变更”卡片并比对评审前后的当前版本。"
         }
       }
