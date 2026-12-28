@@ -20,9 +20,10 @@ import ntpath
 import os
 import re
 import secrets
+import stat
 import time
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Iterable
 
 from emrg.agent import Agent, as_agent
@@ -373,7 +374,8 @@ def _merge_archive(source: Path, destination: Path) -> None:
     beside the destination and renamed into place, so a death mid-write leaves the
     previous file whole rather than half-written; only then is the source removed.
     """
-    kept = _archive_lines(destination)
+    io_destination = _daily_archive_io_path(destination)
+    kept = _archive_lines(io_destination)
     seen = set(kept)
     for line in _archive_lines(source):
         if line in seen:
@@ -384,13 +386,14 @@ def _merge_archive(source: Path, destination: Path) -> None:
     # The write asks its subject's kind for the reason the read does — a staging path is
     # still a path inside the agent's workspace, and writing to a FIFO blocks as an open
     # does.
-    _refuse_a_non_regular_subject(staging)
-    staging.write_bytes(b"".join(kept))
-    staging.replace(destination)
+    io_staging = _daily_archive_io_path(staging)
+    _refuse_a_non_regular_subject(staging, io_path=io_staging)
+    io_staging.write_bytes(b"".join(kept))
+    io_staging.replace(io_destination)
     source.unlink()
 
 
-def _refuse_a_non_regular_subject(path: Path) -> None:
+def _refuse_a_non_regular_subject(path: Path, *, io_path: Path | None = None) -> None:
     """Raise when ``path`` is not a regular file — an open on it would never return.
 
     Every file this module opens lives in the session's own directory
@@ -429,7 +432,7 @@ def _refuse_a_non_regular_subject(path: Path) -> None:
     :param path: the session file about to be opened.
     """
     try:
-        kind = non_regular_kind(path)
+        kind = non_regular_kind(io_path if io_path is not None else path)
     except FileNotFoundError:
         return
     if kind:
@@ -568,6 +571,39 @@ DAILY_HISTORY_DIR = "history"
 #: (`history.jsonl`, `llm.jsonl`, `meta.json`) and everything else at the top level stay
 #: where they are: this module moves one class of file, so it names that class.
 _DAILY_ARCHIVE_NAME = re.compile(r"^history_\d{6}\.jsonl$")
+
+
+def _daily_archive_io_path(path: Path) -> Path:
+    """Use Win32 extended spelling only for ordinary absolute daily archive paths."""
+    if os.name != "nt":
+        return path
+    name = str(path)
+    # MAX_PATH includes the terminating NUL. Windows counts UTF-16 code units.
+    if len(name.encode("utf-16-le", errors="surrogatepass")) < 260 * 2:
+        return path
+    if not re.fullmatch(r"[A-Za-z]:\\", path.anchor) or ntpath.normpath(name) != name:
+        return path
+
+    # Extended spelling disables Win32 name normalization. Do not reinterpret a
+    # reserved device, stream, trailing dot/space or similarly ambiguous name.
+    is_reserved = getattr(ntpath, "isreserved", lambda part: PureWindowsPath(part).is_reserved())
+    for part in path.parts[1:]:
+        if part.endswith((".", " ")) or re.search(r'[\x00-\x1f<>:"|?*]', part) or is_reserved(part):
+            return path
+
+    # Do not extend access through symlinks or junctions. Walk from the drive
+    # root so no probe follows an unchecked reparse point in an ancestor.
+    extended = Path("\\\\?\\" + path.anchor)
+    for part in path.parts[1:]:
+        extended /= part
+        try:
+            attributes = extended.lstat().st_file_attributes
+        except FileNotFoundError:
+            break
+        if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return path
+    return Path("\\\\?\\" + name)
+
 
 #: The `type` of an archive line that is not a transcript record but a note *about* the
 #: transcript: which records a content removal took out. See `Session.read_transcript`.
@@ -1102,12 +1138,13 @@ class Session:
             destination = target / entry.name
             try:
                 target.mkdir(parents=True, exist_ok=True)
-                if destination.exists():
+                io_destination = _daily_archive_io_path(destination)
+                if io_destination.exists():
                     _merge_archive(entry, destination)
                 else:
                     # `replace` is a rename inside one directory tree: the archive keeps
                     # its bytes and its inode instead of being copied across the disk.
-                    entry.replace(destination)
+                    entry.replace(io_destination)
             except (OSError, NotARegularFile) as exc:
                 logger.warning(
                     "session %s: cannot move %s into %s: %s",
@@ -1147,8 +1184,9 @@ class Session:
         # archive yet.
         daily_path = self._daily_history_path()
         daily_path.parent.mkdir(parents=True, exist_ok=True)
-        _refuse_a_non_regular_subject(daily_path)
-        with open(daily_path, "a", encoding="utf-8") as f:
+        io_path = _daily_archive_io_path(daily_path)
+        _refuse_a_non_regular_subject(daily_path, io_path=io_path)
+        with open(io_path, "a", encoding="utf-8") as f:
             f.write(line)
 
         # message_count counts message-type records only — tool_result / summary
@@ -1304,10 +1342,11 @@ class Session:
             # this read runs on the daemon's event loop, so the block is every session at
             # once. The kind is asked before the open, the way the rest of this module asks
             # it — `migrate_daily_archives` reads the same directory under the same rule.
-            if non_regular_kind(entry) is not None:
+            io_path = _daily_archive_io_path(entry)
+            if non_regular_kind(io_path) is not None:
                 continue
             try:
-                with open(entry, encoding="utf-8") as f:
+                with open(io_path, encoding="utf-8") as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -1422,8 +1461,9 @@ class Session:
         daily_path = self._daily_history_path()
         try:
             daily_path.parent.mkdir(parents=True, exist_ok=True)
-            _refuse_a_non_regular_subject(daily_path)
-            with open(daily_path, "a", encoding="utf-8") as f:
+            io_path = _daily_archive_io_path(daily_path)
+            _refuse_a_non_regular_subject(daily_path, io_path=io_path)
+            with open(io_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
         except (OSError, NotARegularFile) as exc:
             # Logged, not raised: the summary is still in `history.jsonl`, so the
@@ -1573,10 +1613,11 @@ class Session:
         for entry in entries:
             if not _DAILY_ARCHIVE_NAME.match(entry.name):
                 continue
-            if non_regular_kind(entry) is not None:
+            io_path = _daily_archive_io_path(entry)
+            if non_regular_kind(io_path) is not None:
                 continue
             try:
-                with open(entry, encoding="utf-8") as f:
+                with open(io_path, encoding="utf-8") as f:
                     lines = f.readlines()
             except OSError as exc:
                 logger.warning("cannot read %s: %s", entry.name, exc)
@@ -1618,19 +1659,21 @@ class Session:
                 continue
             if not survivors:
                 try:
-                    entry.unlink()
+                    io_path.unlink()
                 except OSError as exc:
                     logger.warning("cannot remove %s: %s", entry.name, exc)
                 continue
             staging = entry.with_name(entry.name + ".cut")
+            io_staging = staging
             try:
-                _refuse_a_non_regular_subject(staging)
-                with open(staging, "w", encoding="utf-8") as f:
+                io_staging = _daily_archive_io_path(staging)
+                _refuse_a_non_regular_subject(staging, io_path=io_staging)
+                with open(io_staging, "w", encoding="utf-8") as f:
                     f.writelines(survivors)
-                staging.replace(entry)
+                io_staging.replace(io_path)
             except (OSError, NotARegularFile) as exc:
                 logger.warning("cannot rewrite %s: %s", entry.name, exc)
-                staging.unlink(missing_ok=True)
+                io_staging.unlink(missing_ok=True)
         return removed
 
     def _input_history_path(self) -> Path:
@@ -1913,8 +1956,9 @@ class Session:
         path = self._daily_history_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            _refuse_a_non_regular_subject(path)
-            with open(path, "a", encoding="utf-8") as f:
+            io_path = _daily_archive_io_path(path)
+            _refuse_a_non_regular_subject(path, io_path=io_path)
+            with open(io_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(marker, ensure_ascii=False) + "\n")
         except (OSError, NotARegularFile) as exc:
             logger.warning(
