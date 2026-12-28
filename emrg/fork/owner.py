@@ -149,7 +149,14 @@ class OwnerTool:
                 "or propose a revisioned edit or revert. MEMORY is a navigation document. "
                 "Edits require document, exact expected_revision and expected_snapshot from the view, "
                 "reason and complete replacement text. Reverts use target_revision instead of text. "
-                "For USER or factual knowledge include the complete current owner instruction as quote. "
+                "Get the full current document with persona_get if its map entry is truncated, for edits and reverts. "
+                "Every revert, USER edit, factual knowledge write, and shared document edit after receiving earlier "
+                "chat messages or a customized PROJECT excerpt, or requesting PROJECT, needs owner confirmation. "
+                "Include the complete current owner instruction as quote. "
+                "Shared edits in that context and all reverts must explicitly name the "
+                "target as the first document named, e.g. «Перепиши SOUL» or «Откати SOUL». "
+                "The owner_instruction_required status means the instruction or exact quote is missing or mismatched. "
+                "The cancelled status means approval did not occur. "
                 "Use the status from the tool to report success. A stale turn requires a new owner message." + knowledge,
                 {"type": "object", "required": ["action"], "properties": {
                     "action": {"type": "string", "enum": private.model_actions()},

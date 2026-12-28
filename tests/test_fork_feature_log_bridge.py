@@ -204,6 +204,8 @@ vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
   onDialog = () => { generation++ }
   assert.equal((await invoke(event, 'persona', configure, 'late')).status, 'stale')
   assert.match(prompt.detail, /Model · fixture \/ model/)
+  assert.match(prompt.detail, /Your messages from private turns stay in chat history.*different model/)
+  assert.match(prompt.detail, /private reply stays in the original window.*excluded from chat history/)
   assert.doesNotMatch(prompt.detail, /opaque-binding|settings-revision/)
   assert.equal(writes.length, 3)
 })().catch(error => { console.error(error); process.exitCode = 1 })

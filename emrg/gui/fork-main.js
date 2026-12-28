@@ -115,6 +115,9 @@ async function personaDecision(panel, payload, lang) {
       lines.push(t('Модель получит краткий контекст личности в разрешённых ходах. Доступ к знаниям настраивается отдельно.',
         'The model receives compact persona context in authorized turns. Knowledge access is configured separately.',
         '模型会在已授权的对话轮次接收简短人格上下文。知识访问另行设置。'))
+      lines.push(t('Ваши сообщения из личных ходов сохраняются в чате и могут передаваться следующей выбранной модели. Текст личного ответа остаётся в исходном окне и не сохраняется в истории.',
+        'Your messages from private turns stay in chat history and may be sent to a different model you select. The private reply stays in the original window and its text is excluded from chat history.',
+        '您在私密轮次发送的消息会保留在聊天记录中，也可能发送给您之后选择的模型。私密回复仅显示在原窗口，正文不会写入聊天记录。'))
       if (status.knowledge?.enabled) lines.push(t('После этого решения доступ модели к знаниям потребует нового разрешения.',
         'The model will need fresh knowledge permission after this decision.', '此决定生效后，模型需要重新申请知识访问权限。'))
     }
