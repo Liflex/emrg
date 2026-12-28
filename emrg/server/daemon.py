@@ -2197,6 +2197,16 @@ class EmrgServer:
             )
         return max(in_memory, on_disk)
 
+    @staticmethod
+    def _cancel_target(explicit_sid, current_sid, events, tasks, local_event, local_task):
+        if explicit_sid:
+            return explicit_sid, events.get(explicit_sid), tasks.get(explicit_sid)
+        sid = current_sid or ""
+        task = tasks.get(sid)
+        if task is not None:
+            return sid, events.get(sid), task
+        return sid, local_event, local_task
+
     async def _handle_client(self, ws) -> None:
         """Handle a single WebSocket client connection.
 
@@ -2244,6 +2254,9 @@ class EmrgServer:
                 except json.JSONDecodeError as e:
                     await self._send(ws, {"error": f"invalid json: {e}"})
                     continue
+                if data.get("type") == "cancel" and data.get("session_id") is not None:
+                    if not isinstance(data["session_id"], str):
+                        continue
 
                 # A frame naming another machine's conversation is not this machine's to run:
                 # the daemon that owns it is one hop away through the account's relay, and this
@@ -2257,6 +2270,15 @@ class EmrgServer:
                 if _remote is not None and self._relay is not None:
                     await self._relay.carry(ws, _remote[0], _remote[1], data)
                     continue
+                cancel_target = None
+                if data.get("type") == "cancel":
+                    cancel_target = self._cancel_target(
+                        data.get("session_id"), last_session_id, self._session_cancel,
+                        self._session_turn_task, _cancel_event, _tool_task,
+                    )
+                    # An idle target has no turn to cancel and does not change the view.
+                    if cancel_target[2] is None or cancel_target[2].done():
+                        continue
 
                 # Track session for disconnect-time consolidation
                 # Phase 2 broadcast: maintain subscription on session_id change
@@ -2328,48 +2350,23 @@ class EmrgServer:
                     # approval is not reading its own inbox.
                     self._resolve_approval(data, ws)
                     continue
-                if data.get("type") == "cancel":
-                    # A cancel names a session, not a connection (rant 2026-09-20T12:50:13).
-                    # Resolve the turn from the session's own registration, so a peer
-                    # client's Esc interrupts the same turn the originator's would; the
-                    # connection's locals are only the fallback for a frame that carries
-                    # no session_id (that is what the TUI sends today).
-                    cancel_sid = data.get("session_id") or last_session_id or ""
-                    event = self._session_cancel.get(cancel_sid) or _cancel_event
+                if cancel_target is not None:
+                    cancel_sid, event, cancel_task = cancel_target
+                    before_cancel = getattr(self, "_before_cancel", None)
+                    if before_cancel:
+                        before_cancel(cancel_task)
                     if event:
                         event.set()
-                    cancel_task = self._session_turn_task.get(cancel_sid) or _tool_task
-                    # "Is there a turn here to stop?" is read off the task, not off
-                    # `event`: the connection's locals outlive their turn — a finished
-                    # turn leaves `_cancel_event` set and `_tool_task` assigned until
-                    # the next turn replaces it — so a guard written on `event` reports
-                    # an interruption that stopped nothing (issue #1470).
-                    stopped = bool(cancel_task and not cancel_task.done())
-                    if stopped:
-                        cancel_task.cancel()
-                        # Only await a task this coroutine owns: awaiting a peer's turn
-                        # would park this connection's read loop until that turn unwinds.
-                        if cancel_task is _tool_task:
-                            try:
-                                await cancel_task
-                            except asyncio.CancelledError:
-                                pass
-                    # The receipt is a statement about the *session*, so every client
-                    # watching it gets the same one. A connection-local ack let a peer
-                    # read "cancelled" while the turn it never reached kept running.
-                    # It is also a statement that something *stopped*: a turn that had
-                    # already finished is not one, and a client that narrates every
-                    # receipt (GUI) would print "interrupted" under a completed answer,
-                    # reachable whenever Esc lands after the last chunk (issue #1470).
-                    # A cancel that reached no live turn has nothing to report.
-                    if stopped:
-                        await self._broadcast(cancel_sid, {
-                            "type": "cancelled",
-                            "session_id": cancel_sid,
-                        })
+                    cancel_task.cancel()
+                    # Awaiting a peer's turn would block this connection's read loop.
                     if cancel_task is _tool_task:
+                        try:
+                            await cancel_task
+                        except asyncio.CancelledError:
+                            pass
                         _tool_task = None
                         _cancel_event = None
+                    await self._broadcast(cancel_sid, {"type": "cancelled", "session_id": cancel_sid})
                     continue
 
                 # ── Task: run tool loop in background (non-blocking) ─
@@ -2447,10 +2444,12 @@ class EmrgServer:
                         logger.warning("task refused, inbox write failed: %s", exc)
                         await self._send(ws, {"error": f"invalid task: {exc}"})
                         continue
-                    if data.get("input_history", True):
+                    if "replay" in offer:
+                        await self._send_ordinary_replay(ws, session_id, offer["request_id"], offer["replay"])
+                        continue
+                    if offer.get("appended") and data.get("input_history", True):
                         session.append_input_history(req.prompt)
-                        if offer.get("appended"):
-                            self._remember_owner_connection(session, offer["request_id"], ws)
+                        self._remember_owner_connection(session, offer["request_id"], ws)
                     if offer["queued"]:
                         # Busy: the letter is marked and waits; the whole queue goes out.
                         await self._broadcast_inbox(session)
@@ -2694,10 +2693,20 @@ class EmrgServer:
             return {"request_id": rid, "row": None, "queued": True, "appended": appended}
         return {
             "request_id": rid,
-            "row": inbox_store.earliest_touched(path),
+            "row": self._next_touched(session),
             "queued": False,
             "appended": appended,
         }
+
+    def _next_touched(self, session: Session) -> dict | None:
+        return inbox_store.earliest_touched(inbox_store.inbox_path(session._dir))
+
+    def _touched_inbox_rows(self, session: Session) -> list[dict]:
+        return [row for row in inbox_store.read_rows(inbox_store.inbox_path(session._dir))
+                if row.get("touched")]
+
+    def _drop_touched(self, session: Session) -> int:
+        return inbox_store.drop_touched(inbox_store.inbox_path(session._dir))
 
     def _req_from_row(self, session: Session, row: dict) -> TaskRequest:
         """The request a row becomes when delivered: the tier is resolved here."""
@@ -4854,6 +4863,9 @@ class EmrgServer:
                 return
             queue = self._inbox_queue(session)
             if changed:
+                withdrawn = getattr(self, "_after_inbox_withdraw", None)
+                if withdrawn:
+                    await withdrawn(session, request_id)
                 await self._broadcast_inbox(session)
             await self._send(ws, {
                 "type": "inbox_withdrawn",
@@ -5452,7 +5464,7 @@ class EmrgServer:
         sid = session.session_id
         path = inbox_store.inbox_path(session._dir)
         try:
-            rows = [row for row in inbox_store.read_rows(path) if row.get("touched")]
+            rows = self._touched_inbox_rows(session)
         except (inbox_store.InboxNotRegular, OSError):
             logger.warning("inbox: could not read %s", path, exc_info=True)
             return 0, False
@@ -5640,7 +5652,7 @@ class EmrgServer:
             inbox_file = inbox_store.inbox_path(session._dir)
             if clean_end:
                 try:
-                    row = inbox_store.earliest_touched(inbox_file)
+                    row = self._next_touched(session)
                 except (inbox_store.InboxNotRegular, OSError):
                     logger.warning("inbox: could not read %s", inbox_file, exc_info=True)
                     row = None
@@ -5648,7 +5660,7 @@ class EmrgServer:
                     next_task = self._start_turn(session, self._req_from_row(session, row))
             if next_task is None:
                 try:
-                    inbox_dropped = inbox_store.drop_touched(inbox_file)
+                    inbox_dropped = self._drop_touched(session)
                 except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
                     logger.warning("inbox: could not drop marked rows in %s", inbox_file, exc_info=True)
                     inbox_dropped = 0
@@ -9933,7 +9945,7 @@ class EmrgServer:
                 "reads them at its next round boundary."
             )}
         try:
-            row = inbox_store.earliest_touched(path)
+            row = self._next_touched(session)
         except (inbox_store.InboxNotRegular, OSError) as exc:
             return {"error": f"could not read the inbox: {exc}"}
         if row is None:
@@ -10127,7 +10139,7 @@ class EmrgServer:
                 continue
             if not self._session_busy.get(session_id):
                 try:
-                    row = inbox_store.earliest_touched(inbox_store.inbox_path(session._dir))
+                    row = self._next_touched(session)
                 except (inbox_store.InboxNotRegular, OSError):
                     row = None
                 if row is not None:

@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 import secrets
+import sqlite3
 import stat
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from websockets.asyncio.server import serve
 
 from emrg.config import LlmConfig
 from emrg.mcp import McpConfig
+from emrg.protocol import new_task_id
 from emrg.server import inbox as inbox_store
 from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names, resolve_client_tier
 from emrg.server.llm import CONTENT_FILTER_ERROR
@@ -31,6 +33,7 @@ from .team_review import (
     FAILED, NO_HERDR, OUTCOMES, ROUTE_CHANGED, ReviewDenied, ReviewerClient, ReviewJournal,
     ReviewRequest, ReviewTurnClient, report_digest,
 )
+from .turn_receipts import TurnReceipts, receipt_scope, terminal_outcome
 
 
 _binding = ContextVar("native_turn", default=None)
@@ -41,6 +44,7 @@ _read_episode = ContextVar("liflex_read_episode", default=None)
 _persona_socket = ContextVar("liflex_persona_socket", default=None)
 _private_queue_turn = ContextVar("liflex_private_queue_turn", default=False)
 _delegated = ContextVar("liflex_delegated", default=False)
+_ordinary_batch = ContextVar("liflex_ordinary_batch", default=None)
 _PRIVATE_QUEUE_CANCELLED = "private_queue_cancelled"
 _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
@@ -52,6 +56,14 @@ class LiveReview:
     task: asyncio.Task
     waiters: set = field(default_factory=set)
     terminal: dict | None = None
+
+
+@dataclass
+class OrdinaryBatch:
+    scope: bytes
+    sid: str
+    root_id: str
+    request_ids: set = field(default_factory=set)
 
 
 class PrivateQueueReceipts:
@@ -216,6 +228,7 @@ class DesktopServer(EmrgServer):
         self._approval_queue = asyncio.Lock()
         self._owner_connections = {}
         self._private_queue_receipts = PrivateQueueReceipts(runtime.db)
+        self._turn_receipts = TurnReceipts(runtime.db)
         self._team_journal = ReviewJournal(runtime.db)
         self._team_live = {}
         self._team_sent = {}
@@ -413,6 +426,8 @@ class DesktopServer(EmrgServer):
             self._team_sent.pop(ws, None)
             for active in self._team_live.values():
                 active.waiters.discard(ws)
+            for active in self._turn_receipts.live.values():
+                active.waiters.discard(ws)
             center = getattr(self.runtime, "persona", None)
             if center is not None:
                 center.forget_connection(ws)
@@ -448,7 +463,26 @@ class DesktopServer(EmrgServer):
         if (episode and isinstance(error, str) and error.startswith("LLM error:")
                 and CONTENT_FILTER_ERROR not in error):
             await asyncio.to_thread(self.runtime.observe, "provider", "request", "error", episode_id=episode[0])
-        return await super()._broadcast(session_id, data)
+        batch = _ordinary_batch.get()
+        receipts = {}
+        if batch and batch.sid == session_id:
+            rid = data.get("request_id")
+            if data.get("type") == "user_message" and (
+                    active := self._turn_receipts.live.get((batch.scope, rid))):
+                # This includes requests folded into another ordinary turn by inbox injection.
+                active.started = True
+                batch.request_ids.add(rid)
+            if data.get("done") and rid == batch.root_id:
+                outcome = terminal_outcome(data) if private_turn.get() is None else "interrupted"
+                outcome, receipts = self._turn_receipts.finish(batch.scope, batch.request_ids, outcome)
+        if not receipts:
+            return await super()._broadcast(session_id, data)
+        subscribers = self._session_subscribers.get(session_id, {})
+        cwd = self._session_task_cwds.get(session_id)
+        original_recipients = {ws for ws, subscribed_cwd in subscribers.items()
+                               if not cwd or subscribed_cwd == cwd}
+        await super()._broadcast(session_id, data)
+        await self._notify_ordinary(session_id, receipts, outcome, (batch.root_id, original_recipients))
 
     def _canonical_session_cwd(self, session_id):
         # The index points to private storage, not to the agent's working tree.
@@ -601,13 +635,57 @@ class DesktopServer(EmrgServer):
         if kwargs.get("host_input") and kwargs.get("input_history", True):
             center = getattr(self.runtime, "persona", None)
             kwargs["private_queue"] = bool(center and center.queues_private(session))
-        result = super()._inbox_offer(session, **kwargs)
+        scope = None
+        if kwargs.get("host_input") and not kwargs.get("private_queue") and not (
+                kwargs.get("input_history", True) and team_brief(kwargs["prompt"]) is not None):
+            scope = receipt_scope(session.dir_path.resolve())
+            rid = kwargs["request_id"] = kwargs.get("request_id") or new_task_id()
+            try:
+                legacy = self._history_has_request_id(session, rid)
+                outcome = self._turn_receipts.reserve(scope, rid, legacy=legacy)
+            except sqlite3.Error:
+                return {"request_id": rid, "replay": "unknown"}
+            if outcome:
+                return {"request_id": rid, "replay": outcome}
+        try:
+            result = super()._inbox_offer(session, **kwargs)
+        except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
+            if scope is not None:
+                self._turn_receipts.finish(scope, (rid,), "interrupted")
+            raise
         if result["appended"] and kwargs.get("private_queue"):
             self._private_queue_receipts.reserve(session.dir_path.resolve(), result["request_id"])
         row = result.get("row")
         if row and result["appended"] and row["request_id"] == result["request_id"]:
             row["immediate_owner_input"] = True
         return result
+
+    def _touched_inbox_rows(self, session):
+        scope = receipt_scope(session.dir_path.resolve())
+        try:
+            return [row for row in super()._touched_inbox_rows(session)
+                    if self._turn_receipts.can_deliver(scope, row["request_id"])]
+        except sqlite3.Error:
+            raise OSError("Could not verify inbox delivery receipts") from None
+
+    def _next_touched(self, session):
+        return next(iter(self._touched_inbox_rows(session)), None)
+
+    def _drop_touched(self, session):
+        scope = receipt_scope(session.dir_path.resolve())
+        dropped_ids = [row["request_id"] for row in super()._touched_inbox_rows(session)]
+        dropped = super()._drop_touched(session)
+        outcome, receipts = self._turn_receipts.finish(scope, dropped_ids, "cancelled")
+        if receipts:
+            asyncio.create_task(self._notify_ordinary(session.session_id, receipts, outcome))
+        return dropped
+
+    async def _after_inbox_withdraw(self, session, request_id):
+        scope = receipt_scope(session.dir_path.resolve())
+        active = self._turn_receipts.live.get((scope, request_id))
+        if active is not None and not active.started:
+            outcome, receipts = self._turn_receipts.finish(scope, (request_id,), "cancelled")
+            await self._notify_ordinary(session.session_id, receipts, outcome)
 
     @staticmethod
     def _separate_turn(row):
@@ -659,6 +737,12 @@ class DesktopServer(EmrgServer):
         private = private_turn.set(None)
         owner = turn.set(None)
         episode = _read_episode.set(None)
+        scope = receipt_scope(session.dir_path.resolve())
+        batch = OrdinaryBatch(scope, session.session_id, req.id)
+        if active := self._turn_receipts.live.get((scope, req.id)):
+            active.started = True
+            batch.request_ids.add(req.id)
+        ordinary = _ordinary_batch.set(batch)
         # A queued owner's request is bound to the connection that submitted it,
         # never to a different connection that happened to wake the inbox.
         socket = _persona_socket.set(remembered)
@@ -715,11 +799,15 @@ class DesktopServer(EmrgServer):
                 self._team_live[address] = LiveReview(client.key, task)
                 task.add_done_callback(lambda _: asyncio.create_task(self._finish_team_delivery(address)))
         except BaseException:
+            outcome, receipts = self._turn_receipts.finish(scope, batch.request_ids, "interrupted")
+            if receipts:
+                asyncio.create_task(self._notify_ordinary(batch.sid, receipts, outcome))
             activity.leave(ticket)
             if client is not None:
                 asyncio.create_task(client.close())
             raise
         finally:
+            _ordinary_batch.reset(ordinary)
             _persona_socket.reset(socket)
             _read_episode.reset(episode)
             turn.reset(owner)
@@ -736,6 +824,9 @@ class DesktopServer(EmrgServer):
                     self._session_turn_task.pop(sid, None)
                     self._session_busy.pop(sid, None)
                     self.sync_activity()
+                outcome = "cancelled" if task.cancelled() else "interrupted"
+                outcome, receipts = self._turn_receipts.finish(batch.scope, batch.request_ids, outcome)
+                await self._notify_ordinary(sid, receipts, outcome)
                 reflection = self._memory_tasks.get(session.session_id)
                 if reflection:
                     await asyncio.gather(reflection, return_exceptions=True)
@@ -883,17 +974,13 @@ class DesktopServer(EmrgServer):
         finally:
             self._team_live.pop(address, None)
 
+    def _before_cancel(self, task):
+        for active in self._team_live.values():
+            if task is active.task:
+                self._team_journal.settle(*active.key, "cancel_pending")
+                break
+
     async def _admit_team_frame(self, kind, sid, data, ws):
-        if kind == "cancel":
-            # The daemon also supports a sessionless cancel from the current view.
-            if not sid:
-                sid = next((name for name, subs in self._session_subscribers.items() if ws in subs), "")
-            task = self._session_turn_task.get(sid)
-            for active in self._team_live.values():
-                if task is active.task and not task.done():
-                    self._team_journal.settle(*active.key, "cancel_pending")
-                    break
-            return True
         cwd = data.get("cwd")
         if (kind not in {"task", "resume_session", "list_history"}
                 or not isinstance(cwd, str) or not cwd or not is_safe_session_id(sid) or sid.startswith("sub-")):
@@ -954,10 +1041,44 @@ class DesktopServer(EmrgServer):
             dict(request_id=rid, session_id=sid, content="", done=True, cancelled=True),
         )
 
+    async def _send_ordinary_replay(self, ws, sid, rid, outcome):
+        frame = dict(session_id=sid, request_id=rid, request_outcome=outcome)
+        if outcome == "in_progress":
+            await self._send(ws, dict(frame, type="task_replay"))
+        else:
+            await self._send(ws, dict(frame, content="", done=True, delta=False,
+                                      cancelled=outcome == "cancelled"))
+
+    async def _notify_ordinary(self, sid, receipts, outcome, original=(None, ())):
+        root_id, recipients = original
+        for rid, receipt in receipts.items():
+            for ws in tuple(receipt.waiters):
+                if ws in self._all_connections and (rid != root_id or ws not in recipients):
+                    await self._send_ordinary_replay(ws, sid, rid, outcome)
+
     async def _desktop_admit(self, data, ws):
         kind = data.get("type")
         sid = data.get("session_id") or ""
         cwd, rid = data.get("cwd"), data.get("id")
+        wrong_cwd = False
+        if kind == "task" and is_safe_session_id(sid) and isinstance(cwd, str) and cwd:
+            try:
+                project = Path(cwd).resolve()
+                canonical = self._canonical_session_cwd(sid)
+                wrong_cwd = canonical is not None and project != Path(canonical)
+                if rid and not isinstance(rid, str):
+                    raise ValueError("Invalid request ID")
+                if rid and not wrong_cwd:
+                    scope = receipt_scope(session_dir(project, sid).resolve())
+                    outcome = self._turn_receipts.outcome(scope, rid)
+                    if outcome:
+                        if outcome == "in_progress":
+                            self._turn_receipts.live[scope, rid].waiters.add(ws)
+                        await self._send_ordinary_replay(ws, sid, rid, outcome)
+                        return False
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                await self._send(ws, dict(error="Не удалось проверить запрос чата.", session_id=sid))
+                return False
         if (kind == "task" and is_safe_session_id(sid) and isinstance(cwd, str) and cwd
                 and isinstance(rid, str) and rid):
             directory = session_dir(Path(cwd), sid).resolve()
@@ -968,6 +1089,10 @@ class DesktopServer(EmrgServer):
                 await self._send(ws, dict(type="turn_end", session_id=sid, request_id=rid))
                 return False
         if not await self._admit_team_frame(kind, sid, data, ws):
+            return False
+        if wrong_cwd:
+            await self._send(ws, dict(error="Рабочая папка не совпадает с папкой чата.",
+                                      session_id=sid, request_id=rid))
             return False
         if self.runtime.activity.draining and kind in {"task", "compact", "terminal_open"}:
             await self._send(ws, dict(error="Обновление EMRG. Повторите после переключения.", session_id=sid))
