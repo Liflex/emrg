@@ -6094,6 +6094,7 @@ class EmrgServer:
         except escalation.EscalationRefused as e:
             return f"⛔ escalation refused: {e}"
         current = args.get("sandbox") or DEFAULT_SANDBOX_MODE
+        request_tier = req.sandbox
         try:
             hop = escalation.validate_hop(current, str(target))
         except escalation.EscalationRefused as e:
@@ -6126,6 +6127,8 @@ class EmrgServer:
                 f"{hop.from_mode!r}. Nothing was widened, and the session's "
                 "default tier is unchanged."
             )
+        if req.sandbox != request_tier:
+            return "⛔ escalation refused: the session sandbox changed during approval."
         args["sandbox"] = hop.to_mode
         logger.warning(
             "escalation granted for one call: %s (session %s)", hop.describe(),
@@ -9390,13 +9393,16 @@ class EmrgServer:
             })
             return
         session = self._get_or_create_session(session_id, Path(cwd))
-        session.set_sandbox(mode)
+        self._set_session_sandbox(session, mode)
         frame = {"type": "sandbox_set", "session_id": session_id, "mode": mode}
         await self._send(ws, frame)
         # Same shape as the model switch above: the requester got its own reply,
         # every other connection is told here, so one client's change is visible
         # in the other client's status line without a reload.
         await self._broadcast_all(frame, exclude=ws)
+
+    def _set_session_sandbox(self, session: Session, mode: str) -> None:
+        session.set_sandbox(mode)
 
     async def _handle_set_sandbox_roots(
         self, session_id: str, cwd: str, op: str, path: str, ws,

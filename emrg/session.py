@@ -1009,8 +1009,8 @@ class Session:
             raise ValueError(
                 f"unknown sandbox mode {mode!r} (expected one of {', '.join(SANDBOX_MODES)})"
             )
+        self._save_meta_with_title(None, sandbox=mode)
         self._sandbox = mode
-        self._save_meta()
         logger.info("session sandbox tier set: %s -> %s", self.session_id, mode)
 
     @property
@@ -2029,7 +2029,12 @@ class Session:
     def _save_meta(self) -> None:
         self._save_meta_with_title(None)
 
-    def _save_meta_with_title(self, title: str | None) -> None:
+    def _save_meta_with_title(self, title: str | None, *, sandbox: str | None = None) -> None:
+        _refuse_a_non_regular_subject(self._meta_path)
+        try:
+            old = json.loads(self._meta_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            old = {}
         meta = {
             "session_id": self.session_id,
             "created_at": self._created_at,
@@ -2039,11 +2044,12 @@ class Session:
             "compact_count": self._compact_count,
             "last_compact_at": self._last_compact_at,
         }
-        # Only when one was set: a session that never declared a tier must not
-        # gain a key saying it did — the silence is what tells the upgrade
-        # session's path from a client turn's (rant 2026-09-30T09:30:16).
-        if self._sandbox:
-            meta["sandbox"] = self._sandbox
+        # A turn and the owner's settings handler can hold different Session
+        # instances. Only the explicit setter may replace the stored tier.
+        if sandbox is not None:
+            meta["sandbox"] = sandbox
+        elif "sandbox" in old:
+            meta["sandbox"] = old["sandbox"]
         if self._sandbox_grants:
             meta["sandbox_grants"] = [grant.as_wire() for grant in self._sandbox_grants]
             # The path projection is written beside the typed list because the
@@ -2065,16 +2071,8 @@ class Session:
             meta["mcp_servers"] = list(self._mcp_servers)
         if title is not None:
             meta["title"] = title
-        else:
-            # Preserve existing title if present
-            if self._meta_path.exists():
-                try:
-                    _refuse_a_non_regular_subject(self._meta_path)
-                    old = json.loads(self._meta_path.read_text(encoding="utf-8"))
-                    if "title" in old:
-                        meta["title"] = old["title"]
-                except (json.JSONDecodeError, OSError):
-                    pass
+        elif "title" in old:
+            meta["title"] = old["title"]
         _refuse_a_non_regular_subject(self._meta_path)
         self._meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
         # Global cross-agent index (rant 2026-08-13T16:42:22): record this

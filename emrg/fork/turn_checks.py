@@ -94,10 +94,68 @@ async def _check_queue_delivery(receipts):
         _ordinary_batch.reset(token)
 
 
+async def _check_revoked_queue(receipts):
+    from .native import DesktopServer, OrdinaryBatch
+
+    class LockedDirectory:
+        def __fspath__(self):
+            raise PermissionError("synthetic inbox lock")
+
+    class ActiveSession(SimpleNamespace):
+        @property
+        def sandbox(self):
+            return self._sandbox
+
+    directory = PurePath("synthetic-revocation")
+    scope = receipt_scope(directory)
+    session = ActiveSession(session_id="synthetic", _sandbox="workspace-write",
+                            dir_path=SimpleNamespace(resolve=lambda: directory),
+                            _dir=LockedDirectory())
+    settings = SimpleNamespace(dir_path=session.dir_path)
+    settings.set_sandbox = lambda mode: setattr(settings, "sandbox", mode)
+    request = TaskRequest(id="active", session_id=session.session_id, cwd=str(directory),
+                          prompt="synthetic", sandbox="workspace-write", tools=[])
+    batch = OrdinaryBatch(scope, session.session_id, request.id, request, {"active"},
+                          session=session)
+    for rid in ("active", "waiting"):
+        if receipts.reserve(scope, rid, sandbox="workspace-write") is not None:
+            return False
+    if not receipts.claim_delivery(scope, "active"):
+        return False
+    notifications = []
+
+    class LockedInbox(DesktopServer):
+        def __init__(self):
+            self._turn_receipts = receipts
+            self._ordinary_turns = {scope: batch}
+
+        async def _notify_ordinary(self, sid, settled, outcome):
+            notifications.append((sid, tuple(settled), outcome))
+
+    inbox = LockedInbox()
+    inbox._set_session_sandbox(settings, "read-only")
+    revoked = session.sandbox == request.sandbox == "read-only"
+    inbox._set_session_sandbox(settings, "workspace-write")
+    limited = (request.sandbox == "read-only"
+               and receipts.live[scope, "waiting"].ceiling == "read-only")
+    try:
+        dropped = inbox._drop_touched(session)
+    except OSError:
+        return False
+    await asyncio.sleep(0)  # Let the cancellation notification reach its sink.
+    return (
+        revoked and limited and dropped == 1
+        and not inbox._deliverable_inbox_rows(session, [{"request_id": "waiting"}])
+        and receipts.outcome(scope, "active") == "in_progress"
+        and TurnReceipts(receipts.db).outcome(scope, "waiting") == "cancelled"
+        and notifications == [(session.session_id, ("waiting",), "cancelled")]
+    )
+
+
 async def check_replay() -> bool:
     with closing(sqlite3.connect(":memory:")) as db:
         receipts = TurnReceipts(db)
-        if not await _check_queue_delivery(receipts):
+        if not await _check_queue_delivery(receipts) or not await _check_revoked_queue(receipts):
             return False
         chat, other = b"synthetic-chat", b"synthetic-other-chat"
         request = "synthetic-request"
