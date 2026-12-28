@@ -152,7 +152,8 @@ export interface ComposerProps {
    *
    * 不传 = 维持原样（单挂载/单测）：本地 state 决定了显示与随消息下发的档位。
    */
-  onSandboxChange?: (mode: string) => void;
+  onSandboxChange?: (mode: SandboxTier) => void;
+  sandboxStatus?: "pending" | "failed";
   /**
    * The session's extra writable roots, as the daemon last reported them, or
    * null/undefined when it has not said (rant 2026-10-09T09:43:39, GUI half).
@@ -213,6 +214,8 @@ export interface ComposerProps {
    * 的约定一致。
    */
   onEnsureSession?: () => Promise<string | null>;
+  onPrepareSend?: (sid: string | null) => Promise<{ sid: string; sandbox?: SandboxTier } | null> | undefined;
+  adoptEmptyDraftForSid?: string | null;
   /**
    * 父级接管「额外可写根」入口时传入：点击只上报意图（打开管理对话框）。
    * 不传 = 不渲染入口（单挂载/单测），与 `onSandboxChange` 的约定一致。
@@ -313,10 +316,13 @@ export function Composer({
   cancel: cancelProp,
   onCommand,
   onSandboxChange,
+  sandboxStatus,
   sandboxRoots = null,
   inputHistory = null,
   onPromptSent,
   onEnsureSession,
+  onPrepareSend,
+  adoptEmptyDraftForSid,
   onManageSandboxRoots,
   modelChip,
   mcpChip,
@@ -578,6 +584,13 @@ export function Composer({
   useEffect(() => {
     const prev = prevSidRef.current;
     if (prev === sid) return;
+    if (prev === null && sid !== null && sid === adoptEmptyDraftForSid) {
+      const draft = store.getComposerDraft(null);
+      store.setComposerDraft("", null);
+      prevSidRef.current = sid;
+      applyText(draft);
+      return;
+    }
     if (prev != null) storeRef.current.setComposerDraft(textRef.current, prev);
     const d = sid != null ? storeRef.current.getComposerDraft(sid) : "";
     applyText(d ?? "");
@@ -592,7 +605,7 @@ export function Composer({
     // 文件同理（issue #3111）：记录的标记属旧会话的正文，换会话即不再成立
     filesPendingRef.current = [];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sid, store]);
+  }, [sid, store, adoptEmptyDraftForSid]);
 
   // 外部一次性插入（issue #2384，GUI 半边）：`/rewind` 选中那条的原文回到输入框。
   //
@@ -980,10 +993,24 @@ export function Composer({
     // `onEnsureSession`）；这里拿到 id 之后，这条消息的每一步都用它，而不是等 prop 传
     // 下来——prop 要到下一帧才变，消息不能等。开不出来才退回原来那句提示。
     let targetSid = sid;
+    let sendTier = tier;
+    if (ensuringSessionRef.current) return;
+    const preparation = onPrepareSend?.(sid);
+    if (preparation) {
+      ensuringSessionRef.current = true;
+      try {
+        const ready = await preparation;
+        if (!ready || textRef.current.trim() !== value) return;
+        targetSid = ready.sid;
+        // A submit can resume before the new session's props render.
+        sendTier = ready.sandbox ?? tier;
+      } finally {
+        ensuringSessionRef.current = false;
+      }
+    }
     if (!targetSid) {
       // 已经有一次「开一条会话」在途：那一句正在发出去，这一次让开（issue #3253）。再走一遍
       // 会再问一次父级、开出第二条会话，并把同一段文字也发给它——一次按键，两条会话。
-      if (ensuringSessionRef.current) return;
       ensuringSessionRef.current = true;
       try {
         targetSid = (await onEnsureSessionRef.current?.()) ?? null;
@@ -1010,6 +1037,8 @@ export function Composer({
     // 气泡手上只有正文，于是刚发出去的那一条里 `[📷 …]` 就是一行字 —— 连「刷新之后
     // 靠回放补上」都做不到，因为回放那一半同样没有图。
     store.addUserMessage(sentText, targetSid, images.length ? { requestId, images } : { requestId });
+    const submittedImages = pendingRef.current;
+    const submittedFiles = filesPendingRef.current;
     // 消息已发送 → 清输入（输入框内容即草稿，发送即清）
     applyText("", 0);
     try {
@@ -1017,13 +1046,15 @@ export function Composer({
         sessionId: targetSid,
         text: sentText,
         requestId,
-        sandbox: tier,
+        sandbox: sendTier,
         images: images.length ? images : null,
       });
       // 发送成功 → 清 pending（图片已随消息交给 daemon；失败保留以便重发）
-      pendingRef.current = [];
-      setPending([]);
-      filesPendingRef.current = [];
+      if (!onPrepareSend || pendingRef.current === submittedImages) {
+        pendingRef.current = [];
+        setPending([]);
+      }
+      if (!onPrepareSend || filesPendingRef.current === submittedFiles) filesPendingRef.current = [];
       // 召回列表跟上这一条（issue #2349 part 2/2）：daemon 刚接受了它，所以它的文件
       // 现在以这段文字结尾。只报**成功**的发送——失败时 daemon 什么都没收下，也就
       // 没有可翻回来的东西；列表的权威副本仍是 daemon 的，下次会话切换整份替换。
@@ -1032,7 +1063,9 @@ export function Composer({
       setInternalBusy(false);
       // G49：失败恢复输入框，文案不责怪用户（copy.sendFailed）；原文回填
       store.addSystemMessage(t("copy.sendFailed"), targetSid);
-      applyText(value, value.length);
+      if (!onPrepareSend) applyText(value, value.length);
+      else if (sidRef.current === targetSid && !textRef.current) applyText(value, value.length);
+      else if (sidRef.current !== targetSid && !store.getComposerDraft(targetSid)) store.setComposerDraft(value, targetSid);
     }
   }
   const submitRef = useRef<() => Promise<void>>(submit);
@@ -1292,6 +1325,11 @@ export function Composer({
           </button>
         )}
       </div>
+      {sandboxStatus && (
+        <div className="composer-notice" role={sandboxStatus === "failed" ? "alert" : "status"}>
+          {t(sandboxStatus === "failed" ? "composer.sandboxFailed" : "composer.sandboxPending")}
+        </div>
+      )}
       {notice ? (
         <div className="composer-notice" role="alert" data-testid="composer-notice">
           {notice}

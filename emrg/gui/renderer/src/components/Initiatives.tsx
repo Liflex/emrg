@@ -236,6 +236,7 @@ function InitiativeControls({status,generation,disconnected,draining,operate,dia
       {!!status.observations.length&&<details>
         <summary ref={diagnostics}>{message('observations',{count:status.observations.length})}</summary>
         <p>{message('retention')}</p>
+        <p>{message('selfCheckHelp')}</p>
         <ul className="initiative-observations">{status.observations.map(row=><li key={row.id}>
           <strong>{[row.component,row.operation,row.outcome,row.version].map(value=>{
             const key='initiative.event.'+value

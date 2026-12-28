@@ -1590,6 +1590,117 @@ describe("Shell — 会话信息行 + /指令接线（rant 2026-09-01T20:16:55 /
     expect(screen.queryByText("Start a conversation first.")).toBeNull();
   });
 
+  it("Liflex: applies the empty composer's read-only choice before the first AI TEAM message", async () => {
+    const m = mockEmrg();
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({status: "offline"}) });
+    try {
+      render(wrapper(<Shell />));
+      await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+      const input = screen.getByTestId("composer-input");
+      const brief = "Запусти AI TEAM для синтетической проверки повторной доставки";
+      fireEvent.change(input, {target: {value: brief}});
+      await userEvent.click(screen.getByTestId("sandbox-read-only"));
+      await waitFor(() => expect(m.newSession).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenCalledWith({sessionId: "s-new", mode: "read-only"}));
+      fireEvent.click(screen.getByTestId("composer-send"));
+      expect(m.sendMessage).not.toHaveBeenCalled();
+      expect(input).toHaveValue(brief);
+      act(() => m.emit({type: "sandbox_set", sid: "s-new", data: {session_id: "s-new", mode: "read-only"}}));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: "s-new", text: brief, sandbox: "read-only",
+      })));
+      expect(screen.getByTestId("sandbox-read-only")).toHaveAttribute("aria-pressed", "true");
+      expect(m.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Liflex: rejects an unconfirmed first sandbox mode and keeps the draft for retry", async () => {
+    const m = mockEmrg();
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({status: "offline"}) });
+    try {
+      render(wrapper(<Shell />));
+      const input = screen.getByTestId("composer-input");
+      fireEvent.change(input, {target: {value: "synthetic draft"}});
+      await userEvent.click(screen.getByTestId("sandbox-read-only"));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByTestId("composer-send"));
+      act(() => m.emit({type: "sandbox_set", sid: "other", data: {session_id: "other", mode: "read-only"}}));
+      expect(m.sendMessage).not.toHaveBeenCalled();
+
+      act(() => m.emit({type: "sandbox_set", sid: "s-new", data: {session_id: "s-new", error: "synthetic rejection"}}));
+      await screen.findByText("The sandbox mode could not be confirmed. Select it again before sending.");
+      fireEvent.click(screen.getByTestId("composer-send"));
+      expect(input).toHaveValue("synthetic draft");
+      expect(m.sendMessage).not.toHaveBeenCalled();
+      expect(screen.queryByText("synthetic rejection")).toBeNull();
+
+      await userEvent.click(screen.getByTestId("sandbox-read-only"));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenCalledTimes(2));
+      act(() => m.emit({type: "sandbox_set", sid: "s-new", data: {session_id: "s-new", mode: "read-only"}}));
+      await userEvent.click(screen.getByTestId("composer-send"));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledTimes(1));
+      expect(m.newSession).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Liflex: supersedes an in-flight sandbox choice without sending a stale draft", async () => {
+    const m = mockEmrg();
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({status: "offline"}) });
+    try {
+      render(wrapper(<Shell />));
+      const input = screen.getByTestId("composer-input");
+      fireEvent.change(input, {target: {value: "synthetic draft"}});
+      fireEvent.click(screen.getByTestId("sandbox-read-only"));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenCalledTimes(1));
+      fireEvent.click(screen.getByTestId("composer-send"));
+      fireEvent.click(screen.getByTestId("sandbox-workspace-write"));
+      expect(m.setSandbox).toHaveBeenCalledTimes(1);
+      act(() => m.emit({type: "sandbox_set", sid: "s-new", data: {session_id: "s-new", error: "late test rejection"}}));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenLastCalledWith({sessionId: "s-new", mode: "workspace-write"}));
+      act(() => m.emit({type: "sandbox_set", sid: "s-new", data: {session_id: "s-new", mode: "workspace-write"}}));
+      expect(m.sendMessage).not.toHaveBeenCalled();
+      expect(input).toHaveValue("synthetic draft");
+      expect(screen.queryByRole("alert")).toBeNull();
+      await userEvent.click(screen.getByTestId("composer-send"));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledTimes(1));
+      expect(m.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({sessionId: "s-new", sandbox: "workspace-write"}));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Liflex: a late sandbox rejection stays with the original chat after switching", async () => {
+    const m = mockEmrg();
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({status: "offline"}) });
+    try {
+      render(wrapper(<Shell />));
+      const sessions = [{sid: "s1", title: "Alpha"}, {sid: "s2", title: "Beta"}];
+      act(() => m.emit(openSessionsFrame(sessions, "s1")));
+      await waitFor(() => expect(m.listInputHistory).toHaveBeenCalledWith({sessionId: "s1"}));
+      const input = screen.getByTestId("composer-input");
+      fireEvent.change(input, {target: {value: "Alpha draft"}});
+      fireEvent.click(screen.getByTestId("sandbox-read-only"));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenCalledWith({sessionId: "s1", mode: "read-only"}));
+      fireEvent.click(screen.getByTestId("composer-send"));
+      act(() => m.emit(openSessionsFrame(sessions, "s2")));
+      await waitFor(() => expect(m.listInputHistory).toHaveBeenCalledWith({sessionId: "s2"}));
+      fireEvent.change(input, {target: {value: "Beta draft"}});
+      act(() => m.emit({type: "sandbox_set", sid: "s1", data: {session_id: "s1", error: "late test rejection"}}));
+      expect(m.sendMessage).not.toHaveBeenCalled();
+      expect(input).toHaveValue("Beta draft");
+      expect(screen.queryByRole("alert")).toBeNull();
+      act(() => m.emit(openSessionsFrame(sessions, "s1")));
+      await screen.findByText("The sandbox mode could not be confirmed. Select it again before sending.");
+      expect(input).toHaveValue("Alpha draft");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("发送途中切会话：这条 prompt 记进它发出去的那个会话，不进宿主切过去的会话（veto cyc20261019-023629，issue #2349）", async () => {
     // 实测形状：send `typed in s1` → 在 send 解析之前切到 s2 → 在 s2 按 ↑。
     // 若上报闭包住「渲染时 activeSid」，s2 的召回列表会凭空多出一条它的 daemon 文件里
