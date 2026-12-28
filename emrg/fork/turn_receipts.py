@@ -18,6 +18,7 @@ def _request_key(request_id):
 class LiveRequest:
     waiters: set = field(default_factory=set)
     started: bool = False
+    sandbox: str | None = None
 
 
 class TurnReceipts:
@@ -48,7 +49,7 @@ class TurnReceipts:
             return "in_progress" if (scope, request_id) in self.live else "interrupted"
         return row[0]
 
-    def reserve(self, scope, request_id, *, legacy=False):
+    def reserve(self, scope, request_id, *, legacy=False, sandbox=None):
         """Return None for a new admission, or a status for a previously seen ID."""
         with self.db:
             cursor = self.db.execute(
@@ -56,12 +57,26 @@ class TurnReceipts:
                 (scope, _request_key(request_id), "unknown" if legacy else "pending"),
             )
         if cursor.rowcount and not legacy:
-            self.live[scope, request_id] = LiveRequest()
+            self.live[scope, request_id] = LiveRequest(sandbox=sandbox)
             return None
         return self.outcome(scope, request_id)
 
     def can_deliver(self, scope, request_id):
-        return self.outcome(scope, request_id) in {None, "in_progress"}
+        active = self.live.get((scope, request_id))
+        return not active.started if active is not None else self.outcome(scope, request_id) is None
+
+    def claim_delivery(self, scope, request_id):
+        """Claim before touching history, the inbox file or the provider."""
+        if not self.can_deliver(scope, request_id):
+            return False
+        if active := self.live.get((scope, request_id)):
+            active.started = True
+        return True
+
+    def cancel_waiting(self, scope):
+        waiting = [rid for (owner, rid), active in self.live.items()
+                   if owner == scope and not active.started]
+        return self.finish(scope, waiting, "cancelled")
 
     def finish(self, scope, request_ids, outcome):
         active = {rid: self.live[scope, rid] for rid in request_ids if (scope, rid) in self.live}

@@ -15,7 +15,7 @@ from websockets.asyncio.server import serve
 
 from emrg.config import LlmConfig
 from emrg.mcp import McpConfig
-from emrg.protocol import new_task_id
+from emrg.protocol import TaskRequest, new_task_id
 from emrg.server import inbox as inbox_store
 from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names, resolve_client_tier
 from emrg.server.llm import CONTENT_FILTER_ERROR
@@ -46,6 +46,7 @@ _private_queue_turn = ContextVar("liflex_private_queue_turn", default=False)
 _delegated = ContextVar("liflex_delegated", default=False)
 _ordinary_batch = ContextVar("liflex_ordinary_batch", default=None)
 _PRIVATE_QUEUE_CANCELLED = "private_queue_cancelled"
+_SANDBOX_BY_AUTHORITY = ("read-only", "workspace-write", "danger-full-access")
 _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
 
@@ -63,7 +64,18 @@ class OrdinaryBatch:
     scope: bytes
     sid: str
     root_id: str
+    request: TaskRequest
     request_ids: set = field(default_factory=set)
+
+
+def _ordinary_tier(session, ceiling):
+    """Apply the current session restriction without widening an admitted request."""
+    current = resolve_client_tier(session, ceiling)
+    if ceiling is None:
+        return current
+    if current not in _SANDBOX_BY_AUTHORITY or ceiling not in _SANDBOX_BY_AUTHORITY:
+        return "read-only"
+    return min((current, ceiling), key=_SANDBOX_BY_AUTHORITY.index)
 
 
 class PrivateQueueReceipts:
@@ -454,11 +466,6 @@ class DesktopServer(EmrgServer):
         receipts = {}
         if batch and batch.sid == session_id:
             rid = data.get("request_id")
-            if data.get("type") == "user_message" and (
-                    active := self._turn_receipts.live.get((batch.scope, rid))):
-                # This includes requests folded into another ordinary turn by inbox injection.
-                active.started = True
-                batch.request_ids.add(rid)
             if data.get("done") and rid == batch.root_id:
                 outcome = terminal_outcome(data) if private_turn.get() is None else "interrupted"
                 outcome, receipts = self._turn_receipts.finish(batch.scope, batch.request_ids, outcome)
@@ -629,9 +636,10 @@ class DesktopServer(EmrgServer):
             rid = kwargs["request_id"] = kwargs.get("request_id") or new_task_id()
             try:
                 legacy = self._history_has_request_id(session, rid)
-                outcome = self._turn_receipts.reserve(scope, rid, legacy=legacy)
+                sandbox = _ordinary_tier(session, kwargs.get("sandbox"))
+                outcome = self._turn_receipts.reserve(scope, rid, legacy=legacy, sandbox=sandbox)
             except sqlite3.Error:
-                return {"request_id": rid, "replay": "unknown"}
+                return {"request_id": rid, "replay": "admission_failed"}
             if outcome:
                 return {"request_id": rid, "replay": outcome}
         try:
@@ -648,12 +656,38 @@ class DesktopServer(EmrgServer):
         return result
 
     def _touched_inbox_rows(self, session):
+        return self._deliverable_inbox_rows(session, super()._touched_inbox_rows(session))
+
+    def _deliverable_inbox_rows(self, session, rows):
         scope = receipt_scope(session.dir_path.resolve())
+        deliverable = []
         try:
-            return [row for row in super()._touched_inbox_rows(session)
-                    if self._turn_receipts.can_deliver(scope, row["request_id"])]
+            for row in rows:
+                rid = row["request_id"]
+                active = self._turn_receipts.live.get((scope, rid))
+                if not self._turn_receipts.can_deliver(scope, rid):
+                    if active is not None and active.started:
+                        # The previous removal failed. Retry cleanup only.
+                        self._inbox_remove(session, rid)
+                    continue
+                if active is None and self._is_legacy_ordinary_row(row):
+                    # Rows left by older versions do not have a receipt yet.
+                    outcome = self._turn_receipts.reserve(
+                        scope, rid, legacy=self._history_has_request_id(session, rid),
+                        sandbox=_ordinary_tier(session, row.get("sandbox")),
+                    )
+                    if outcome:
+                        continue
+                deliverable.append(row)
         except sqlite3.Error:
             raise OSError("Could not verify inbox delivery receipts") from None
+        return deliverable
+
+    def _is_legacy_ordinary_row(self, row):
+        return (row.get("owner_input") is True and row.get("input_history") is True
+                and row.get("private_queue") is not True
+                and row.get("sender") == self._host_sender_address()
+                and team_brief(row.get("prompt") or "") is None)
 
     def _next_touched(self, session):
         return next(iter(self._touched_inbox_rows(session)), None)
@@ -674,9 +708,45 @@ class DesktopServer(EmrgServer):
             outcome, receipts = self._turn_receipts.finish(scope, (request_id,), "cancelled")
             await self._notify_ordinary(session.session_id, receipts, outcome)
 
-    @staticmethod
-    def _separate_turn(row):
-        return row.get("private_queue") is True or standalone(row.get("prompt") or "")
+    async def _after_inbox_clear(self, session):
+        scope = receipt_scope(session.dir_path.resolve())
+        outcome, receipts = self._turn_receipts.cancel_waiting(scope)
+        await self._notify_ordinary(session.session_id, receipts, outcome)
+
+    def _separate_turn(self, row, *, session=None):
+        if row.get("private_queue") is True or standalone(row.get("prompt") or ""):
+            return True
+        if session is None:
+            return False
+        scope = receipt_scope(session.dir_path.resolve())
+        pending = self._turn_receipts.live.get((scope, row["request_id"]))
+        if pending is None:
+            return False
+        batch = _ordinary_batch.get()
+        owner_input = row.get("owner_input") is True
+        if (batch is None or batch.scope != scope or batch.root_id not in batch.request_ids
+                or owner_input != bool(getattr(batch.request, "owner_input", False))):
+            return True
+        tools = row.get("tools")
+        if tools is None and owner_input:
+            tools = {*default_tool_names(), "emrg_local"}
+        elif tools is not None:
+            tools = {name for name in tools if owner_input or name != "emrg_local"}
+        active_tools = None if batch.request.tools is None else set(batch.request.tools)
+        return (_ordinary_tier(session, pending.sandbox) != batch.request.sandbox
+                or tools != active_tools)
+
+    def _claim_inbox_injection(self, session, request_id):
+        scope = receipt_scope(session.dir_path.resolve())
+        batch = _ordinary_batch.get()
+        try:
+            claimed = self._turn_receipts.claim_delivery(scope, request_id)
+        except sqlite3.Error:
+            return False
+        if claimed and batch is not None and batch.scope == scope:
+            if (scope, request_id) in self._turn_receipts.live:
+                batch.request_ids.add(request_id)
+        return claimed
 
     @staticmethod
     def _take_local_reply():
@@ -709,6 +779,10 @@ class DesktopServer(EmrgServer):
         return super()._prompt_log_preview(req)
 
     def _start_turn(self, session, req, ws=None, *, scheduled_route=None):
+        scope = receipt_scope(session.dir_path.resolve())
+        active = self._turn_receipts.live.get((scope, req.id))
+        if active is not None and active.started:
+            return
         # A queued inbox entry is a new turn even when its predecessor wakes it.
         remembered = self._owner_connections.pop((session.dir_path, req.id), None)
         orphaned = getattr(req, "private_queue", False) and remembered not in self._all_connections
@@ -724,18 +798,19 @@ class DesktopServer(EmrgServer):
         private = private_turn.set(None)
         owner = turn.set(None)
         episode = _read_episode.set(None)
-        scope = receipt_scope(session.dir_path.resolve())
-        batch = OrdinaryBatch(scope, session.session_id, req.id)
-        if active := self._turn_receipts.live.get((scope, req.id)):
-            active.started = True
+        batch = OrdinaryBatch(scope, session.session_id, req.id, req)
+        if active is not None:
+            self._turn_receipts.claim_delivery(scope, req.id)
             batch.request_ids.add(req.id)
+            req.sandbox = _ordinary_tier(session, active.sandbox)
         ordinary = _ordinary_batch.set(batch)
         # A queued owner's request is bound to the connection that submitted it,
         # never to a different connection that happened to wake the inbox.
         socket = _persona_socket.set(remembered)
         try:
             if not orphaned and not scheduled_route and getattr(req, "owner_input", True):
-                req.sandbox = resolve_client_tier(session, req.sandbox)
+                if active is None:
+                    req.sandbox = resolve_client_tier(session, req.sandbox)
                 brief = None
                 if getattr(req, "owner_input", None) is True and not session.depth and not _delegated.get():
                     brief = team_brief(req.prompt)
@@ -1030,6 +1105,8 @@ class DesktopServer(EmrgServer):
 
     async def _send_ordinary_replay(self, ws, sid, rid, outcome):
         frame = dict(session_id=sid, request_id=rid, request_outcome=outcome)
+        if outcome == "admission_failed":
+            frame["error"] = "Не удалось сохранить допуск запроса. Повторите отправку."
         if outcome == "in_progress":
             await self._send(ws, dict(frame, type="task_replay"))
         else:
@@ -1063,7 +1140,10 @@ class DesktopServer(EmrgServer):
                             self._turn_receipts.live[scope, rid].waiters.add(ws)
                         await self._send_ordinary_replay(ws, sid, rid, outcome)
                         return False
-            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            except sqlite3.Error:
+                await self._send_ordinary_replay(ws, sid, rid, "admission_failed")
+                return False
+            except (OSError, RuntimeError, ValueError):
                 await self._send(ws, dict(error="Не удалось проверить запрос чата.", session_id=sid))
                 return False
         if (kind == "task" and is_safe_session_id(sid) and isinstance(cwd, str) and cwd

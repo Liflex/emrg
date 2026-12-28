@@ -13,6 +13,7 @@ from emrg.fork.secrets import Vault
 from emrg.fork.state import open_state
 from emrg.fork.turn_receipts import TurnReceipts, receipt_scope
 from emrg.server.daemon import EmrgServer
+from emrg.server import inbox
 from emrg.session import Session
 from tests.test_fork_native import desktop
 from tests.test_fork_persona_context import event
@@ -244,3 +245,262 @@ def test_check_replay_rejects_reintroduced_duplicate_admission(monkeypatch):
 
     monkeypatch.setattr(TurnReceipts, "outcome", broken)
     assert not asyncio.run(turn_checks.check_replay())
+
+
+@pytest.mark.parametrize("defect", ["redelivery", "mixed_sandbox"])
+def test_check_replay_detects_broken_queue_guard(monkeypatch, defect):
+    assert asyncio.run(turn_checks.check_replay())
+    if defect == "redelivery":
+        def allow_started(self, scope, rid):
+            return self.outcome(scope, rid) in {None, "in_progress"}
+
+        monkeypatch.setattr(TurnReceipts, "can_deliver", allow_started)
+    else:
+        separate = native.DesktopServer._separate_turn
+
+        def ignore_sandbox(self, row, *, session=None):
+            return separate(self, row)
+
+        monkeypatch.setattr(native.DesktopServer, "_separate_turn", ignore_sandbox)
+    assert not asyncio.run(turn_checks.check_replay())
+
+
+@pytest.mark.parametrize("failures", [0, 1, 2])
+@pytest.mark.parametrize("queued", [False, True])
+def test_inbox_remove_failure_never_redelivers(desktop, monkeypatch, failures, queued):
+    entered, release = asyncio.Event(), asyncio.Event()
+    rounds, tools = [], []
+    marker = "SYNTH_DELIVER_ONCE"
+    original_tool = native.ProjectTool.execute
+    original_remove = inbox.remove_row
+    failed = []
+
+    def remove(path, rid, **kwargs):
+        if rid == "once" and len(failed) < failures:
+            failed.append(rid)
+            raise PermissionError("synthetic inbox lock")
+        return original_remove(path, rid, **kwargs)
+
+    async def execute(tool, args):
+        tools.append(args["file_path"])
+        return await original_tool(tool, args)
+
+    async def respond(request):
+        body = json.loads(request.content)
+        messages = body["messages"]
+        occurrences = sum(m["role"] == "user" and marker in str(m["content"]) for m in messages)
+        rounds.append(occurrences)
+        if queued and len(rounds) == 1:
+            entered.set()
+            await release.wait()
+        if occurrences and not any(m["role"] == "tool" for m in messages):
+            return event(finish="tool_calls", calls=[dict(
+                index=0, id="read-once", type="function",
+                function=dict(name="read", arguments=json.dumps(dict(file_path="fixture.txt"))),
+            )])
+        return event("synthetic answer")
+
+    monkeypatch.setattr(inbox, "remove_row", remove)
+    monkeypatch.setattr(native.ProjectTool, "execute", execute)
+    session, _ = stand(desktop, monkeypatch, respond)
+    (session.cwd / "fixture.txt").write_text("SYNTHETIC", encoding="utf-8")
+
+    async def exercise():
+        async with connection(desktop) as ui:
+            try:
+                root = "leading" if queued else "once"
+                if queued:
+                    submit(ui, session, root, "SYNTH_LEADING", tools=["read"])
+                    await asyncio.wait_for(entered.wait(), 2)
+                submit(ui, session, "once", marker, tools=["read"])
+                if queued:
+                    await ui.wait_frame(lambda f: any(row["request_id"] == "once"
+                                                         for row in f.get("queue", [])), type="inbox")
+                release.set()
+                await completed(ui, session, root)
+                submit(ui, session, "once", marker, tools=["read"])
+                await receipt(ui, "once", "completed")
+                assert sum(f.get("type") == "user_message" and f.get("request_id") == "once"
+                           for f in ui.frames) == 1
+                assert rounds == ([0, 1, 1] if queued else [1, 1])
+                assert tools == ["fixture.txt"]
+                assert len(failed) == failures
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("widen_while_waiting, legacy", [(False, False), (True, False), (True, True)])
+def test_read_only_request_runs_in_separate_read_only_turn(
+        desktop, monkeypatch, widen_while_waiting, legacy):
+    entered, release = asyncio.Event(), asyncio.Event()
+    saw_second, tool_tiers = [], []
+    original_tool = native.ProjectTool.execute
+
+    async def execute(tool, args):
+        tool_tiers.append(args.get("sandbox"))
+        return await original_tool(tool, args)
+
+    async def respond(request):
+        messages = json.loads(request.content)["messages"]
+        saw_second.append("SYNTH_READ_ONLY" in str(messages))
+        if len(saw_second) == 1:
+            entered.set()
+            await release.wait()
+        if saw_second[-1] and not any(m["role"] == "tool" for m in messages):
+            return event(finish="tool_calls", calls=[dict(
+                index=0, id="write-check", type="function",
+                function=dict(name="write", arguments=json.dumps(dict(
+                    file_path="CHECK.txt", content="synthetic",
+                ))),
+            )])
+        return event("synthetic answer")
+
+    monkeypatch.setattr(native.ProjectTool, "execute", execute)
+    session, _ = stand(desktop, monkeypatch, respond)
+    session.set_sandbox("workspace-write")
+
+    async def exercise():
+        async with connection(desktop) as ui:
+            async def set_tier(mode):
+                ui.incoming.put_nowait(dict(type="set_sandbox", mode=mode,
+                                            session_id=session.session_id, cwd=str(session.cwd)))
+                await ui.wait_frame(type="sandbox_set", mode=mode)
+
+            try:
+                submit(ui, session, "writer", "SYNTH_WRITER", tools=["write"], sandbox="workspace-write")
+                await asyncio.wait_for(entered.wait(), 2)
+                await ui.wait_frame(type="turn_start", sandbox="workspace-write")
+                await set_tier("read-only")
+                if legacy:
+                    assert inbox.append_row(inbox.inbox_path(session.dir_path), dict(
+                        request_id="reader", prompt="SYNTH_READ_ONLY", sandbox="read-only",
+                        tools=["write"], input_history=True, owner_input=True, touched=True,
+                        **desktop._inbox_row_addresses(session),
+                    ))
+                    await desktop._broadcast_inbox(session)
+                else:
+                    submit(ui, session, "reader", "SYNTH_READ_ONLY", tools=["write"], sandbox="read-only")
+                await ui.wait_frame(lambda f: any(row["request_id"] == "reader"
+                                                     for row in f.get("queue", [])), type="inbox")
+                if widen_while_waiting:
+                    await set_tier("workspace-write")
+                release.set()
+                await completed(ui, session, "writer")
+                assert not (session.cwd / "CHECK.txt").exists()
+                await ui.wait_frame(type="turn_start", sandbox="read-only")
+                await completed(ui, session, "reader")
+                assert saw_second == [False, True, True]
+                assert tool_tiers == ["read-only"]
+                assert not (session.cwd / "CHECK.txt").exists()
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+
+
+def test_queued_request_gets_its_own_tool_list(desktop, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    rounds = []
+
+    async def respond(request):
+        body = json.loads(request.content)
+        rounds.append(("SYNTH_NO_TOOLS" in str(body["messages"]),
+                       [tool["function"]["name"] for tool in body.get("tools") or []]))
+        if len(rounds) == 1:
+            entered.set()
+            await release.wait()
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        async with connection(desktop) as ui:
+            try:
+                submit(ui, session, "first", "SYNTH_FIRST", tools=["read"])
+                await asyncio.wait_for(entered.wait(), 2)
+                submit(ui, session, "second", "SYNTH_NO_TOOLS", tools=[])
+                await ui.wait_frame(lambda f: any(row["request_id"] == "second"
+                                                     for row in f.get("queue", [])), type="inbox")
+                release.set()
+                await completed(ui, session, "first")
+                await completed(ui, session, "second")
+                assert rounds == [(False, ["read"]), (True, [])]
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("action", ["clear_session", "withdraw_message"])
+def test_discarded_waiting_request_is_cancelled(desktop, monkeypatch, action):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        calls.append(json.loads(request.content)["messages"])
+        entered.set()
+        await release.wait()
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        async with connection(desktop) as ui, connection(desktop) as peer:
+            try:
+                submit(ui, session, "first", "SYNTH_FIRST", tools=[])
+                await asyncio.wait_for(entered.wait(), 2)
+                submit(ui, session, "waiting", "SYNTH_WAITING", tools=[])
+                await ui.wait_frame(lambda f: any(row["request_id"] == "waiting"
+                                                     for row in f.get("queue", [])), type="inbox")
+                submit(peer, session, "waiting", "SYNTH_RETRY", tools=[])
+                await peer.wait_frame(type="task_replay", request_id="waiting")
+                ui.incoming.put_nowait(dict(type=action, request_id="waiting",
+                                            session_id=session.session_id, cwd=str(session.cwd)))
+                await ui.wait_frame(type="clear_result" if action == "clear_session" else "inbox_withdrawn")
+                release.set()
+                await completed(ui, session, "first")
+                submit(ui, session, "waiting", "SYNTH_RETRY", tools=[])
+                await receipt(ui, "waiting", "cancelled")
+                await receipt(peer, "waiting", "cancelled")
+                assert not desktop._turn_receipts.live
+                assert len(calls) == 1
+            finally:
+                release.set()
+
+        async with reopen(desktop, monkeypatch) as server, connection(server) as ui:
+            submit(ui, session, "waiting", "SYNTH_RETRY", tools=[])
+            await receipt(ui, "waiting", "cancelled")
+        assert len(calls) == 1
+
+    asyncio.run(exercise())
+
+
+def test_sqlite_admission_failure_reports_retryable_rejection(desktop, monkeypatch):
+    calls = []
+
+    async def respond(_):
+        calls.append("provider")
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        db = desktop.runtime.db
+        db.execute("""CREATE TRIGGER reject_test BEFORE INSERT ON ordinary_turn_receipts
+                       BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
+        async with connection(desktop) as ui:
+            submit(ui, session, "first", "SYNTH_FIRST", tools=[])
+            frame = await receipt(ui, "first", "admission_failed")
+            assert frame["error"] and not calls
+            assert desktop._inbox_queue(session) == []
+            assert not desktop._turn_receipts.live
+        db.execute("DROP TRIGGER reject_test")
+        db.commit()
+        async with reopen(desktop, monkeypatch) as server, connection(server) as ui:
+            submit(ui, session, "first", "SYNTH_FIRST", tools=[])
+            await completed(ui, session, "first")
+            assert calls == ["provider"]
+
+    asyncio.run(exercise())
