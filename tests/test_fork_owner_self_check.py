@@ -1,6 +1,7 @@
 import asyncio
 from importlib.util import find_spec
 import json
+import re
 import sys
 from types import SimpleNamespace
 
@@ -18,14 +19,14 @@ STAMP = "2026-12-29T01:22:00"
 
 @pytest.fixture
 def engine(monkeypatch):
-    state = SimpleNamespace(calls=0, result={}, error=None)
+    state = SimpleNamespace(calls=0, result={}, cases={}, error=None)
 
     class SelfChecks:
-        async def run(self):
+        async def run_with_cases(self):
             state.calls += 1
             if state.error:
                 raise state.error
-            return state.result
+            return state.result, state.cases
 
     monkeypatch.setitem(sys.modules, "emrg.fork.self_checks", SimpleNamespace(SelfChecks=SelfChecks))
     return state
@@ -43,18 +44,39 @@ def invoke(tool, chat, **overrides):
         turn.reset(token)
 
 
+def test_diagnosis_names_only_the_observed_withdrawal_fixture(tmp_path, monkeypatch):
+    from emrg.fork import persona_context
+
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(persona_context, "_OWNER_WITHDRAWAL", re.compile(r"(?!)"))
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty"))
+    finding = diagnosis["findings"]["persona_history"]
+    assert finding["status"] == "regression"
+    assert finding["case"] == "withdrawal"
+    assert "Перепиши SOUL, но не сейчас." in finding["verify"]
+    assert "owner_instruction_required" in finding["expected"]
+    assert finding["paths"][0] == "emrg/fork/persona_context.py"
+    assert finding["source"] == "_owner_instruction"
+    assert finding["fixture"] == "emrg/fork/self_checks.py::_persona_history"
+    assert diagnosis["edits"] is False
+    clean = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "clean"))
+    assert "persona_history" not in clean["findings"]
+
+
 def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, engine):
     tool = OwnerTool(None, None)
     actions = tool.definition().parameters["properties"]["action"]["enum"]
     assert "self_check" in actions and standalone(COMMAND)
     chat = Chat("ordinary", tmp_path, COMMAND, {}, "first")
-    assert invoke(tool, chat) == {"status": "ok", "findings": {}}
+    assert invoke(tool, chat) == {"status": "ok", "findings": {}, "edits": False}
     assert invoke(tool, chat) == {"status": "already_run"}
     assert engine.calls == 1
 
     engine.result = {"usage_24h": "regression", "persona_history": "unavailable",
                      "persona_revert": "regression", "reflection_off": "regression",
                      "cancel_scope": "unavailable", "task_replay": "regression"}
+    engine.cases = {"persona_history": "withdrawal"}
     fresh = Chat("ordinary", tmp_path, "Разбери диагностику EMRG.", {}, "second")
     result = invoke(tool, fresh)
     assert result["status"] == "findings"
@@ -65,10 +87,22 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
     assert findings["persona_revert"]["paths"] == ["emrg/fork/persona_context.py"]
     assert "emrg/fork/native.py" in findings["reflection_off"]["paths"]
     assert "emrg/server/daemon.py" in findings["cancel_scope"]["paths"]
-    assert "emrg/fork/self_checks.py" in findings["task_replay"]["paths"]
-    assert all(set(fields) == {"status", "paths", "expected", "verify"}
+    assert "emrg/fork/turn_checks.py" in findings["cancel_scope"]["paths"]
+    assert findings["task_replay"]["paths"] == ["emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py"]
+    assert all(set(fields) == {"status", "paths", "source", "line", "fixture", "expected", "verify"}
+               and fields["source"] and "::" in fields["fixture"]
                and fields["expected"] and fields["verify"] for fields in findings.values())
     assert engine.calls == 2
+
+
+def test_unknown_diagnostic_case_text_does_not_leave_the_tool(tmp_path, engine):
+    engine.result = {"persona_history": "regression"}
+    engine.cases = {"persona_history": "synthetic arbitrary details"}
+    chat = Chat("ordinary", tmp_path, COMMAND, {}, "current")
+    result = invoke(OwnerTool(None, None), chat)
+    assert result["findings"]["persona_history"]["status"] == "regression"
+    assert "case" not in result["findings"]["persona_history"]
+    assert "synthetic arbitrary details" not in json.dumps(result)
 
 
 @pytest.mark.parametrize("sandbox", ["read-only", "workspace-write", "danger-full-access", None])
@@ -77,7 +111,7 @@ def test_ordinary_chat_accepts_the_model_facing_timestamp(tmp_path, engine, sand
     chat = Chat("ordinary", tmp_path, COMMAND, {}, "current", sandbox=sandbox)
     quote = stamped_user_text(COMMAND, STAMP)
     assert quote == f"[2026-12-29 01:22] {COMMAND}"
-    assert invoke(tool, chat, quote=quote) == {"status": "ok", "findings": {}}
+    assert invoke(tool, chat, quote=quote) == {"status": "ok", "findings": {}, "edits": False}
     assert invoke(tool, chat) == {"status": "already_run"}
     assert engine.calls == 1
 
@@ -96,7 +130,8 @@ def test_diagnostic_turn_is_read_only_through_the_native_loop(desktop, tmp_path,
     from emrg.fork.trees import git
     from emrg.server.daemon import resolve_client_tier
 
-    path = "emrg/fork/sample.py"
+    # A protected path outside the Python runtime probe's scope.
+    path = "tests/test_sample.py"
     fix = f"Исправь {path}"
     tool_results = []
 
@@ -155,8 +190,30 @@ def test_diagnostic_turn_is_read_only_through_the_native_loop(desktop, tmp_path,
     assert tool_results[5]["content"] == "original"
     card, = runtime.cards.all()
     assert tool_results[6]["id"] == card["id"]
+    assert tool_results[6]["verification"] == {"startup": "not_reported", "behavior": "not_reported"}
     assert card["authorized"] == [path] and card["checks"]["ok"] and not card["applications"]
     assert git(runtime.repo, "rev-parse", "HEAD") == base and not (runtime.repo / path).exists()
+
+
+def test_proposal_reports_startup_and_behavior_independently(tmp_path, monkeypatch):
+    from emrg.fork import owner
+
+    async def cycle(_db, _task):
+        return "candidate"
+
+    path = "emrg/fork/sample.py"
+    card = dict(state="pending", checks={"ok": False, "startup": True, "behavior": False}, paths=[path])
+    runtime = SimpleNamespace(
+        db=None, repo=tmp_path, context=lambda: {"base": "a" * 40},
+        modules=SimpleNamespace(active=lambda: {}), cards={"candidate": card},
+    )
+    monkeypatch.setattr(owner, "cycle", cycle)
+    chat = Chat("ordinary", tmp_path, "Исправь тестовый файл", {}, "current")
+    result = invoke(OwnerTool(runtime, None), chat, action="propose", summary="Synthetic fix",
+                    edits=[dict(path=path, old="", new="value = 1")])
+    assert result["checks"] == card["checks"]
+    assert result["verification"] == {"startup": "passed", "behavior": "not_passed"}
+    assert result["applied"] is False
 
 
 @pytest.mark.parametrize("prompt,overrides,expected", [

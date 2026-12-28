@@ -30,41 +30,77 @@ _SELF_CHECK_COMMAND = re.compile(
 _SELF_CHECK_GUIDE = {
     "usage_24h": dict(
         paths=("emrg/server/usage_ledger.py",),
+        source="UsageLedger.reading", line=213,
+        fixture="emrg/fork/self_checks.py::_usage_24h",
         expected="An inclusive 24-hour window preserves missing counts and per-chat totals.",
         verify="Compare fixed records at both window edges and a missing count with an actual zero.",
     ),
     "persona_history": dict(
         paths=("emrg/fork/native.py", "emrg/fork/persona_context.py"),
+        source="DesktopServer._turn_history", line=269,
+        fixture="emrg/fork/self_checks.py::_persona_history",
         expected="Earlier chat or PROJECT content requires a quoted single-target instruction and local approval for a shared edit.",
         verify="Try a stale quote, different targets, a withdrawal and a direct single-target edit. Decline the last preview and verify no write.",
     ),
     "persona_revert": dict(
         paths=("emrg/fork/persona_context.py",),
+        source="PersonaTurn._execute", line=744,
+        fixture="emrg/fork/self_checks.py::_persona_revert",
         expected="Only an exact single-target command with a complete current revision reaches the archived replacement preview.",
         verify="Compare partial and complete reads, with ambiguous and clear requests. Check that a denial leaves the document intact.",
     ),
     "reflection_off": dict(
         paths=("emrg/fork/native.py", "emrg/server/daemon.py"),
+        source="DesktopServer._maybe_reflect_memory", line=315,
+        fixture="emrg/fork/self_checks.py::_reflection_off",
         expected="A completed personal desktop reply never starts legacy memory reflection for any profile.",
-        verify="Count requests through a synthetic HTTP transport after foreground completion and after a recipient switch.",
+        verify="Call the hook with synthetic HTTP and Codex bindings and check for spawned tasks.",
     ),
     "cancel_scope": dict(
-        paths=("emrg/fork/native.py", "emrg/server/daemon.py", "emrg/fork/self_checks.py"),
-        expected="A named cancellation affects only the matching request.",
-        verify="Send a stale cancellation and a matching cancellation to synthetic turns. Check both work and completion receipts.",
+        paths=("emrg/server/daemon.py", "emrg/fork/turn_checks.py"),
+        source="EmrgServer._cancel_target", line=2201,
+        fixture="emrg/fork/turn_checks.py::check_cancel",
+        expected="An explicit session ID resolves only to that session. A stale ID resolves to no event or task.",
+        verify="Compare the resolver's targets for stale, matching and implicit session IDs with two synthetic sessions.",
     ),
     "task_replay": dict(
-        paths=("emrg/fork/native.py", "emrg/server/daemon.py", "emrg/fork/self_checks.py"),
-        expected="Reusing an ordinary request ID in the same chat cannot execute its effects a second time.",
-        verify="Deliver one synthetic request twice and reopen the same synthetic chat. Check dispatch and write counts.",
+        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py"),
+        source="TurnReceipts.reserve", line=51,
+        fixture="emrg/fork/turn_checks.py::check_replay",
+        expected="A reserved, completed or interrupted request ID in the same chat cannot be admitted again.",
+        verify="Reserve and finish synthetic requests in SQLite memory, then recreate TurnReceipts and compare admission and delivery eligibility.",
     ),
 }
+_PERSONA_HISTORY_CASES = frozenset({
+    "stale_quote", "greeting", "unrelated_edit", "alternative_ru", "alternative_newline_ru",
+    "alternative_en", "withdrawal_newline", "second_document", "withdrawal",
+    "approval_declined", "no_history_control",
+})
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _SELF_CHECK_ACTIONS = ("self_check", "list", "read")
 
 
 def _is_self_check_command(prompt):
     return isinstance(prompt, str) and _SELF_CHECK_COMMAND.fullmatch(prompt) is not None
+
+
+def _persona_history_finding(case):
+    paths = ["emrg/fork/persona_context.py"]
+    source, line = "_owner_instruction", 72
+    expected = "Return owner_instruction_required without approval, archive read or edit."
+    verify = "Replay the named case in the fixture."
+    if case == "stale_quote":
+        paths.insert(0, "emrg/fork/native.py")
+        source, line = "DesktopServer._turn_history", 269
+    elif case == "withdrawal":
+        verify = "Replay the synthetic prompt «Перепиши SOUL, но не сейчас.» with history."
+    elif case == "approval_declined":
+        source, line = "PersonaTurn._approve", 856
+        expected = "Show one approval for the exact SOUL replacement, then return cancelled without an archive read or edit."
+    elif case == "no_history_control":
+        source, line = "PersonaTurn._execute", 744
+        expected = "Return ok and record one SOUL replacement with confirmed=False when no history was used."
+    return dict(case=case, paths=paths, source=source, line=line, expected=expected, verify=verify)
 
 
 @dataclass
@@ -139,17 +175,21 @@ def instructions(rules, chat):
         "This only records a note, never start work or edit rules for it. "
         "\nYou can improve EMRG itself in this chat. For an owner request to change EMRG, use "
         "emrg_local list/read on its tracked source, then propose exact edits. Report the resulting "
-        "review status. Never claim a proposal has been applied. Do not copy private user data into code. "
+        "review status and exactly which checks passed. Report startup and synthetic behavior separately "
+        "using verification. A check without a recorded pass gives no positive evidence. "
+        "Never claim a proposal has been applied. Do not copy private user data into code. "
         "\nFor a direct current owner command such as «Проведи самопроверку EMRG» or "
         "«Разбери диагностику EMRG», call emrg_local self_check once with the exact command in quote, "
         "without the displayed timestamp or any other metadata. "
         "It runs six synthetic checks locally. If unclear, ask the owner for a direct command. "
-        "For each finding, read the listed tracked source through emrg_local read and trace the decision "
-        "against the expected behavior and verification guidance. Report the first unverified step. "
+        "For a regression, start with the first tracked path near the source symbol and the named fixture. "
+        "Use emrg_local read on the relevant sections only. Read another path only to answer an open question. "
+        "Report the exact failed fixture and case if supplied, its expected outcome, the first unverified step, "
+        "and that you made no edits. For an unavailable check, report the gap without inferring a failed case. "
         "Only self_check, list and read are available through emrg_local for that command. "
-        "Use propose on a separate, explicit change request. Diagnose the production behavior "
-        "and keep the verification independent of the patch. Compare old, fixed and deliberately faulty code "
-        "and recheck after restart on synthetic data. Report unavailable checks and uncertainty. "
+        "Submit nothing automatically. For a separate, explicit change request, propose exact edits and name "
+        "the exact checks that ran. Verify independently with synthetic inputs on old, fixed and deliberately "
+        "faulty code and after restart when available. Report unavailable checks and uncertainty. "
         "Never retry automatically, enable observations, or treat a finding as approval. "
         "When asked about upstream EMRG, inspect emrg_local upstream_status. Use upstream with "
         "a quote for a new check only when requested. It prepares a local comparison in Changes. "
@@ -292,7 +332,7 @@ class OwnerTool:
             if self._self_checks is None:
                 from .self_checks import SelfChecks
                 self._self_checks = SelfChecks()
-            failures = await self._self_checks.run()
+            failures, cases = await self._self_checks.run_with_cases()
         except Exception:
             return dict(status="unavailable")
 
@@ -303,7 +343,11 @@ class OwnerTool:
             return dict(status="unavailable")
         findings = {key: dict(guide, status=failures[key], paths=list(guide["paths"]))
                     for key, guide in _SELF_CHECK_GUIDE.items() if key in failures}
-        return dict(status="findings" if findings else "ok", findings=findings)
+        case = cases.get("persona_history") if type(cases) is dict else None
+        if (failures.get("persona_history") == "regression"
+                and type(case) is str and case in _PERSONA_HISTORY_CASES):
+            findings["persona_history"].update(_persona_history_finding(case))
+        return dict(status="findings" if findings else "ok", findings=findings, edits=False)
 
     async def run(self, chat, args):
         action = args.get("action")
@@ -437,5 +481,12 @@ class OwnerTool:
         if not cid:
             return dict(status="no_changes")
         card = runtime.cards.get(cid)
-        return dict(id=cid,state=card["state"],checks=card["checks"],paths=card["paths"],
-                    applied=False)
+        checks = card["checks"]
+        verification = {}
+        for check in ("startup", "behavior"):
+            result = checks.get(check)
+            verification[check] = (
+                "passed" if result is True else "not_passed" if result is False else "not_reported"
+            )
+        return dict(id=cid,state=card["state"],checks=checks,paths=card["paths"],
+                    verification=verification,applied=False)

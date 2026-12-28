@@ -79,15 +79,19 @@ def test_real_persona_history_detects_an_alternative_after_a_newline(monkeypatch
     check_failures(persona_history="regression")
 
 
-@pytest.mark.parametrize(("guard", "fault"), [
-    ("_OWNER_DOCUMENT", r"\bSOUL\b"),
-    ("_OWNER_WITHDRAWAL", r"(?!)"),
+@pytest.mark.parametrize(("guard", "fault", "expected"), [
+    ("_OWNER_DOCUMENT", r"\bSOUL\b", "second_document"),
+    ("_OWNER_WITHDRAWAL", r"(?!)", "withdrawal"),
 ])
-def test_persona_history_detects_loss_of_second_target_or_withdrawal(monkeypatch, guard, fault):
+def test_persona_history_detects_loss_of_second_target_or_withdrawal(monkeypatch, guard, fault, expected):
     from emrg.fork import persona_context
 
     monkeypatch.setattr(persona_context, guard, re.compile(fault, re.IGNORECASE))
     check_failures(persona_history="regression")
+    failures, cases = asyncio.run(self_checks.SelfChecks().run_with_cases())
+    assert failures == {**TURN_CHECKS_UNAVAILABLE, "persona_history": "regression"}
+    assert cases == {"persona_history": expected}
+    assert asyncio.run(self_checks._evaluate("persona_history")) == "regression"
 
 
 def test_real_persona_revert_detects_lost_completeness_check(monkeypatch):
@@ -181,6 +185,31 @@ def test_deadline_drops_late_results_without_starting_another_worker(monkeypatch
         release.set()
         checks.worker.join(2)
     assert not checks.worker.is_alive()
+
+
+def test_timed_out_persona_case_is_not_reused_by_a_later_run(monkeypatch):
+    entered, release = Event(), Event()
+    checks = self_checks.SelfChecks()
+
+    async def late_withdrawal():
+        entered.set()
+        release.wait(5)
+        return self_checks._PersonaHistoryCase.WITHDRAWAL
+
+    with monkeypatch.context() as faulty:
+        faulty.setattr(self_checks, "_persona_history", late_withdrawal)
+        try:
+            failures, cases = asyncio.run(checks.run_with_cases(timeout=0.25))
+            assert entered.is_set()
+            assert failures["persona_history"] == "unavailable"
+            assert cases == {}
+            assert asyncio.run(checks.run_with_cases()) == (
+                dict.fromkeys(observations.SELF_CHECKS, "unavailable"), {},
+            )
+        finally:
+            release.set()
+            checks.worker.join(2)
+    assert asyncio.run(checks.run_with_cases()) == (TURN_CHECKS_UNAVAILABLE, {})
 
 
 def test_structured_sink_limits_codes_and_deduplicates(tmp_path):

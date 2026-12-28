@@ -214,9 +214,13 @@ ordinary task replay. The cancellation and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
 failure map. Findings include the allowlisted status `regression` or
-`unavailable`, fixed tracked source paths, an expected behavior and guidance
-for verifying it on synthetic inputs. An engine error or unexpected result
-yields `unavailable`.
+`unavailable`, a tracked source symbol, a fixture path and symbol, and the
+expected behavior. A persona history regression includes a static case ID and
+its expected outcome only when that case failed in the current batch before the
+deadline. An engine error or unexpected result yields `unavailable`. The
+background collector receives only the aggregate check and outcome codes.
+Cancellation exercises the resolver and replay exercises receipt admission on
+in-memory SQLite. Transport and the full request loop require separate tests.
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. The model may investigate the fixed paths and identify the first
@@ -239,6 +243,11 @@ Direct owner proposals for renderer/src TS, TSX and CSS use installed parsers on
 candidate text. Vite checks the candidate entry point and imports in memory with
 installed plugins. It ignores candidate configuration and environment files.
 It does not run the app or test UI behavior.
+Python runtime proposals in `emrg/fork/**` and `emrg/server/**` report startup
+and synthetic behavior separately as `checks.startup` and `checks.behavior`.
+Trusted current self-checks exercise the candidate in a disposable Windows
+AppContainer. Failure blocks `checks.ok`. The owner tool reports each recorded
+pass separately. [Candidate behavior checks](behavior-checks.md).
 Bootstrap, dependency, Electron main process and unsolicited UI updates stay manual.
 A rule never changes the provider pool, keys, deployment status or tool permissions.
 
