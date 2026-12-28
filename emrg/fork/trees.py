@@ -8,13 +8,17 @@ from .state import component
 
 
 def git(repo, *args, data=None):
+    return git_bytes(repo, *args, data=data).decode("utf8").rstrip("\r\n")
+
+
+def git_bytes(repo, *args, data=None):
     cmd = ["git", "-c", "core.quotePath=false", "-c", "core.hooksPath=NUL", "-c", "commit.gpgSign=false",
            "-c", "user.name=EMRG Local", "-c", "user.email=local@localhost",
            "--literal-pathspecs", *map(str, args)]
     result = subprocess.run(cmd, input=data, capture_output=True, cwd=repo, timeout=120,
                             env=dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1"))
     result.check_returncode()
-    return result.stdout.decode("utf8").rstrip("\r\n")
+    return result.stdout
 
 
 def commit_id(value):

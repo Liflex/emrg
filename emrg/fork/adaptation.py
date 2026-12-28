@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from .evolution import apply_edits, inspect_change
 from .journal import write
-from .trees import Trees, file_at, git, read
+from .trees import Trees, file_at, git, git_bytes, read
 
 
 def policy_only(work, base):
@@ -39,8 +39,8 @@ def materialize(card, args, *, repo, root, base, modules, policy=False):
         # start from the result of Git's merge, including non-conflicting hunks.
         try:
             if card["decision_history"]:
-                patch = git(repo,"diff","--binary","--no-ext-diff",card["start"],card["tip"])
-                git(work,"apply","--index","--3way","-",data=(patch+"\n").encode())
+                patch = git_bytes(repo,"diff","--binary","--no-ext-diff",card["start"],card["tip"])
+                git(work,"apply","--index","--3way","-",data=patch)
             else:
                 git(work,"merge","--squash","--no-commit",card["tip"])
         except subprocess.CalledProcessError:

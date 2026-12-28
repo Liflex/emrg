@@ -1,9 +1,11 @@
 import asyncio
+import subprocess
 
 import pytest
 
 from bootstrap.launch import source_checkout
 from emrg.fork import imports
+from emrg.fork.adaptation import adapt
 from tests.test_fork_trees import repository
 from emrg.fork.imports import preview_import, reconcile
 from emrg.fork.cards import Cards
@@ -13,6 +15,68 @@ from emrg.fork.trees import Trees, git
 from emrg.fork.state import open_state
 from emrg.fork.journal import Journal
 from tests.test_fork_source import controller
+
+
+@pytest.mark.parametrize("conflict", [False, True], ids=["preview", "adaptation"])
+def test_range_after_skip_preserves_blob_and_allows_later_edit(tmp_path, conflict):
+    rt = controller(tmp_path)
+    git(rt.repo, "config", "--local", "core.whitespace", "cr-at-eol")
+    base = rt.context()["base"]
+    work = Trees(rt.repo, tmp_path / "original").prepare(base, "update")
+
+    def commit(*paths):
+        git(work, "add", "--", *paths)
+        git(work, "commit", "-m", "Update " + ", ".join(paths))
+        return git(work, "rev-parse", "HEAD")
+
+    def preview(tip):
+        ctx = rt.context()
+        ctx["active"] = ctx.pop("base")
+        return rt.cards.get(preview_import(rt.db, "upstream", tip, **ctx))
+
+    def blob(revision):
+        return subprocess.check_output(["git", "show", f"{revision}:z.md"], cwd=rt.repo)
+
+    (work / "skip.md").write_bytes(b"skip\n")
+    skipped = preview(commit("skip.md"))
+    assert rt.cards.decide(skipped["id"], 1, 2, "reject", "skip") == "rejected"
+
+    (work / "z.md").write_bytes(b"first\r\nlast\r\n")
+    if conflict:
+        (rt.repo / "owned.py").write_bytes(b"local")
+        git(rt.repo, "commit", "-am", "Local change")
+        rt.delivery.reload_source(1)
+        rt.delivery.ready(2)
+        rt.generation = 2
+        (work / "owned.py").write_bytes(b"incoming")
+        first = commit("owned.py", "z.md")
+    else:
+        first = commit("z.md")
+    card = preview(first)
+    if conflict:
+        assert card["conflicts"] == ["owned.py"]
+        result = asyncio.run(adapt(rt, dict(id=card["id"], version=card["version"],
+                                            keep=["owned.py"], summary="Keep local")))
+        assert result["status"] == "review" and not result["applied"]
+        card = rt.cards.get(card["id"])
+        assert card["excluded"] == ["owned.py"]
+    assert card["checks"]["ok"] and card["paths"] == ["z.md"]
+    assert blob(card["bundle"]["commit"]) == blob(first)
+    assert rt.cards.decide(card["id"], card["rev"], card["version"], "accept", "accept") == "accepted"
+    assert asyncio.run(rt.delivery.transition(card["id"], rt.generation)) == "restoring"
+    active = rt.journal.current()
+    source_checkout(rt.repo, active["previous"], active["bundle"], active["generation"])
+    rt.db.close()
+    rt = Runtime(tmp_path, active["generation"])
+    rt.ready()
+    assert not (rt.repo / "skip.md").exists()
+
+    (work / "z.md").write_bytes(b"updated\r\nlast\r\n")
+    second = commit("z.md")
+    follow = preview(second)
+    assert follow["start"] == first and not follow["conflicts"] and follow["checks"]["ok"]
+    assert blob(follow["bundle"]["commit"]) == blob(second)
+    rt.db.close()
 
 
 @pytest.mark.parametrize("bounces,path,allowed,legacy", [

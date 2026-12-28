@@ -322,8 +322,9 @@ def test_policy_rehearsal_preserves_clean_parts_and_remains_blocked(tmp_path, mo
     rt = controller(tmp_path)
     f = rt.repo / "Agent.md"
     middle = "context\n"*12
+    (rt.repo / ".gitattributes").write_bytes(b"Agent.md text eol=lf\n")
     f.write_text("original\n"+middle+"end\n")
-    git(rt.repo,"add","Agent.md")
+    git(rt.repo,"add",".gitattributes","Agent.md")
     git(rt.repo,"commit","-m","original")
     rt.delivery.reload_source(1)
     rt.delivery.ready(2)

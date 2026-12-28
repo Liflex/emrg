@@ -210,6 +210,8 @@ can run locally. Draft comments are in-memory and scoped to the displayed revisi
 
 ## Upstream checks and adaptation
 
+After a range decision, both preview and adaptation pass the original Git patch bytes to `git apply`, preserving committed line endings.
+
 The controller keeps the due slot in upstream_watch and 3, 6, 12 or 24 hour settings
 in upstream_preferences. A legacy row still means daily Git checks without AI.
 The upstream_daily operation accepts enabled with hours or a separate AI toggle

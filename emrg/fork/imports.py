@@ -6,7 +6,7 @@ from .cards import Cards, RESOLVED, decision_history
 from .evolution import inspect_change
 from .journal import write
 from .upstream_review import assess, conflict_hunks
-from .trees import Trees, git, commit_id
+from .trees import Trees, git, git_bytes, commit_id
 
 
 def refresh(repo):
@@ -152,11 +152,11 @@ def _compare(previous, tip, *, repo, root, active, modules, exclusions):
     conflicts = []
     try:
         if resolved:
-            patch = git(repo,"diff","--binary","--no-ext-diff",start,tip)
+            patch = git_bytes(repo,"diff","--binary","--no-ext-diff",start,tip)
             if not patch:
                 git(repo,"worktree","remove",work)
                 return None
-            git(work,"apply","--index","--3way","-",data=(patch+"\n").encode())
+            git(work,"apply","--index","--3way","-",data=patch)
         else:
             git(work,"merge","--squash","--no-commit",tip)
         if not git(work,"diff","--cached","--name-only"):
