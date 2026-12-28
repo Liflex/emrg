@@ -29,6 +29,8 @@ _OPERATIONS = {
     "switch": ("prepare", "apply", "restore"),
 }
 _OUTCOMES = ("success", "error", "timeout", "unavailable")
+SELF_CHECKS = ("usage_24h", "persona_history", "persona_revert")
+_SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _ID = re.compile(r"[0-9a-f]{32}")
 _VERSION = re.compile(r"[0-9a-f]{7,64}")
 _LINE = re.compile(rb"\[(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)\] \[(INFO|DEBUG|WARN|ERROR)\] (.*)")
@@ -102,11 +104,11 @@ def _local_path(root, *parts):
 
 
 @contextmanager
-def _database(root, mode="rw"):
+def _database(root, mode="rw", *, timeout=5):
     path = _local_path(root, "observations.sqlite3")
     if mode == "rwc":
         path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True, timeout=5)) as db, db:
+    with closing(sqlite3.connect(path.as_uri() + f"?mode={mode}", uri=True, timeout=timeout)) as db, db:
         db.row_factory = sqlite3.Row
         if mode != "ro":
             db.execute("PRAGMA foreign_keys=ON")
@@ -260,6 +262,28 @@ def emit(root: Path, event: dict) -> bool:
             if now <= _prune(db, now) - 7 * _DAY:
                 return False
             return _insert(db, ("app", *categories, version, scope), event_id, episode, operation, now, steps, duration)
+    except (OSError, sqlite3.Error):
+        return False
+
+
+def emit_self_checks(root: Path, failures: dict, *, generation: int, version: str, now: int) -> bool:
+    """Persist only local diagnostic categories, with one event per check/revision/generation."""
+    if (type(failures) is not dict or not failures or len(failures) > len(SELF_CHECKS)
+            or any(check not in SELF_CHECKS or outcome not in _SELF_CHECK_OUTCOMES
+                   for check, outcome in failures.items())
+            or not _integer(generation) or not _integer(now)
+            or (version != "unknown" and not _matches(_VERSION, version))):
+        return False
+    try:
+        # Never wait on another writer from the controller loop.
+        with _database(root, timeout=0) as db:
+            mode, enabled = _settings(db)
+            if mode == "off" or now < enabled or now <= _prune(db, now) - 7 * _DAY:
+                return False
+            for check, outcome in failures.items():
+                event_id = sha256(f"self_check:{generation}:{version}:{check}".encode("ascii")).hexdigest()[:32]
+                _insert(db, ("app", "self_check", check, outcome, version, ""), event_id, event_id, event_id, now)
+        return True
     except (OSError, sqlite3.Error):
         return False
 

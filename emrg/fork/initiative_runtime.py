@@ -18,6 +18,7 @@ from . import observations
 from .initiative import Queue, RevokedSources
 from .journal import write
 from .routes import delegation_pool, resolve
+from .self_checks import SelfChecks
 
 
 _MAX_LIMITS = dict(calls=20, tokens=100_000, candidates=1, variants=2, variant_seconds=900)
@@ -66,6 +67,9 @@ class InitiativeRuntime:
         self.job = None
         self.collector = None
         self.collect_after = 0
+        self.self_checks = SelfChecks()
+        self.self_checks_generation = None
+        self.observation_epoch = 0
         self.binding = None
         self.hold = ""
         self.active = False
@@ -191,6 +195,8 @@ class InitiativeRuntime:
         if any(configured[key] != previously[key] for key in ("mode", "routes", "directions", "limits")):
             self.invalidate_cards("initiative_configuration_changed")
         self.observing = False
+        if "off" in (mode, previously["mode"]):
+            self.observation_epoch += 1
         try:
             if previously["mode"] == "off" and mode != "off":
                 # If shutdown interrupted a previous disable, drop its old cursor.
@@ -417,6 +423,23 @@ class InitiativeRuntime:
             with write(runtime.db):
                 runtime.db.executemany("DELETE FROM launcher_failures WHERE id=?", consumed)
 
+    async def _collect_self_checks(self):
+        runtime = self.runtime
+        generation, epoch = runtime.generation, self.observation_epoch
+        if (not self.observing or not self.active or runtime.quit
+                or self.self_checks_generation == generation):
+            return
+        self.self_checks_generation = generation
+        failures = await self.self_checks.run()
+        if (failures and self.observing and self.active and not runtime.quit
+                and (runtime.generation, self.observation_epoch) == (generation, epoch)):
+            version = runtime.observation_revision
+            if not observations.emit_self_checks(
+                runtime.root, failures, generation=generation,
+                version="unknown" if version == "initial" else version, now=clock(),
+            ):
+                runtime.errors.append("observations / unavailable")
+
     async def _collect(self):
         runtime = self.runtime
         now = clock()
@@ -442,6 +465,8 @@ class InitiativeRuntime:
             raise ValueError("Invalid observation collector result")
         if report["pending"]:
             self.collect_after = 0
+        if report.get("mode") in ("local", "auto"):
+            await self._collect_self_checks()
         if self.queue is None or self.queue.status()["mode"] != "auto" or not self.notes_healthy:
             return
         for number, state in runtime.note_states.items():
