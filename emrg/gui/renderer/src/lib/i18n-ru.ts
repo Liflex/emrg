@@ -327,6 +327,8 @@ export const RU_DICT: Record<string, string> = {
   "initiative.card.result.baseline": "исходный вариант",
   "notes.clarify": "Нужно уточнение",
   "notes.title": "На разбор",
+  "notes.jumpToNotes": "К поручениям",
+  "notes.jumpToDiagnostics": "К диагностике",
   "notes.new": "Что разобрать позже?",
   "notes.add": "Записать",
   "notes.local": "Поручения хранятся на этом устройстве. После включения автоматического режима приоритетное диагностическое поручение может поставить исследование в очередь.",

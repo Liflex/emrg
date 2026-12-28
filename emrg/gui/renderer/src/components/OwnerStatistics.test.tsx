@@ -31,7 +31,7 @@ it('keeps machine, current session, zero, null and unassigned usage distinct', (
   expect(numbers('Текущий сеанс')).toEqual(['30','11','0'])
   expect(numbers('Расход без привязки к сеансу')).toEqual(['60','20','13'])
   const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
-  expect(within(rows[0]).getByRole('button',{name:'Тестовый сеанс'})).toBeEnabled()
+  expect(within(rows[0]).getByRole('button',{name:'Тестовый сеанс · s-current'})).toBeEnabled()
   expect(within(rows[1]).getByText('Сеанс без названия')).toBeVisible()
   expect(within(rows[1]).getAllByLabelText('Нет замера')).toHaveLength(3)
   expect(within(rows[1]).queryByRole('button')).toBeNull()
@@ -49,7 +49,7 @@ it('shows cached data offline, disables jumps during drain, and surfaces resume 
     <OwnerStatistics source={{...source,connected,openSession}} sid={null} jobs={[]}
       blocked={blocked} controllerUnavailable={controllerUnavailable} onOpened={onOpened}/>
   const {rerender} = render(view(false,true,true))
-  const jump = screen.getByRole('button',{name:'Тестовый сеанс'})
+  const jump = screen.getByRole('button',{name:'Тестовый сеанс · s-current'})
   expect(screen.getByText(/Показаны последние полученные данные/)).toBeVisible()
   expect(screen.getByText('Состояние задач пока недоступно.')).toBeVisible()
   expect(screen.getByText('Откройте сеанс, чтобы увидеть его показатели.')).toBeVisible()
@@ -64,4 +64,29 @@ it('shows cached data offline, disables jumps during drain, and surfaces resume 
   fireEvent.click(jump)
   await vi.waitFor(() => expect(onOpened).toHaveBeenCalledOnce())
   expect(openSession.mock.calls).toEqual([['s-current'],['s-current']])
+})
+
+it('distinguishes unnamed sessions and omits the empty unassigned placeholder', () => {
+  const reading = {
+    input:23,cache:0,output:0,
+    windowStart:null,windowEnd:null,
+    groups: [
+      {session:'s-fixture-00000001',input:12,cache:0,output:0,calls:1},
+      {session:'s-fixture-00000002',input:8,cache:0,output:0,calls:1},
+      {session:'sub-fixture',input:3,cache:0,output:0,calls:1},
+      {session:null,input:null,cache:0,output:null,calls:0},
+    ],
+  }
+  render(<OwnerStatistics source={{...source,reading,nameOf:()=>undefined,canOpen:()=>true}}
+    sid="s-fixture-00000001" jobs={[]} blocked={false} controllerUnavailable={false} onOpened={vi.fn()}/>)
+  const current = within(screen.getByRole('article',{name:'Текущий сеанс'}))
+  expect(current.getByText('s-fixture-00000001')).toBeVisible()
+  const table = within(screen.getByRole('table'))
+  const first = table.getByRole('button',{name:'Сеанс без названия · s-fixture-00000001'})
+  expect(first).toHaveTextContent('Сеанс без названия · 00000001')
+  expect(first.closest('th')).toHaveAttribute('aria-current','true')
+  expect(table.getByRole('button',{name:'Сеанс без названия · s-fixture-00000002'})).toBeEnabled()
+  expect(within(table.getByText('sub-fixture').closest('th')!).queryByRole('button')).toBeNull()
+  expect(table.getAllByRole('button')).toHaveLength(2)
+  expect(screen.queryByRole('article',{name:'Расход без привязки к сеансу'})).toBeNull()
 })

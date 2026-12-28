@@ -1,4 +1,4 @@
-import {useEffect, useId, useRef, useState} from 'react'
+import {useEffect, useId, useRef, useState, type Ref} from 'react'
 import {useI18n} from '../lib/i18n'
 import {useWindowPart} from '../lib/windowHandoff'
 import {initiativeDirections, initiativeModes} from '../lib/forkProtocol'
@@ -30,6 +30,8 @@ export function Initiatives({sid, active=true, send, onChat, initiative, operate
   const [saved, receipt] = useState<number>()
   const [removing, confirm] = useState('')
   const seq = useRef(0)
+  const noteInput = useRef<HTMLTextAreaElement>(null)
+  const diagnostics = useRef<HTMLElement>(null)
   const retry = useRef(new Map<string,{version?:number;rid:string}>())
   const note = rows?.find(n=>n.id===selected)
   const key = note && note.id + ':' + note.version
@@ -96,8 +98,16 @@ export function Initiatives({sid, active=true, send, onChat, initiative, operate
   }
 
   return <>
+    {(initiative||operate)&&<div className="line">
+      <button type="button" disabled={busy} onClick={()=>focusJump(noteInput.current)}>{label('jumpToNotes')}</button>
+      {initiative&&<button type="button" onClick={()=>{
+        const summary=diagnostics.current
+        if(summary?.parentElement instanceof HTMLDetailsElement)summary.parentElement.open=true
+        focusJump(summary)
+      }}>{label('jumpToDiagnostics')}</button>}
+    </div>}
     {(initiative||operate)&&<InitiativeControls status={initiative} generation={generation}
-      disconnected={disconnected} draining={draining}
+      disconnected={disconnected} draining={draining} diagnostics={diagnostics}
       operate={operate??(payload=>send('initiative',payload,crypto.randomUUID()))}/>}
     <section className="liflex-notes" aria-label={label('title')}>
     <div className="line">
@@ -112,7 +122,7 @@ export function Initiatives({sid, active=true, send, onChat, initiative, operate
     <p>{label('entryHelp')}</p>
     <form onSubmit={e=>{e.preventDefault();if(draft.trim())void change('add')}}>
       <label>{label('new')}
-        <textarea value={draft} maxLength={2000} placeholder={label('limit')} disabled={busy}
+        <textarea ref={noteInput} value={draft} maxLength={2000} placeholder={label('limit')} disabled={busy}
           onChange={e=>setDraft(e.target.value)}/>
       </label>
       <button className="primary" disabled={busy||!!addition||!draft.trim()||!rows}>{label('add')}</button>
@@ -158,13 +168,19 @@ export function Initiatives({sid, active=true, send, onChat, initiative, operate
   </>
 }
 
+function focusJump(target: HTMLElement | null) {
+  target?.focus({preventScroll:true})
+  target?.scrollIntoView?.({block:'center'})
+}
+
 const reasons = new Set(['off','local','stopped','authority_stopped','unavailable','direction','route',
   'profile','chat','budget','unbounded','review','reconcile','sources','expired','crash','crashes','clock','waiting'])
 const initiativeErrors = new Set(['needs_model','invalid','unavailable','stale','reopen','offline','reconnecting','busy'])
 
-function InitiativeControls({status,generation,disconnected,draining,operate}:{
+function InitiativeControls({status,generation,disconnected,draining,operate,diagnostics}:{
   status?:InitiativeStatus; generation?:number; disconnected?:boolean; draining?:boolean
   operate:(payload:Data)=>Promise<Reply>
+  diagnostics:Ref<HTMLElement>
 }) {
   const {t}=useI18n()
   const heading=useId()
@@ -208,7 +224,7 @@ function InitiativeControls({status,generation,disconnected,draining,operate}:{
         <p>{message('tokens',{used:status.tokens,limit:status.limits.tokens??'—'})}</p>
       </div>
       <details>
-        <summary>{message('limits')}</summary>
+        <summary ref={status.observations.length ? undefined : diagnostics}>{message('limits')}</summary>
         <ul>{(['idle_seconds','interval_seconds','variant_seconds','variants','candidates'] as const).map(key=>
           status.limits[key]!==undefined&&<li key={key}>{message('limit.'+key,{value:status.limits[key]})}</li>)}
           <li>{message('single')}</li>
@@ -218,7 +234,7 @@ function InitiativeControls({status,generation,disconnected,draining,operate}:{
       </details>
       <InitiativeSettings key={configKey} status={status} locked={!!locked} submit={submit}/>
       {!!status.observations.length&&<details>
-        <summary>{message('observations',{count:status.observations.length})}</summary>
+        <summary ref={diagnostics}>{message('observations',{count:status.observations.length})}</summary>
         <p>{message('retention')}</p>
         <ul className="initiative-observations">{status.observations.map(row=><li key={row.id}>
           <strong>{[row.component,row.operation,row.outcome,row.version].map(value=>{
