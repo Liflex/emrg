@@ -8,7 +8,7 @@ from uuid import uuid4
 from .bundles import fingerprint, prepare_bundle
 from .cards import Cards
 from .modules import catalog
-from .probe import probe
+from .probe import behavior_probe, probe
 from .conditions import resolve_condition
 from .trees import Trees, file_at, git, read
 
@@ -57,8 +57,10 @@ def renderer_build(work):
 
 
 def inspect_change(work, base, modules, authorized=()):
-    paths = git(work,"diff","--name-only",base,"HEAD").splitlines()
-    diff = git(work,"diff","--no-ext-diff",base,"HEAD")
+    commit = git(work,"rev-parse","HEAD")
+    paths = [name for name in git(work,"diff","--name-only","--no-renames","-z",base,commit).split("\0")
+             if name]
+    diff = git(work,"diff","--no-ext-diff",base,commit)
     if len(diff) > 2_000_000 or "Binary files " in diff:
         raise ValueError("Manual inspection required")
     checks = {"syntax":True,"paths":bool(paths),"supported":True}
@@ -92,10 +94,28 @@ def inspect_change(work, base, modules, authorized=()):
     checks["modules"] = all(candidate.get(mid) == item for mid,item in modules.items())
     if renderer:
         checks["renderer"] = all(checks.values()) and renderer_build(work)
-    if (work/"emrg/fork/instance.py").exists() or (work/"pyproject.toml").exists():
-        checks["startup"] = all(checks.values()) and probe(work)
+    instance = "emrg/fork/instance.py"
+    desktop = (work/instance).is_file() or instance in paths
+    runtime_python = desktop and any(
+        name.lower().endswith(".py") and name.lower().startswith(("emrg/fork/", "emrg/server/"))
+        for name in paths
+    )
+    run_probe = all(checks.values())
+    has_startup = desktop or (work/"pyproject.toml").exists()
+    if has_startup:
+        checks["startup"] = False
+    if runtime_python:
+        checks["behavior"] = False
     bundle = prepare_bundle(work,modules,dict(base=base,checks=list(checks)))
+    if bundle["commit"] != commit:
+        raise ValueError("Proposal changed during inspection")
+    if runtime_python and run_probe:
+        checks["startup"], checks["behavior"] = behavior_probe(work, bundle["files"])
+    elif has_startup and run_probe:
+        checks["startup"] = probe(work)
     risks = ["Проверьте назначение правки. Пробный запуск не проверяет поведение всех функций."]
+    if runtime_python:
+        risks.append("Проверка поведения охватывает только встроенные синтетические сценарии.")
     if renderer:
         risks.append("Сборка окна не проверяет его поведение. После завершения задач окно обновится автоматически.")
     return dict(bundle=bundle,changes=changes,paths=paths,diff=diff,permissions=protected,
@@ -179,7 +199,12 @@ async def cycle(db,task):
         if kind == "condition":
             if cards.get(current["id"])["version"] != current["version"]:
                 raise ValueError("Condition changed")
-            resolve_condition(db,current["id"],inspected,inspected.pop("checks"))
+            if inspected["checks"].get("behavior") is False:
+                # Older cards' policy lists do not include the new check.
+                cards.review(current["id"], current["version"], **inspected,
+                             blockers=["condition_requires_review"])
+            else:
+                resolve_condition(db,current["id"],inspected,inspected.pop("checks"))
         else:
             blockers = []
             if task.get("current_modules") and task["modules"] != task["current_modules"]():
