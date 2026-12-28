@@ -289,11 +289,11 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
       });
       fireEvent.click(within(screen.getByTestId("side-nav")).getByRole("button",{name:"Statistics"}));
       const dashboard = within(screen.getByRole("region",{name:"Statistics"}));
-      expect(await dashboard.findByRole("button",{name:"Current fixture"})).toBeEnabled();
+      expect(await dashboard.findByRole("button",{name:"Current fixture · s-current"})).toBeEnabled();
       expect(dashboard.queryByText("Old title")).toBeNull();
       const unknown = dashboard.getByText("s-unknown").closest("tr")!;
       expect(within(unknown).queryByRole("button")).toBeNull();
-      fireEvent.click(dashboard.getByRole("button",{name:"History fixture"}));
+      fireEvent.click(dashboard.getByRole("button",{name:"History fixture · s-history"}));
       await waitFor(() => expect(dialog.open).toBe(false));
       expect(m.switchSession).toHaveBeenCalledExactlyOnceWith({sessionId:"s-history",projectPath:"/fixture/project"});
     } finally {
