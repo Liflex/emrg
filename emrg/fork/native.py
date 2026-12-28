@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
@@ -13,11 +14,12 @@ from websockets.asyncio.server import serve
 
 from emrg.config import LlmConfig
 from emrg.mcp import McpConfig
+from emrg.server import inbox as inbox_store
 from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default_tool_names, resolve_client_tier
 from emrg.server.llm import CONTENT_FILTER_ERROR
 from emrg.server.model_scope import ModelChoice
 from emrg.server.tool_types import ToolResult
-from emrg.session import Session, is_safe_session_id, session_dir
+from emrg.session import DAILY_HISTORY_DIR, Session, is_safe_session_id, session_dir
 from emrg.tools.glob_tool import GlobTool
 from emrg.tools.grep_tool import GrepTool
 from .intake import previous_proposal, standalone as standalone_note
@@ -42,6 +44,92 @@ _delegated = ContextVar("liflex_delegated", default=False)
 _PRIVATE_QUEUE_CANCELLED = "private_queue_cancelled"
 _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
+
+
+@dataclass
+class LiveReview:
+    key: tuple[str, str]
+    task: asyncio.Task
+    waiters: set = field(default_factory=set)
+    terminal: dict | None = None
+
+
+class PrivateQueueReceipts:
+    """Keep waiting and cancelled IDs independently of inbox and transcript retention."""
+
+    def __init__(self, db):
+        self.db = db
+        with db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS private_queue_requests (
+                    scope TEXT NOT NULL, request_id TEXT NOT NULL, state TEXT NOT NULL,
+                    PRIMARY KEY (scope, request_id)
+                )
+            """)
+            db.execute("CREATE TABLE IF NOT EXISTS private_queue_migrations (scope TEXT PRIMARY KEY)")
+
+    @staticmethod
+    def _legacy_ids(directory):
+        archives = "history_[0-9][0-9][0-9][0-9][0-9][0-9].jsonl"
+        paths = (directory / "history.jsonl", *directory.glob(archives),
+                 *(directory / DAILY_HISTORY_DIR).glob(archives))
+        for path in paths:
+            try:
+                info = path.lstat()
+            except FileNotFoundError:
+                continue
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                continue
+            with path.open(encoding="utf-8", errors="replace") as history:
+                for line in history:
+                    if _PRIVATE_QUEUE_CANCELLED not in line:
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(record, dict) and record.get("type") == _PRIVATE_QUEUE_CANCELLED:
+                        rid = record.get("request_id")
+                        if isinstance(rid, str) and rid:
+                            yield rid
+
+    def state(self, directory, request_id):
+        scope = str(directory)
+        if not self.db.execute("SELECT 1 FROM private_queue_migrations WHERE scope=?", (scope,)).fetchone():
+            with self.db:
+                self.db.executemany("INSERT OR IGNORE INTO private_queue_requests VALUES (?,?,'cancelled')",
+                                    ((scope, rid) for rid in self._legacy_ids(directory)))
+                self.db.execute("INSERT INTO private_queue_migrations VALUES (?)", (scope,))
+        row = self.db.execute("SELECT state FROM private_queue_requests WHERE scope=? AND request_id=?",
+                              (scope, request_id)).fetchone()
+        return row["state"] if row is not None else None
+
+    def reserve(self, directory, request_id):
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO private_queue_requests VALUES (?,?,'waiting')",
+                            (str(directory), request_id))
+
+    def start(self, directory, request_id):
+        with self.db:
+            self.db.execute("DELETE FROM private_queue_requests WHERE scope=? AND request_id=? AND state='waiting'",
+                            (str(directory), request_id))
+
+    def cancel(self, directory, request_id):
+        with self.db:
+            return self.db.execute("""
+                INSERT INTO private_queue_requests VALUES (?,?,'cancelled')
+                ON CONFLICT(scope, request_id) DO UPDATE SET state='cancelled' WHERE state='waiting'
+            """, (str(directory), request_id)).rowcount == 1
+
+    def cancelled(self, directory, request_id):
+        state = self.state(directory, request_id)
+        if state == "waiting" and not any(
+                row.get("request_id") == request_id for row in inbox_store.read_rows(inbox_store.inbox_path(directory))):
+            # An interrupted turn may have dropped the inbox row before it could drain.
+            self.cancel(directory, request_id)
+            return True
+        return state == "cancelled"
 
 
 def visible(path, root, profile):
@@ -127,6 +215,7 @@ class DesktopServer(EmrgServer):
         self._hold = None
         self._approval_queue = asyncio.Lock()
         self._owner_connections = {}
+        self._private_queue_receipts = PrivateQueueReceipts(runtime.db)
         self._team_journal = ReviewJournal(runtime.db)
         self._team_live = {}
         self._team_sent = {}
@@ -320,6 +409,8 @@ class DesktopServer(EmrgServer):
             await super()._handle_client(ws)
         finally:
             self._team_sent.pop(ws, None)
+            for active in self._team_live.values():
+                active.waiters.discard(ws)
             center = getattr(self.runtime, "persona", None)
             if center is not None:
                 center.forget_connection(ws)
@@ -345,6 +436,9 @@ class DesktopServer(EmrgServer):
                 data = dict(data, _team_scope=client.key[0], team_outcome=outcome)
                 if outcome != "complete":
                     data.update(content=OUTCOMES[outcome], cancelled=True)
+                active = self._team_live.get((session_id, client.key[1]))
+                if active is not None and active.key == client.key and active.terminal is None:
+                    active.terminal = data
         if private_turn.get() is not None and data.get("delta") and data.get("content") == PRIVATE_REPLY:
             return
         episode = _read_episode.get()
@@ -499,11 +593,10 @@ class DesktopServer(EmrgServer):
     def _inbox_offer(self, session, **kwargs):
         if kwargs.get("host_input") and kwargs.get("input_history", True):
             center = getattr(self.runtime, "persona", None)
-            kwargs["private_queue"] = (
-                self._history_has_request_id(session, kwargs["request_id"], record_type=_PRIVATE_QUEUE_CANCELLED)
-                or bool(center and center.queues_private(session))
-            )
+            kwargs["private_queue"] = bool(center and center.queues_private(session))
         result = super()._inbox_offer(session, **kwargs)
+        if result["appended"] and kwargs.get("private_queue"):
+            self._private_queue_receipts.reserve(session.dir_path.resolve(), result["request_id"])
         row = result.get("row")
         if row and result["appended"] and row["request_id"] == result["request_id"]:
             row["immediate_owner_input"] = True
@@ -530,8 +623,7 @@ class DesktopServer(EmrgServer):
 
     def _remember_owner_connection(self, session, request_id, ws):
         # Runtime-only. A reconstructed or replayed request cannot inherit this grant.
-        if (self._history_has_request_id(session, request_id)
-                or self._history_has_request_id(session, request_id, record_type=_PRIVATE_QUEUE_CANCELLED)):
+        if self._history_has_request_id(session, request_id):
             return
         self._owner_connections[(session.dir_path, request_id)] = ws
         if len(self._owner_connections) > 2048:
@@ -612,8 +704,9 @@ class DesktopServer(EmrgServer):
                 req.tools = [name for name in req.tools if name != "emrg_local"]
             task = super()._start_turn(session, req, ws)
             if isinstance(client, ReviewTurnClient):
-                self._team_live[client.key] = task
-                task.add_done_callback(lambda _: self._team_live.pop(client.key, None))
+                address = (session.session_id, req.id)
+                self._team_live[address] = LiveReview(client.key, task)
+                task.add_done_callback(lambda _: asyncio.create_task(self._finish_team_delivery(address)))
         except BaseException:
             activity.leave(ticket)
             if client is not None:
@@ -688,27 +781,23 @@ class DesktopServer(EmrgServer):
     async def _run_tool_loop(self, req, ws, session, cancel_event=None, allow_tools=True):
         if not getattr(req, "private_queue", False):
             return await super()._run_tool_loop(req, ws, session, cancel_event, allow_tools)
+        directory = session.dir_path.resolve()
         if _persona_socket.get() not in self._all_connections:
-            receipt = {"type": _PRIVATE_QUEUE_CANCELLED, "request_id": req.id}
-            if not self._history_has_request_id(session, req.id, record_type=_PRIVATE_QUEUE_CANCELLED):
-                session.append_message(receipt)
+            self._private_queue_receipts.state(directory, req.id)  # Import older cancellation receipts first.
+            if self._private_queue_receipts.cancel(directory, req.id):
+                session.append_message(dict(type=_PRIVATE_QUEUE_CANCELLED, request_id=req.id))
             removed = self._inbox_remove(session, req.id)
             if not removed and cancel_event is not None:
                 # If the row cannot be removed, prevent the wrapper from starting it again.
                 cancel_event.set()
-            sid = session.session_id
-            await self._broadcast(sid, {
-                "error": "Личный запрос отменён: исходное соединение с чатом закрыто.",
-                "session_id": sid, "request_id": req.id,
-            })
-            await self._broadcast(sid, {
-                "request_id": req.id, "session_id": sid, "content": "", "done": True, "cancelled": True,
-            })
+            for frame in self._private_cancel_frames(session.session_id, req.id):
+                await self._broadcast(session.session_id, frame)
             if removed:
                 await self._broadcast_inbox(session)
             return
         # A live request can use the current ordinary route after opt-out or a model change.
         # It still owns a separate turn and may not absorb the following letters.
+        self._private_queue_receipts.start(directory, req.id)
         isolated = _private_queue_turn.set(True)
         try:
             return await super()._run_tool_loop(req, ws, session, cancel_event, allow_tools)
@@ -768,15 +857,34 @@ class DesktopServer(EmrgServer):
             return {}
         return self._team_journal.recover(scope, session, resolve_client_tier(session) == "read-only")
 
+    async def _finish_team_delivery(self, address):
+        active = self._team_live.get(address)
+        if active is None:
+            return
+        try:
+            if active.terminal is None and active.waiters:
+                sid, rid = address
+                receipt = self._team_journal.get(*active.key)
+                cancelled = receipt is not None and receipt["state"] in {"cancel_pending", "cancelled"}
+                outcome = "cancelled" if cancelled else "interrupted" if receipt else "unknown"
+                active.terminal = dict(session_id=sid, request_id=rid, done=True, delta=False,
+                                       cancelled=True, content=OUTCOMES[outcome], team_outcome=outcome,
+                                       _team_scope=active.key[0])
+            for ws in tuple(active.waiters):
+                if ws in self._all_connections:
+                    await self._send(ws, active.terminal)
+        finally:
+            self._team_live.pop(address, None)
+
     async def _admit_team_frame(self, kind, sid, data, ws):
         if kind == "cancel":
             # The daemon also supports a sessionless cancel from the current view.
             if not sid:
                 sid = next((name for name, subs in self._session_subscribers.items() if ws in subs), "")
             task = self._session_turn_task.get(sid)
-            for key, active in self._team_live.items():
-                if task is active and not active.done():
-                    self._team_journal.settle(*key, "cancel_pending")
+            for active in self._team_live.values():
+                if task is active.task and not task.done():
+                    self._team_journal.settle(*active.key, "cancel_pending")
                     break
             return True
         cwd = data.get("cwd")
@@ -791,7 +899,15 @@ class DesktopServer(EmrgServer):
         except (OSError, RuntimeError, ValueError):
             return True
         key = (scope, rid)
-        if kind == "task" and key in self._team_live:
+        if kind == "task" and (active := self._team_live.get((sid, rid))) is not None:
+            canonical = self._canonical_session_cwd(sid)
+            if (key == active.key and canonical is not None and Path(canonical) == Path(cwd).resolve()
+                    and key not in self._team_sent.get(ws, ())):
+                if active.terminal is not None:
+                    await self._send(ws, active.terminal)
+                elif self._session_subscribers.get(sid, {}).get(ws) != self._session_task_cwds.get(sid, canonical):
+                    # Listen for this request only. Do not change the connection's view.
+                    active.waiters.add(ws)
             return False
         row = self._team_journal.get(*key) if kind == "task" else None
         prompt = data.get("prompt")
@@ -823,9 +939,27 @@ class DesktopServer(EmrgServer):
                                       _team_scope=scope, team_outcome=outcome))
         return False
 
+    @staticmethod
+    def _private_cancel_frames(sid, rid):
+        return (
+            dict(error="Личный запрос отменён: исходное соединение с чатом закрыто.",
+                 session_id=sid, request_id=rid),
+            dict(request_id=rid, session_id=sid, content="", done=True, cancelled=True),
+        )
+
     async def _desktop_admit(self, data, ws):
         kind = data.get("type")
         sid = data.get("session_id") or ""
+        cwd, rid = data.get("cwd"), data.get("id")
+        if (kind == "task" and is_safe_session_id(sid) and isinstance(cwd, str) and cwd
+                and isinstance(rid, str) and rid):
+            directory = session_dir(Path(cwd), sid).resolve()
+            if (directory.is_relative_to(self.runtime.root.resolve() / "local" / "projects")
+                    and self._private_queue_receipts.cancelled(directory, rid)):
+                for frame in self._private_cancel_frames(sid, rid):
+                    await self._send(ws, frame)
+                await self._send(ws, dict(type="turn_end", session_id=sid, request_id=rid))
+                return False
         if not await self._admit_team_frame(kind, sid, data, ws):
             return False
         if self.runtime.activity.draining and kind in {"task", "compact", "terminal_open"}:

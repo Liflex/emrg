@@ -166,3 +166,68 @@ def test_team_concurrent_resend_does_not_queue_another_turn(desktop, monkeypatch
 
     asyncio.run(exercise())
     assert sorted(calls) == sorted([SOL, ASTRA] * 2)
+
+
+@pytest.mark.parametrize("outcome", ["complete", "cancelled", "interrupted"])
+def test_active_team_retry_delivers_only_its_result_to_new_connection(desktop, monkeypatch, tmp_path, outcome):
+    waiting, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        model = json.loads(request.content)["model"]
+        calls.append(model)
+        if model == ASTRA:
+            waiting.set()
+            await release.wait()
+        return event("SYNTHETIC_REVIEW_" + model)
+
+    parent, _ = stand(desktop, monkeypatch, respond)
+    wrong_cwd = tmp_path / "other-project"
+    wrong_cwd.mkdir()
+    sid = parent.session_id
+
+    async def ping(ui):
+        ui.incoming.put_nowait(dict(type="ping"))
+        await ui.wait_frame(lambda frame: "uptime_seconds" in frame)
+
+    async def exercise():
+        owner, owner_task = await connect(desktop)
+        retry, retry_task = await connect(desktop)
+        wrong, wrong_task = await connect(desktop)
+        try:
+            submit(owner, parent, "active")
+            await asyncio.wait_for(waiting.wait(), 5)
+            submit(retry, parent, "active")
+            submit(retry, parent, "active")
+            wrong.incoming.put_nowait(dict(type="task", id="active", session_id=sid,
+                                          cwd=str(wrong_cwd), prompt="SYNTHETIC_OTHER"))
+            await ping(retry)
+            await ping(wrong)
+            await desktop._broadcast(sid, dict(type="synthetic_unrelated", session_id=sid))
+            if outcome == "cancelled":
+                owner.incoming.put_nowait(dict(type="cancel", session_id=sid))
+            elif outcome == "interrupted":
+                await close(owner, owner_task)
+            else:
+                release.set()
+            terminal = await retry.wait_frame(done=True, request_id="active")
+            assert terminal["team_outcome"] == outcome
+            assert bool(terminal.get("cancelled")) == (outcome != "complete")
+            if outcome == "complete":
+                assert terminal["content"] == await completed(owner, parent, "active")
+                assert "SYNTHETIC_REVIEW_" + ASTRA in terminal["content"]
+            else:
+                assert "SYNTHETIC_REVIEW_" not in terminal["content"]
+            submit(retry, parent, "active")
+            await ping(retry)
+            assert [frame for frame in retry.frames if frame.get("session_id")] == [terminal]
+            assert not [frame for frame in wrong.frames if frame.get("session_id")]
+            assert desktop._inbox_queue(parent) == []
+        finally:
+            release.set()
+            for ui, task in [(owner, owner_task), (retry, retry_task), (wrong, wrong_task)]:
+                if not task.done():
+                    await close(ui, task)
+
+    asyncio.run(exercise())
+    assert sorted(calls) == sorted([SOL, ASTRA])

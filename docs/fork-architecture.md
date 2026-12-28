@@ -153,7 +153,17 @@ complete report by its digest. A retry reports the recorded outcome without
 dispatching again. Recovery in ordinary chat can show already completed findings
 only in read-only mode. With persona enabled recovery waits. Explicit cancellation
 discards partial findings. Each connection receives at most one completion per
-chat and request ID.
+chat and request ID. During an active review, a retry from an authenticated
+connection with the same canonical chat and working directory receives that
+review's terminal result. The retry leaves its existing chat subscription in place.
+
+Private inbox requests keep their originating connection in memory. The local
+SQLite database tracks waiting and cancelled IDs by session directory. A lost
+request stays cancelled when retried after restart, inbox removal or transcript
+growth. The retry returns an empty cancellation receipt to its sender without a
+provider call. On the first lookup for a chat, the controller imports readable
+legacy cancellation records from current and daily history. Later lookups use
+the database index.
 
 A normal desktop turn with the default tool set exposes emrg_local to the chat model.
 The desktop injects the current session, project and request. Background work, reflection
