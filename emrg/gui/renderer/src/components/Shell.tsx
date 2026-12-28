@@ -668,7 +668,7 @@ export function Shell() {
 
   async function selectProjectSession(p: Pick<AgentRec, "path">, sid: string) {
     const b = wsBridge();
-    if (!b?.switchSession) return;
+    if (!b?.switchSession) return false;
     try {
       // The row's own agent travels with the switch (issue #2978). Without it the main
       // process has to work the directory out afterwards, and a history row belonging
@@ -679,12 +679,13 @@ export function Shell() {
       // 切换失败：人没有离开当前视图，所以拒绝要出现在**这里**（issue #2637）——
       // 以前这一行没有 try，拒绝变成未处理的 Promise rejection，点一下像没反应。
       setSwitchError((e as Error)?.message ?? String(e));
-      return;
+      return false;
     }
     setSwitchError(null);
     setActiveSid(sid);
     setActiveView("sessions");
     void loadHistory(sid);
+    return true;
   }
 
   /** 任务面板「打开会话」：switchSession 到任务所属会话（vanilla #924 行为迁移） */
@@ -1129,17 +1130,22 @@ export function Shell() {
    * history arrive with it. Picking the second kind with the first kind's path leaves
    * a window pointed at a session the server never opened.
    */
-  async function pickSession(sid: string): Promise<void> {
+  async function pickSession(sid: string): Promise<boolean> {
     if (appState.openSessions.some((o) => o.sid === sid)) {
-      selectSession(sid);
-      return;
+      return selectSession(sid);
     }
     // The overlay row carries the agent it belongs to (issue #2978), so the session
     // opens under that agent. A row whose listing named no directory passes none, and
     // the daemon's own session index answers instead of any default here.
     const row = searchHits.find((h) => h.sid === sid);
-    await selectProjectSession({ path: row?.cwd }, sid);
+    return selectProjectSession({ path: row?.cwd }, sid);
   }
+
+  const canOpenUsageSession = (sid: string) =>
+    !!wsBridge()?.switchSession && (
+      appState.openSessions.some((entry) => entry.sid === sid) ||
+      appState.sessions.some((entry) => entry.session_id === sid)
+    );
 
   /**
    * 没有会话时发送，先开一条（issue #3251）。
@@ -1182,12 +1188,12 @@ export function Shell() {
    * 因为那时「后台当前会话」这个量不存在，而不是它拒绝了。
    */
   const navigation = useRef(0);
-  async function selectSession(sid: string | null, message?: string): Promise<void> {
+  async function selectSession(sid: string | null, message?: string): Promise<boolean> {
     const visit = ++navigation.current;
     if (!sid) {
       setActiveSid(null);
       setActiveView("sessions");
-      return;
+      return true;
     }
     const b = wsBridge();
     if (b?.switchSession) {
@@ -1196,31 +1202,32 @@ export function Shell() {
       } catch (e) {
         // 人没有离开当前会话，所以拒绝必须出现在这里，而不是变成一次没反应的点击。
         setSwitchError((e as Error)?.message ?? String(e));
-        return;
+        return false;
       }
     }
     setSwitchError(null);
     setActiveSid(sid);
     setActiveView("sessions");
     await loadHistory(sid);
-    if (!message) return;
+    if (!message) return true;
     // Page through this chat only while the owner is still navigating to the note.
     const page = historyPageState(historyPagesRef.current, sid);
     while (visit === navigation.current) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
-      if (visit !== navigation.current) return;
+      if (visit !== navigation.current) return true;
       const target = Array.from(document.querySelectorAll<HTMLElement>("[data-note-request]"))
         .find(el => el.dataset.noteChat === sid && el.dataset.noteRequest === message);
       if (target) {
         target.scrollIntoView({block:"center"});
         target.animate?.([{outline:"2px solid #45c89b"}, {outline:"2px solid transparent"}], 2200);
-        return;
+        return true;
       }
       const cursor = page.oldestIndex;
-      if (page.loading || !page.hasMore || cursor === null) return;
+      if (page.loading || !page.hasMore || cursor === null) return true;
       await loadOlderHistory(sid);
-      if (cursor === page.oldestIndex) return;
+      if (cursor === page.oldestIndex) return true;
     }
+    return true;
   }
 
   /**
@@ -1658,7 +1665,13 @@ export function Shell() {
       />
       <div className="react-shell-body">
         <IconRail activeView={activeView} onSwitchView={switchView} connected={!!appState.connected}>
-          {window.liflex && <ForkPanel sid={activeSid} onChat={selectSession} />}
+          {window.liflex && <ForkPanel sid={activeSid} onChat={selectSession} statistics={{
+            reading: usageWindow,
+            connected: !!appState.connected,
+            nameOf: sessionNameOf,
+            canOpen: canOpenUsageSession,
+            openSession: async (sid) => canOpenUsageSession(sid) && pickSession(sid),
+          }} />}
         </IconRail>
         {leftOpen ? (
           <>

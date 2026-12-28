@@ -33,6 +33,8 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 
 Russian is the default for the Liflex desktop. Preserve explicit language choices. For each new upstream label, add the Russian entry with the same interpolation variables. Check settings, dialogs, accessibility labels and error states. Keep user text, code, Git diffs and model responses intact.
 
+Keep the owner rail and legacy window shortcuts on one dialog. Preserve the existing six tab indexes in window handoff. Keep one feature journal for the running generation. Statistics reads the existing daemon window and controller job list. Only sessions in the current Shell inventory can be opened from usage rows.
+
 ## Upstream review
 
 - Apply upstream range patches as raw Git bytes in previews and adaptations to preserve committed line endings.

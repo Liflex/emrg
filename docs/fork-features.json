@@ -2,6 +2,28 @@
   "version": 1,
   "features": [
     {
+      "id": "owner-overview",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Панель владельца и статистика",
+          "summary": "Боковая панель открывает Статистику, Журнал, Личность и На разбор. В Статистике видны токены за 24 часа по машине, текущему сеансу и отдельным сеансам, а также активные задачи.",
+          "verify": "В тестовой установке откройте Статистику с боковой панели. Сверьте ввод, кэш и вывод на вымышленных данных и перейдите в доступный сеанс. Откройте Журнал с боковой панели и из Изменений."
+        },
+        "en": {
+          "title": "Owner navigation and statistics",
+          "summary": "The side rail opens Statistics, Journal, Persona and For review. Statistics shows the machine, current session and per-session token usage over 24 hours, along with active jobs.",
+          "verify": "Open Statistics from the side rail in a test installation. Check fixture input, cache and output and jump to an available session. Open Journal from both the side rail and Changes."
+        },
+        "zh": {
+          "title": "所有者导航与统计",
+          "summary": "侧栏可直接打开统计、日志、个性和待分析。统计显示本机、当前会话及各会话最近 24 小时的 token 用量和活动任务。",
+          "verify": "在测试安装中从侧栏打开统计，核对示例输入、缓存和输出，再跳转到可用会话。分别从侧栏与变更页面打开日志。"
+        }
+      }
+    },
+    {
       "id": "feature-journal",
       "origin": "fork",
       "area": "core",

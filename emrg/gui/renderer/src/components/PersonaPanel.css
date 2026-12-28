@@ -14,6 +14,12 @@ dialog.liflex-panel {
   overflow-wrap: anywhere;
 }
 
+.liflex-panel .persona-chat-guide {
+  border-inline-start: 2px solid #388372;
+  padding-inline-start: 10px;
+  color: #d7f3e8;
+}
+
 .liflex-persona {
   display: grid;
   gap: 12px;

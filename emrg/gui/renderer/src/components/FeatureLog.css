@@ -4,16 +4,6 @@
   overflow-wrap: anywhere;
 }
 
-.liflex-feature-log .feature-log-toggle {
-  font-weight: 600;
-}
-
-.liflex-feature-log .feature-log-toggle[aria-expanded="true"] {
-  background: #204b43;
-  border-color: #388372;
-  color: #a6f2d5;
-}
-
 .liflex-feature-log .feature-log-toolbar,
 .liflex-feature-log .feature-log-actions {
   display: flex;

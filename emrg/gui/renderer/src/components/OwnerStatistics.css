@@ -1,0 +1,122 @@
+.owner-stats {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.owner-stats h3 {
+  font-size: 15px;
+  margin: 0 0 8px;
+}
+
+.liflex-panel .owner-stats p {
+  margin: 3px 0;
+}
+
+.owner-stat-period,
+.owner-stat-metrics dd,
+.owner-stat-table td {
+  font-variant-numeric: tabular-nums;
+}
+
+.owner-stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
+  gap: 12px;
+}
+
+.liflex-panel .owner-stat-cards article {
+  background: #202827;
+  border-color: #3a504b;
+}
+
+.owner-stat-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+
+.owner-stat-metrics dt {
+  color: #adb3bc;
+  font-size: 12px;
+}
+
+.owner-stat-metrics dd {
+  color: #d7f3e8;
+  font-size: clamp(14px, 2.4vw, 23px);
+  font-weight: 650;
+  margin: 2px 0 0;
+}
+
+.owner-stat-jobs ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.owner-stat-jobs li {
+  background: #262c30;
+  border: 1px solid #3b434a;
+  border-radius: 6px;
+  padding: 3px 8px;
+}
+
+.owner-stat-table {
+  max-height: 21rem;
+  overflow: auto;
+  border: 1px solid #393d42;
+  border-radius: 8px;
+}
+
+.owner-stat-table:focus-visible {
+  outline: 2px solid #8fddc2;
+  outline-offset: 3px;
+}
+
+.owner-stat-table table {
+  width: 100%;
+  min-width: 350px;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.owner-stat-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #292e32;
+}
+
+.owner-stat-table :is(th, td) {
+  padding: 7px 10px;
+  border-bottom: 1px solid #393d42;
+  text-align: end;
+}
+
+.owner-stat-table th:first-child {
+  width: 47%;
+  text-align: start;
+}
+
+.owner-stat-table th small {
+  display: block;
+  font-weight: normal;
+}
+
+.liflex-panel .owner-stat-table th button {
+  max-width: 100%;
+  padding: 4px 8px;
+  margin-bottom: 4px;
+  color: #b6efda;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.owner-stat-unassigned {
+  margin-top: 12px;
+}

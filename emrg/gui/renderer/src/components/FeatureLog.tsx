@@ -47,22 +47,16 @@ export function FeatureLog({generation, active, disabled, send}: Props) {
   const {lang} = useI18n()
   const locale = lang === 'ru' || lang === 'zh' ? lang : 'en'
   const labels = featureLogLabels[locale]
-  const [expanded, setExpanded] = useState(false)
   const id = useId()
-  return <section className="liflex-feature-log">
-    <button type="button" className="feature-log-toggle" id={`${id}-toggle`}
-      aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {labels.name}
-    </button>
-    <div id={id} role="region" aria-labelledby={`${id}-toggle`} hidden={!expanded}>
-      {active && expanded && (disabled
-        ? <p role="status">{labels.busy}</p>
-        : <Journal key={generation} generation={generation} send={send} lang={locale} labels={labels}/>)}
-    </div>
+  return <section className="liflex-feature-log" aria-labelledby={id} hidden={!active}>
+    <h2 id={id}>{labels.name}</h2>
+    {active && disabled && <p role="status">{labels.busy}</p>}
+    <Journal key={generation} generation={generation} send={send} lang={locale} labels={labels}
+      active={active && !disabled}/>
   </section>
 }
 
-function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 'send'> & {
+function Journal({generation, send, lang, labels, active}: Pick<Props, 'generation' | 'send' | 'active'> & {
   lang: Locale
   labels: Labels
 }) {
@@ -76,8 +70,10 @@ function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 's
   const [draft, setDraft] = useState<{text: string; lang: Locale}>()
   const [notice, setNotice] = useState<'copied' | 'copyFailed'>()
   const request = useRef(0)
+  const started = useRef(false)
   const preview = useRef<HTMLTextAreaElement>(null)
   const draftButton = useRef<HTMLButtonElement>(null)
+  const refreshButton = useRef<HTMLButtonElement>(null)
   const visibleDraft = draft?.lang === lang ? draft : undefined
 
   const run = useCallback(async (action: Action) => {
@@ -116,10 +112,11 @@ function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 's
   }, [generation, send])
 
   useEffect(() => {
+    if (!active || started.current) return
+    started.current = true
     void run({action: 'list'})
-    return () => { request.current += 1 }
-  }, [run])
-  useEffect(() => { if (visibleDraft) preview.current?.focus() }, [visibleDraft])
+  }, [active, run])
+  useEffect(() => { if (active && visibleDraft) preview.current?.focus() }, [active, visibleDraft])
 
   async function copyDraft() {
     if (!visibleDraft) return
@@ -152,6 +149,7 @@ function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 's
 
   const catalog = snapshot?.catalog.filter(matches) ?? []
   const local = snapshot?.local.filter(matches) ?? []
+  if (!active) return null
   return <>
     <div className="feature-log-toolbar">
       <label>{labels.statusLabel}
@@ -176,7 +174,7 @@ function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 's
         <input type="checkbox" checked={shortlistOnly} onChange={event => setShortlistOnly(event.target.checked)}/>
         {labels.shortlistOnly}
       </label>
-      <button type="button" disabled={busy} onClick={() => void run({action: 'list'})}>{labels.refresh}</button>
+      <button ref={refreshButton} type="button" disabled={busy} onClick={() => void run({action: 'list'})}>{labels.refresh}</button>
     </div>
     {busy && <p role="status">{labels.loading}</p>}
     {problem && <p role="alert">{labels[problem]}</p>}
@@ -190,7 +188,8 @@ function Journal({generation, send, lang, labels}: Pick<Props, 'generation' | 's
         <button type="button" onClick={() => {
           setDraft(undefined)
           setNotice(undefined)
-          draftButton.current?.focus()
+          const button = draftButton.current?.isConnected ? draftButton.current : refreshButton.current
+          button?.focus()
         }}>{labels.close}</button>
       </div>
       {notice && <p role="status">{labels[notice]}</p>}

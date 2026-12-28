@@ -1,6 +1,60 @@
 .liflex-button sup{position:absolute;right:0;top:0;background:#37856f;color:white;border-radius:10px;padding:1px 5px}
+.liflex-rail {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  flex: none;
+}
+.liflex-rail .liflex-button {
+  width: 56px;
+  height: 39px;
+  grid-template-rows: 18px auto;
+  align-content: center;
+  row-gap: 3px;
+  color: var(--text-2);
+}
+.liflex-rail .liflex-button:is(:hover,:focus-visible) {
+  color: var(--accent);
+}
+.liflex-rail-label {
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 10px;
+  white-space: nowrap;
+}
+.liflex-panel .liflex-journal-link {
+  margin-top: 16px;
+}
+@media (max-height: 625px) {
+  .icon-rail:has(.liflex-rail) {
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding-block: 6px;
+    gap: 2px;
+  }
+  .icon-rail:has(.liflex-rail) .rail-mark {
+    margin-bottom: 4px;
+  }
+  .liflex-rail {
+    gap: 2px;
+  }
+}
 dialog.liflex-panel{margin:auto;width:min(940px,94vw);height:min(710px,92vh);padding:22px;border-radius:16px;border:1px solid #393d42;background:#181a1d;color:#e3e5e9;font:14px/1.5 "Segoe UI",sans-serif;text-align:left;color-scheme:dark;overflow:auto;white-space:normal}
 .liflex-panel::backdrop{background:#0009}
+.liflex-panel-header {
+  display: flow-root;
+  background: #181a1d;
+}
+@media (min-height: 480px) and (min-width: 560px) {
+  .liflex-panel-header {
+    position: sticky;
+    top: -22px;
+    z-index: 2;
+    padding-block-start: 7px;
+  }
+}
 .liflex-panel .line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px}
 .liflex-panel :is(button,input,textarea,select){color:inherit;background:#26292e;border:1px solid #41454c;border-radius:8px;font:inherit;padding:7px 12px}
 .liflex-panel :is(button,summary,select){cursor:pointer}

@@ -257,6 +257,50 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     delete (window as unknown as { emrg?: unknown }).emrg;
   });
 
+  it("opens the owner statistics from the rail and reuses the known session route", async () => {
+    const m = mockEmrg();
+    const usageWindow = vi.fn(async () => ({
+      input: 90, cache: 31, output: 13,
+      session: { input: 30, cache: 11, output: 0 },
+      groups: [
+        { session: "s-current", input: 30, cache: 11, output: 0, calls: 1 },
+        { session: "s-history", input: 40, cache: 20, output: 13, calls: 1 },
+        { session: "s-unknown", input: 20, cache: null, output: null, calls: 1 },
+      ],
+      windowStart: 1_798_400_000, windowEnd: 1_798_486_400,
+    }));
+    Object.assign((window as unknown as {emrg: object}).emrg, { usageWindow });
+    vi.stubGlobal("liflex", {request: vi.fn(async (op) => op === "snapshot" ? {
+      status: "ok", active: {generation: 1, bundle: "fixture"}, cards: [], choices: [],
+      providers: [], modules: [], messages: [], draining: false, jobs: [], errors: [],
+    } : {status: "ok", generation: 1, count: 0, choices: [], providers: []})});
+    try {
+      const {container} = render(wrapper(<Shell />));
+      const dialog = container.querySelector<HTMLDialogElement>("#liflex-owner-panel")!;
+      dialog.showModal = () => { dialog.open = true; };
+      dialog.close = () => { dialog.open = false; fireEvent(dialog, new Event("close")); };
+      act(() => {
+        m.emit(openSessionsFrame([{sid: "s-current", title: "Current fixture"}], "s-current"));
+        m.emit({type:"sessions",data:{sessions:[
+          {session_id:"s-current",title:"Old title"},
+          {session_id:"s-history",title:"History fixture",cwd:"/fixture/project"},
+        ]}});
+        m.emit({type:"status",data:{connected:true}});
+      });
+      fireEvent.click(within(screen.getByTestId("side-nav")).getByRole("button",{name:"Statistics"}));
+      const dashboard = within(screen.getByRole("region",{name:"Statistics"}));
+      expect(await dashboard.findByRole("button",{name:"Current fixture"})).toBeEnabled();
+      expect(dashboard.queryByText("Old title")).toBeNull();
+      const unknown = dashboard.getByText("s-unknown").closest("tr")!;
+      expect(within(unknown).queryByRole("button")).toBeNull();
+      fireEvent.click(dashboard.getByRole("button",{name:"History fixture"}));
+      await waitFor(() => expect(dialog.open).toBe(false));
+      expect(m.switchSession).toHaveBeenCalledExactlyOnceWith({sessionId:"s-history",projectPath:"/fixture/project"});
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("renders the chat loop (transcript + composer) without window.emrg (degradation)", async () => {
     render(wrapper(<Shell />));
     await waitFor(() => expect(screen.getByTestId("transcript-view")).toBeInTheDocument());

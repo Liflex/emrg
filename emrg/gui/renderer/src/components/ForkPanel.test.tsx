@@ -28,12 +28,13 @@ afterEach(()=>{
   localStorage.clear()
 })
 
-function openFork(current:()=>Snapshot){
+function openFork(current:()=>Snapshot, label='Изменения'){
   const request=vi.fn(async(op:string,_payload:Data)=>{
     if(op==='badge')return {status:'ok',generation:current().active.generation,count:0}
     if(op==='snapshot')return current()
     if(op==='notes')return {status:'ok',notes:[]}
     if(op==='initiative')return {status:'ok',initiative:current().initiative}
+    if(op==='feature_log')return {status:'ok',catalog_version:1,catalog:[],local:[]}
     return {status:'ok'}
   })
   vi.stubGlobal('liflex',{request})
@@ -41,7 +42,8 @@ function openFork(current:()=>Snapshot){
   const dialog=container.querySelector('dialog')!
   // jsdom's dialog has no modal focus trap. Simulate only its open state.
   dialog.showModal=()=>{dialog.open=true}
-  fireEvent.click(screen.getByRole('button',{name:'Изменения'}))
+  dialog.close=()=>{dialog.open=false;fireEvent(dialog,new Event('close'))}
+  fireEvent.click(within(screen.getByRole('group',{name:'Разделы Liflex'})).getByRole('button',{name:label}))
   return request
 }
 
@@ -69,7 +71,8 @@ it('confirms initiative rollback only for the same running generation and previo
 it('uses the initiative bridge while a drain is in progress and does not replay Stop on reopen',async()=>{
   let state=snapshot({draining:true})
   const request=openFork(()=>state)
-  fireEvent.click(await screen.findByRole('button',{name:'На разбор'}))
+  const nav=screen.getByRole('navigation',{name:'Разделы Liflex'})
+  fireEvent.click(within(nav).getByRole('button',{name:'На разбор'}))
   const stop=await screen.findByRole('button',{name:'Стоп'})
   expect(stop).toBeEnabled()
   expect(screen.getByRole('button',{name:'Выключить инициативы'})).toBeDisabled()
@@ -78,19 +81,19 @@ it('uses the initiative bridge while a drain is in progress and does not replay 
   await screen.findByText('Остановлено владельцем')
   expect(request).toHaveBeenCalledWith('initiative',{action:'stop'},expect.any(String))
   act(()=>window.dispatchEvent(new Event('liflex-changes')))
-  fireEvent.click(screen.getByRole('button',{name:'На разбор'}))
+  fireEvent.click(within(nav).getByRole('button',{name:'На разбор'}))
   expect(screen.getByRole('button',{name:'Стоп'})).toBeDisabled()
   expect(request.mock.calls.filter(([op,payload])=>op==='initiative'&&payload.action==='stop')).toHaveLength(1)
 })
 
-it('keeps six sections keyboard reachable at 320px and mounts the feature journal in Changes',async()=>{
+it('keeps eight keyboard-reachable sections and serves the legacy journal entry from the same tab',async()=>{
   vi.stubGlobal('innerWidth',320)
   let state=snapshot()
   const request=openFork(()=>state)
   const nav=screen.getByRole('navigation',{name:'Разделы Liflex'})
   const tabs=within(nav).getAllByRole('button')
   expect(tabs.map(tab=>tab.textContent)).toEqual([
-    'Изменения','Провайдеры','Модули','На разбор','Личность','Знания',
+    'Изменения','Провайдеры','Модули','На разбор','Личность','Знания','Статистика','Журнал',
   ])
   tabs[0].focus()
   const user=userEvent.setup()
@@ -98,17 +101,55 @@ it('keeps six sections keyboard reachable at 320px and mounts the feature journa
     await user.tab()
     expect(tab).toHaveFocus()
   }
+  expect(tabs[7]).toHaveFocus()
   await user.keyboard('{Enter}')
+  expect(tabs[7]).toHaveAttribute('aria-pressed','true')
+  await screen.findByRole('heading',{name:'Журнал функций'})
+  await user.click(tabs[5])
   expect(tabs[5]).toHaveAttribute('aria-pressed','true')
   const privatePane=await screen.findByRole('region',{name:'Знания'})
   expect(privatePane).toBeVisible()
   fireEvent.click(tabs[0])
   expect(privatePane).not.toBeInTheDocument()
   fireEvent.click(screen.getByRole('button',{name:'Журнал функций'}))
-  expect(request).toHaveBeenCalledWith('feature_log',{action:'list',generation:7},expect.any(String))
+  expect(tabs[7]).toHaveFocus()
+  expect(request.mock.calls.filter(([op])=>op==='feature_log').map(([,payload])=>payload))
+    .toEqual([{action:'list',generation:7}])
   state=snapshot({active:{...active,generation:8}})
-  act(()=>window.dispatchEvent(new Event('liflex-changes')))
+  await act(async()=>{window.dispatchEvent(new Event('liflex-changes'))})
+  expect(tabs[0]).toHaveFocus()
+  fireEvent.click(tabs[7])
   await waitFor(()=>expect(request).toHaveBeenCalledWith('feature_log',{action:'list',generation:8},expect.any(String)))
+})
+
+it('opens the four direct rail sections and preserves an unsent review comment',async()=>{
+  const review:Card={...installed,source:'order',state:'review',summary:'Fixture review'}
+  const request=openFork(()=>snapshot({cards:[review]}),'Журнал')
+  const rail=within(screen.getByRole('group',{name:'Разделы Liflex'}))
+  const dialog=within(screen.getByRole('dialog',{name:'EMRG Liflex'}))
+  const nav=within(dialog.getByRole('navigation',{name:'Разделы Liflex'}))
+  const named=(name:string)=>({name,exact:true})
+  const close=()=>fireEvent.click(dialog.getByRole('button',named('Закрыть')))
+  await dialog.findByRole('heading',named('Журнал функций'))
+  expect(nav.getByRole('button',named('Журнал'))).toHaveFocus()
+  close()
+  expect(rail.getByRole('button',named('Журнал'))).toHaveFocus()
+  const user=userEvent.setup()
+  await user.keyboard('{Enter}')
+  expect(nav.getByRole('button',named('Журнал'))).toHaveFocus()
+  fireEvent.click(nav.getByRole('button',named('Изменения')))
+  const comment=await dialog.findByLabelText('Комментарий')
+  fireEvent.change(comment,{target:{value:'Fixture unsent comment'}})
+  for(const name of ['Статистика','На разбор','Личность','Журнал']){
+    close()
+    fireEvent.click(rail.getByRole('button',named(name)))
+    expect(nav.getByRole('button',named(name))).toHaveAttribute('aria-pressed','true')
+  }
+  fireEvent.click(nav.getByRole('button',named('Изменения')))
+  expect(comment).toHaveValue('Fixture unsent comment')
+  expect(comment).toBeVisible()
+  expect(request.mock.calls.some(([op])=>op==='decide')).toBe(false)
+  expect(request.mock.calls.filter(([op])=>op==='feature_log')).toHaveLength(1)
 })
 
 it('restores legacy tab and proposal fields, never sending extra fields from a handoff',async()=>{

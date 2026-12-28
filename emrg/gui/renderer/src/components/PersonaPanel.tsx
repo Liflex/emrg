@@ -133,6 +133,7 @@ function PrivatePane({section,sid}:Omit<Props,'disabled'>) {
         <p><strong>{t('persona.recipient')}</strong>{' '}
           {recipient ? <bdi>{recipient.provider} / {recipient.model}</bdi> : t('persona.noRecipient')}</p>
         <p>{projectGrant?projectMessage:t(consentMessage)}</p>
+        <p className="persona-chat-guide">{t(sid?'persona.chatGuide':'persona.openChatGuide')}</p>
         <p>{t('persona.disclosure')}</p>
         <p>{t(settings && !brokerReady?'persona.knowledgeUnavailable'
           : broker?.enabled?'persona.recallOn':'persona.recallOff')}</p>

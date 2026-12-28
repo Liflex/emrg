@@ -109,6 +109,7 @@ export function Initiatives({sid, active=true, send, onChat, initiative, operate
       <button disabled={busy} onClick={()=>{fail('');confirm('');void load()}}>{label('refresh')}</button>
     </div>
     <p>{label('local')}</p>
+    <p>{label('entryHelp')}</p>
     <form onSubmit={e=>{e.preventDefault();if(draft.trim())void change('add')}}>
       <label>{label('new')}
         <textarea value={draft} maxLength={2000} placeholder={label('limit')} disabled={busy}
