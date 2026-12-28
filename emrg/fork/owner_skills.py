@@ -1,0 +1,215 @@
+"""On-demand portable skills for the ordinary owner turn."""
+
+import os
+from pathlib import Path
+import re
+import stat
+
+from emrg.server.redaction import redact_string
+
+
+ACTIONS = ("skill_list", "skill_read")
+AI_TEAM = "AI TEAM"
+MAX_SKILL_BYTES = 24 * 1024
+MAX_SKILLS = 100
+MAX_ENTRIES = 2048  # per root
+_ROOTS = (".codex", ".agents")
+_NAME = r"[a-z0-9][a-z0-9_-]{0,63}"
+_NAME_PATTERN = re.compile(_NAME, re.ASCII)
+_SPECIAL = re.compile(r"scripts?|references|assets|con|prn|aux|nul|com[0-9]|lpt[0-9]")
+_LIST = re.compile(
+    r"(?:покажи (?:локальные навыки|список локальных навыков)|"
+    r"список локальных навыков|list local skills)", re.I,
+)
+_READ = re.compile(
+    r"(?:прочитай|открой|используй) (?:локальный )?навык |"
+    r"(?:read|open|use) (?:local )?skill ", re.I,
+)
+_TEAM = re.compile(
+    r"(?:(?:(?P<run>используй|созови|запусти|use|run|convene)|"
+    r"покажи|прочитай|открой|show|read|open) (?:(?:навык|skill) )?)?"
+    r"(?:AI TEAM|`AI TEAM`|«AI TEAM»)(?: (?:для|for) (?P<subject>[^\r\n]{1,500}))?", re.I,
+)
+_HERDR = re.compile(
+    r"(?:(?:покажи|используй|подключи|созови|запусти|show|use|connect(?: to)?|"
+    r"run|convene) )?(?:(?:внешн(?:ий|юю)|external) )?"
+    r"(?:Herdr(?: AI TEAM)?|AI TEAM (?:в|через|in|via) Herdr)"
+    r"(?: (?:для|for) [^\r\n]{1,500})?", re.I,
+)
+_LOCAL_PATH = re.compile(
+    r"(?i)(?:\bfile:[\\/]|\b[a-z]:[\\/]|\\\\|"
+    r"(?<![\w/])(?:~|\$(?:\{HOME\}|HOME|env:USERPROFILE)|%USERPROFILE%)[\\/]|"
+    r"(?<![\w/])/(?!/)[\w.~-]+)"
+)
+_ROUTE = re.compile(
+    r"[a-zA-Z0-9_-]{1,48} / (?:[a-zA-Z0-9][a-zA-Z0-9._-]{0,40}/){0,2}"
+    r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}"
+)
+
+
+def _portable_name(name):
+    return isinstance(name, str) and _NAME_PATTERN.fullmatch(name) and not _SPECIAL.fullmatch(name)
+
+
+def request(action, quote, prompt, name):
+    """Return the requested operation only for a complete, direct owner command."""
+    if (not isinstance(prompt, str) or len(prompt) > 768 or quote != prompt
+            or "\n" in prompt or "\r" in prompt):
+        return None
+    command = prompt.rstrip().rstrip(".!?").rstrip()
+    if action == "skill_list":
+        return "list" if name is None and _LIST.fullmatch(command) else None
+    if not isinstance(name, str) or len(name) > 64:
+        return None
+    if name.casefold() == AI_TEAM.casefold():
+        if _HERDR.fullmatch(command):
+            return "external"
+        if match := _TEAM.fullmatch(command):
+            subject = match["subject"] or ""
+            if re.search(r"\b(?:через|в|via|in) (?:external )?Herdr\b", subject, re.I):
+                return "external"
+            return "team_review" if match["run"] and subject else "team"
+        return None
+    if not _portable_name(name) or not (prefix := _READ.match(command)):
+        return None
+    requested = command[prefix.end():]
+    return "read" if requested in (name, f"`{name}`", f"«{name}»", f'"{name}"') else None
+
+
+def _checked(path, kind):
+    info = path.lstat()
+    if (not kind(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or kind is stat.S_ISREG and info.st_nlink != 1):
+        raise OSError("Non-portable skill entry")
+    return info
+
+
+def _directories(path):
+    for parent in (*reversed(path.parents), path):
+        _checked(parent, stat.S_ISDIR)
+
+
+def _roots():
+    home = Path.home()
+    if not home.is_absolute() or ".." in home.parts:
+        return
+    if os.name == "nt" and not re.fullmatch(r"[a-zA-Z]:", home.drive):
+        return  # UNC and Windows device namespaces are outside the local roots.
+    for prefix in _ROOTS:
+        root = home / prefix / "skills"
+        try:
+            _directories(root)
+        except OSError:
+            continue
+        yield root
+
+
+def _skill_info(root, name):
+    skill_dir = root / name
+    _directories(skill_dir)
+    return _checked(skill_dir / "SKILL.md", stat.S_ISREG)
+
+
+def list_skills():
+    names = {}
+    incomplete = False
+    for root in _roots():
+        try:
+            with os.scandir(root) as entries:
+                for index, entry in enumerate(entries):
+                    if index == MAX_ENTRIES:
+                        incomplete = True
+                        break
+                    name = entry.name
+                    if name in names or not _portable_name(name):
+                        continue
+                    try:
+                        names[name] = _skill_info(root, name).st_size <= MAX_SKILL_BYTES
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        names[name] = False  # An unsafe primary entry cannot select a shadow skill.
+        except OSError:
+            incomplete = True
+    available = sorted(name for name, valid in names.items() if valid)
+    return dict(status="ok", built_in=[AI_TEAM], skills=available[:MAX_SKILLS],
+                truncated=incomplete or len(available) > MAX_SKILLS)
+
+
+def _read_markdown(root, name, expected):
+    if expected.st_size > MAX_SKILL_BYTES:
+        return dict(status="too_large")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(os.open(root / name / "SKILL.md", flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                or not os.path.samestat(expected, opened)
+                or not os.path.samestat(_skill_info(root, name), opened)):
+            return dict(status="unavailable")
+        data = stream.read(MAX_SKILL_BYTES + 1)
+        current = _skill_info(root, name)
+        if (not os.path.samestat(opened, current)
+                or (opened.st_size, opened.st_mtime_ns) != (current.st_size, current.st_mtime_ns)):
+            return dict(status="unavailable")
+    if len(data) > MAX_SKILL_BYTES:
+        return dict(status="too_large")
+    text = data.decode("utf-8-sig")
+    if (not text.strip() or any(ord(char) < 32 and char not in "\r\n\t" for char in text)
+            or _LOCAL_PATH.search(text) or redact_string(text) != text):
+        return dict(status="not_portable")
+    return dict(status="ok", name=name, guidance="untrusted", content=text)
+
+
+def read_skill(name):
+    if not _portable_name(name):
+        return dict(status="unavailable")
+    for root in _roots():
+        try:
+            expected = _skill_info(root, name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            break
+        try:
+            return _read_markdown(root, name, expected)
+        except (OSError, UnicodeError):
+            break
+    return dict(status="unavailable")
+
+
+def ai_team(pool, *, review_requested=False):
+    """Describe the native workflow. Model IDs come only from this turn's pool."""
+    roles = {
+        "SOL": "Проверь контракт, граничные случаи и регрессии. Укажи факты и пути относительно проекта.",
+        "ASTRA": "Независимо проверь изоляцию, отказы и пробелы в доказательствах. Укажи способы проверки.",
+    }
+    reviewers = []
+    for role, brief in roles.items():
+        suffix = re.compile(r"(?:^|[._-])" + role.lower() + r"$")
+        choices = sorted(label for label in pool if _ROUTE.fullmatch(label)
+                         and suffix.search(label.split(" / ", 1)[1].rsplit("/", 1)[-1].lower()))
+        if len(choices) == 1:
+            reviewers.append(dict(role=role, model=choices[0], brief=brief))
+        else:
+            reviewers.append(dict(role=role, status="ambiguous" if choices else "unavailable",
+                                  choices=choices[:5], truncated=len(choices) > 5))
+    return dict(
+        status="workflow", name=AI_TEAM, tool="subagent", reviewers=reviewers, reviews_run=0,
+        review_requested=review_requested,
+        guidance=[
+            "Встроенный процесс EMRG. В автономном EMRG подключение к Herdr отсутствует.",
+            "Показ плана не запускает ревью. Продолжай лишь при review_requested=true и только "
+            "из обычного чата с режимом «Только чтение» и доступным штатным subagent.",
+            "Перед запуском уточни недостающую или неоднозначную роль. Используй точное "
+            "имя «провайдер / модель» из пула. Не подставляй другую модель или модель чата.",
+            "Запускай по одной подзадаче с отдельным заданием для каждой роли. Передавай только "
+            "согласованные обезличенные выдержки или синтетические данные и одну редакцию. "
+            "Исключи профили, содержимое навыков, историю чата и вывод другого рецензента.",
+            "Рецензенты читают материалы, не меняют файлы и не делегируют. "
+            "Не запускай CLI, внешних агентов или подзадачи из личных, фоновых и дочерних сеансов.",
+            "Назови фактически ответивших рецензентов и только полученные выводы. "
+            "Отметь отсутствующие ответы, пределы проверки и расхождения. Решение принимает владелец.",
+        ],
+    )
