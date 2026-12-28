@@ -11,6 +11,7 @@ from .state import component
 
 
 _STATES = {"now": "prioritized", "defer": "deferred", "forbid": "forbidden", "cancel": "cancelled"}
+_PROOF_BYTES = 32
 _VISIBLE = """FROM queue.notes n JOIN receipts r
               ON r.note_id = n.id AND r.creation = 1 AND r.version = n.version AND r.state = n.state"""
 
@@ -165,7 +166,7 @@ class Notes:
         if row is None:
             return False
         stored = db.execute("SELECT digest FROM integrity WHERE note_id = ?", (row["id"],)).fetchone()
-        return stored is not None and hmac.compare_digest(stored[0], self._digest(row))
+        return stored is not None and isinstance(stored[0], bytes) and hmac.compare_digest(stored[0], self._digest(row))
 
     def _reconcile(self, db, receipt):
         number, state = receipt["note_id"], receipt["state"]
@@ -203,9 +204,20 @@ class Notes:
                 JOIN priority_intents p ON p.note_id = n.id AND p.version = n.version
                 WHERE n.state = 'prioritized' AND n.source = 'owner' ORDER BY n.id
             """)
-            return [(row["project"], _public_note(row)) for row in rows
-                    if row["proof"] == self._sign("priority", row["project"], row["id"], row["version"])
-                    and self._verified(db, row)]
+            intents = []
+            for row in rows:
+                proof = row["proof"]
+                if not isinstance(proof, bytes) or len(proof) <= _PROOF_BYTES:
+                    continue  # Old proofs did not bind the objective.
+                try:
+                    payload = proof[_PROOF_BYTES:].decode("ascii")
+                except UnicodeDecodeError:
+                    continue
+                identity = (row["project"], row["id"], row["version"])
+                expected = self._sign("priority-objective", *identity, payload)
+                if hmac.compare_digest(proof[:_PROOF_BYTES], expected) and self._verified(db, row):
+                    intents.append((*identity, tuple(json.loads(payload))))
+            return intents
 
     def act(self, project: str, request: dict, *, priority_objective=None) -> dict:
         try:
@@ -301,9 +313,14 @@ class Notes:
                    (version, state, number))
         self._seal(db, db.execute("SELECT * FROM queue.notes WHERE id = ?", (number,)).fetchone())
         db.execute("INSERT INTO receipts VALUES (?, ?, ?, NULL, 'applied', 0)", (token, fingerprint, number))
-        if action == "now" and row["source"] == "owner" and priority_objective and priority_objective(row["text"]):
+        objective = (priority_objective(row["text"])
+                     if action == "now" and row["source"] == "owner" and priority_objective else None)
+        if objective:
+            payload = json.dumps(objective, separators=(",", ":"))
+            proof = self._sign("priority-objective", row["project"], number, version, payload)
+            # Keep the existing table shape for source rollback. The proof carries the signed objective.
             db.execute("INSERT OR REPLACE INTO priority_intents VALUES (?, ?, ?)",
-                       (number, version, self._sign("priority", row["project"], number, version)))
+                       (number, version, proof + payload.encode("ascii")))
         else:
             db.execute("DELETE FROM priority_intents WHERE note_id = ?", (number,))
         return _note(self._get(db, row["project"], number))

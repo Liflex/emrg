@@ -341,6 +341,199 @@ def test_replay_does_not_upgrade_local_priority_to_auto(runtime, monkeypatch, mo
     assert runtime.initiatives.claim(401, 1)["sources"] == ["note:1:3"]
 
 
+def _tick_note_queue(controller, monkeypatch, inspect_job):
+    from emrg.fork import initiative_cycle
+
+    async def investigate(_runtime, job):
+        inspect_job(job)
+        return {"reason": "synthetic_done"}
+
+    async def tick():
+        await controller.tick()
+        await asyncio.gather(*controller.running)
+
+    monkeypatch.setattr(initiative_cycle, "investigate", investigate)
+    monkeypatch.setattr(controller.initiative_runtime, "_start_collector", lambda: None)
+    asyncio.run(tick())
+    assert not controller.errors
+
+
+@pytest.mark.parametrize("action", ["forbid", "cancel", "defer", "delete", "append"])
+def test_upgrade_prunes_orphaned_source_from_mixed_job(runtime, monkeypatch, action):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime, limits={"idle_seconds": 0, "calls": 1})["status"] == "ok"
+    for rid in ("old", "valid"):
+        assert runtime.handle(dict(op="notes", action="add", rid=rid, text="restore"))["status"] == "ok"
+    # The old controller enqueued before an unavailable queue prevented the revoke.
+    assert runtime.notes.act("main", dict(action="now", id=1, version=1, rid="old-now"))["status"] == "ok"
+    queue = runtime.initiatives
+    old_job = queue.submit("defect", "restore", ["note:1:2"], urgent=True, owner=True)
+    assert runtime.notes.act("main", dict(action=action, id=1, version=2, rid="edit", text="added"))[
+        "status"] == "ok"
+    assert runtime.db.execute("SELECT 1 FROM initiative_note_sources").fetchone() is None
+    # The only surviving basis is signed. Simulate its intent and queue write before restart.
+    assert runtime.initiative_runtime.owner_priority("main", dict(action="now", id=2, version=1, rid="valid-now"))[
+        "status"] == "ok"
+    assert queue.submit("defect", "restore", ["note:2:2"], urgent=True, owner=True) == old_job
+    reopened = Runtime(runtime.root, 1)
+    try:
+        seen = []
+
+        def reserve(job):
+            seen.append((job["id"], job["sources"], job["attempt"]))
+            assert queue.reserve(job, 7, route="example / model", dispatch="synthetic-only")
+            assert not queue.reserve(job, 7, route="example / model", dispatch="duplicate")
+
+        _tick_note_queue(reopened, monkeypatch, reserve)
+        assert seen == [(old_job, ["note:2:2"], 1)]
+        assert (queue.status()["calls"], queue.status()["tokens"]) == (1, 7)
+        assert reopened.handle(dict(op="notes", action="now", id=2, version=1, rid="valid-now"))[
+            "note"]["version"] == 2
+        assert queue.status()["jobs"]["finished"] == 1
+        assert queue.status()["jobs"]["queued"] == 0
+    finally:
+        reopened.db.close()
+
+
+@pytest.mark.parametrize("proof_kind", ["absent", "legacy", "zeroed", "wrong-type", "wrong-version"])
+def test_upgrade_or_corruption_requires_fresh_priority(runtime, monkeypatch, proof_kind):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime, limits={"idle_seconds": 0})["status"] == "ok"
+    assert runtime.handle(dict(op="notes", action="add", rid="add", text="restore"))["status"] == "ok"
+    request = dict(op="notes", action="now", rid="old-now", id=1, version=1)
+    if proof_kind in ("absent", "legacy"):
+        first = runtime.notes.act("main", request)
+        with runtime.db:
+            runtime.db.execute("INSERT INTO initiative_note_sources VALUES(1,2,'main')")
+    else:
+        first = runtime.initiative_runtime.owner_priority("main", request)
+        # Cut after persisting the mapping but before submission.
+        with runtime.db:
+            runtime.db.execute("INSERT INTO initiative_note_sources VALUES(1,2,'main')")
+    with closing(sqlite3.connect(runtime.notes.receipts_path)) as db, db:
+        if proof_kind == "legacy":
+            db.execute("INSERT INTO priority_intents VALUES (1,2,?)", (runtime.notes._sign("priority", "main", 1, 2),))
+        elif proof_kind == "zeroed":
+            db.execute("UPDATE priority_intents SET proof=zeroblob(length(proof))")
+        elif proof_kind == "wrong-type":
+            db.execute("UPDATE priority_intents SET proof='corrupt proof'")
+        elif proof_kind == "wrong-version":
+            db.execute("UPDATE priority_intents SET version=3")
+    queue = runtime.initiatives
+    if proof_kind in ("absent", "legacy", "wrong-version"):
+        queue.submit("defect", "restore", ["note:1:2"], urgent=True, owner=True)
+    reopened = Runtime(runtime.root, 1)
+    try:
+        seen = []
+        _tick_note_queue(reopened, monkeypatch, seen.append)
+        assert reopened.handle(request) == first
+        _tick_note_queue(reopened, monkeypatch, seen.append)
+        assert seen == [] and queue.status()["calls"] == queue.status()["tokens"] == 0
+        with closing(sqlite3.connect(queue.path)) as db:
+            assert all(row == ("revoked", 0) for row in db.execute("SELECT state, attempt FROM jobs"))
+        assert reopened.handle(dict(request, rid="fresh", version=2))["note"]["version"] == 3
+        _tick_note_queue(reopened, monkeypatch, seen.append)
+        assert [(job["sources"], job["attempt"]) for job in seen] == [(["note:1:3"], 1)]
+    finally:
+        reopened.db.close()
+
+
+def test_claim_rechecks_proof_after_reconciliation(runtime, monkeypatch):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime, limits={"idle_seconds": 0})["status"] == "ok"
+    for number in (1, 2):
+        assert runtime.handle(dict(op="notes", action="add", rid=str(number), text="restore"))["status"] == "ok"
+        assert runtime.handle(dict(op="notes", action="now", rid=f"now-{number}", id=number, version=1))[
+            "status"] == "ok"
+    assert runtime.initiative_runtime.note_sources_ready
+    with closing(sqlite3.connect(runtime.notes.receipts_path)) as db, db:
+        db.execute("UPDATE priority_intents SET proof=(SELECT proof FROM priority_intents WHERE note_id=2) "
+                   "WHERE note_id=1")
+    seen = []
+    _tick_note_queue(runtime, monkeypatch, seen.append)
+    assert [job["sources"] for job in seen] == [["note:2:2"]]
+
+
+def test_wrong_queued_objective_cannot_use_valid_priority_proof(runtime, monkeypatch):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime, limits={"idle_seconds": 0})["status"] == "ok"
+    assert runtime.handle(dict(op="notes", action="add", rid="add", text="restore"))["status"] == "ok"
+    request = dict(op="notes", action="now", rid="now", id=1, version=1)
+    first = runtime.handle(request)
+    assert first["status"] == "ok"
+    queue = runtime.initiatives
+    with closing(sqlite3.connect(queue.path)) as db, db:
+        db.execute("UPDATE jobs SET kind='capability', topic='dependency'")
+    seen = []
+    _tick_note_queue(runtime, monkeypatch, seen.append)
+    assert runtime.handle(request) == first
+    _tick_note_queue(runtime, monkeypatch, seen.append)
+    assert seen == [] and queue.status()["calls"] == queue.status()["tokens"] == 0
+    with closing(sqlite3.connect(queue.path)) as db:
+        assert db.execute("SELECT state, attempt FROM jobs").fetchall() == [("revoked", 0)]
+
+
+def test_upgrade_prunes_orphan_without_repeating_unknown_dispatch(runtime, monkeypatch):
+    from emrg.fork import initiative_runtime
+    from emrg.fork.initiative import Queue
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime, limits={"idle_seconds": 0, "interval_seconds": 0})["status"] == "ok"
+    assert runtime.handle(dict(op="notes", action="add", rid="add", text="restore"))["status"] == "ok"
+    assert runtime.handle(dict(op="notes", action="now", rid="now", id=1, version=1))["status"] == "ok"
+    legacy_queue = Queue(runtime.root, "local")
+    legacy_queue.submit("defect", "restore", ["note:99:2", "note:malformed"])
+    first = legacy_queue.claim(100, 1)
+    assert first["sources"] == ["note:1:2", "note:99:2", "note:malformed"]
+    assert legacy_queue.reserve(first, 7, route="example / model", dispatch="unknown-send")
+
+    reopened = Runtime(runtime.root, 1)
+    try:
+        reopened.initiative_runtime.refresh()
+        assert reopened.initiative_runtime.review_allowed()
+        queue = reopened.initiatives
+        second = queue.claim(101, 1)
+        assert (second["id"], second["attempt"], second["sources"], second["progress"]) == (
+            first["id"], 2, ["note:1:2"], {"model_intent": "unknown-send"},
+        )
+        assert not queue.valid(first)
+        assert not queue.reserve(second, 7, route="example / model", dispatch="repeat-send")
+        assert (queue.status()["calls"], queue.status()["tokens"]) == (1, 7)
+    finally:
+        reopened.db.close()
+
+
+@pytest.mark.parametrize("submitted", [False, True])
+def test_restart_uses_objective_signed_at_priority(runtime, monkeypatch, submitted):
+    from emrg.fork import initiative_runtime
+
+    monkeypatch.setattr(initiative_runtime, "clock", lambda: 100)
+    assert configure(runtime, limits={"idle_seconds": 0})["status"] == "ok"
+    assert runtime.handle(dict(op="notes", action="add", rid="add", text="restore"))["status"] == "ok"
+    request = dict(op="notes", action="now", rid="now", id=1, version=1)
+    # Interrupt either side of insertion into the initiative queue.
+    prioritize = runtime.handle if submitted else lambda req: runtime.initiative_runtime.owner_priority("main", req)
+    assert prioritize(request)["status"] == "ok"
+    reopened = Runtime(runtime.root, 1)
+    monkeypatch.setattr(reopened.initiative_runtime, "_objective", lambda _: ("capability", "dependency"))
+    try:
+        seen = []
+        _tick_note_queue(reopened, monkeypatch, seen.append)
+        assert [(job["kind"], job["topic"], job["sources"]) for job in seen] == [
+            ("defect", "restore", ["note:1:2"]),
+        ]
+    finally:
+        reopened.db.close()
+
+
 def test_recover_unacknowledged_deletion_of_basis(runtime, monkeypatch):
     from emrg.fork import initiative_runtime
     from emrg.fork.initiative_cards import InitiativeCards

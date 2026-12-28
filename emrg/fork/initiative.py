@@ -59,9 +59,10 @@ class RevokedSources(ValueError):
 
 
 class Queue:
-    def __init__(self, root: Path, installation: str):
+    def __init__(self, root: Path, installation: str, *, note_objectives=None):
         self.installation = component(installation)
         self._busy_sample = None
+        self._note_objectives = note_objectives
         folder = Path(root) / self.installation
         folder.mkdir(parents=True, exist_ok=True)
         self.path = folder / "initiative.sqlite3"
@@ -285,6 +286,30 @@ class Queue:
                        (job_id, kind, topic, json.dumps(sources), urgent, owner))
             return job_id
 
+    def reconcile_note_sources(self, objectives):
+        with self._transaction() as (db, _):
+            return self._reconcile_note_sources(db, objectives)
+
+    def _reconcile_note_sources(self, db, objectives):
+        rows = db.execute("""SELECT id,kind,topic,state,sources FROM jobs
+            WHERE EXISTS (SELECT 1 FROM json_each(jobs.sources) WHERE value GLOB 'note:*')""").fetchall()
+        jobs = [(row, _array(json.loads(row["sources"]), _source)) for row in rows]
+        submitted = {source for _, sources in jobs for source in sources if source.startswith("note:")}
+        matched = {source for row, sources in jobs for source in sources
+                   if objectives.get(source) == (row["kind"], row["topic"])}
+        revoked = set()
+        for row, sources in jobs:
+            if row["state"] not in ("queued", "waiting", "running"):
+                continue
+            stale = {source for source in sources if source.startswith("note:")
+                     and objectives.get(source) != (row["kind"], row["topic"])}
+            if not stale:
+                continue
+            revoked.update(stale - matched)
+            self._replace_sources(db, row["id"], [source for source in sources if source not in stale])
+        db.executemany("INSERT OR IGNORE INTO revoked VALUES (?)", ((source,) for source in sorted(revoked)))
+        return submitted
+
     def claim(self, now: int, generation: int) -> dict | None:
         if not _integer(now) or not _integer(generation):
             raise ValueError("Invalid initiative claim sample")
@@ -300,6 +325,8 @@ class Queue:
                     or now - state["idle_since"] < limits["idle_seconds"]
                     or db.execute("SELECT 1 FROM jobs WHERE state='running'").fetchone()):
                 return None
+            if self._note_objectives is not None:
+                self._reconcile_note_sources(db, self._note_objectives())
             # Risks and urgent work retain priority even in a slot reserved for new ideas.
             directions = state["directions"]
             eligible = (*directions, "risk") if "defect" in directions else directions
@@ -479,20 +506,22 @@ class Queue:
     def wait(self, job: dict, reason: str) -> bool:
         return self._complete(job, reason, terminal=False)
 
+    def _replace_sources(self, db, job_id, remaining):
+        self._release(db, "waiting", "sources", job_id=job_id)
+        db.execute("""UPDATE jobs SET sources=?, progress='{}', reason='sources',
+                      state=CASE WHEN ? THEN state ELSE 'revoked' END WHERE id=?""",
+                   (json.dumps(remaining), bool(remaining), job_id))
+
     def revoke(self, source: str) -> None:
         if not _source(source):
             raise ValueError("Invalid initiative source")
         with self._transaction() as (db, _):
             db.execute("INSERT OR IGNORE INTO revoked VALUES (?)", (source,))
-            rows = db.execute("""SELECT id, state, sources FROM jobs
+            rows = db.execute("""SELECT id, sources FROM jobs
                                  WHERE EXISTS (SELECT 1 FROM json_each(jobs.sources) WHERE value=?)""",
                               (source,)).fetchall()
             for row in rows:
-                sources = [item for item in json.loads(row["sources"]) if item != source]
-                self._release(db, "waiting", "sources", job_id=row["id"])
-                db.execute("""UPDATE jobs SET sources=?, progress='{}', reason='sources',
-                              state=CASE WHEN ? THEN state ELSE 'revoked' END WHERE id=?""",
-                           (json.dumps(sources), bool(sources), row["id"]))
+                self._replace_sources(db, row["id"], [item for item in json.loads(row["sources"]) if item != source])
 
     def stop(self) -> None:
         with self._transaction() as (db, state):

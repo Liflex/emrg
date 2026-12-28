@@ -76,7 +76,7 @@ class InitiativeRuntime:
         self.authority_sample = None
         self.route_snapshot_key = token_bytes(32)
         try:
-            self.queue = Queue(runtime.root, "local")
+            self.queue = Queue(runtime.root, "local", note_objectives=self._claim_note_objectives)
             self.observing = self.queue.status()["mode"] != "off"
         except _LOCAL_ERRORS:
             self.queue = None
@@ -339,16 +339,25 @@ class InitiativeRuntime:
         return next(((kind, topic) for kind, topic, pattern in _OBJECTIVES
                      if text.casefold() == topic or re.search(pattern, text, re.IGNORECASE)), None)
 
-    def _submit_note(self, note):
-        if self.queue is not None and (objective := self._objective(note["text"])):
-            source = f"note:{note['id']}:{note['version']}"
-            # A finished job also proves this exact note version was submitted.
-            with self.queue._transaction() as (db, _):
-                submitted = db.execute("SELECT 1 FROM jobs, json_each(jobs.sources) WHERE value=? LIMIT 1",
-                                       (source,)).fetchone()
-            if not submitted:
-                with suppress(RevokedSources):
-                    self.queue.submit(*objective, [source], owner=True, urgent=True)
+    def _note_intents(self):
+        if self.runtime.notes is None:
+            return {}
+        objectives = [(kind, topic) for kind, topic, _ in _OBJECTIVES]
+        return {number: (project, version, objective)
+                for project, number, version, objective in self.runtime.notes.priority_intents()
+                if objective in objectives}
+
+    @staticmethod
+    def _note_objectives(intents):
+        return {f"note:{number}:{version}": objective
+                for number, (_, version, objective) in intents.items()}
+
+    def _claim_note_objectives(self):
+        return self._note_objectives(self._note_intents())
+
+    def _submit_note(self, source, objective):
+        with suppress(RevokedSources):
+            self.queue.submit(*objective, [source], owner=True, urgent=True)
 
     def _reconcile_notes(self):
         runtime = self.runtime
@@ -361,32 +370,30 @@ class InitiativeRuntime:
             states.update(dict.fromkeys(missing - self.terminal_notes, "missing"))
             states.update(terminal_receipts)
             terminal = set(terminal_receipts)
-            current = {}
-            for row in runtime.db.execute("SELECT * FROM initiative_note_sources ORDER BY number").fetchall():
-                number = row["number"]
-                if number in terminal:
-                    continue
-                if states.get(number) == "prioritized":
-                    reply = runtime.notes.act(row["project"], dict(action="get", id=number))
-                    note = reply.get("note", {})
-                    if note.get("version") == row["version"]:
-                        current[number] = note
-                        continue
-                self._revoke_note(number, terminal=False)
+            intents = {number: intent for number, intent in self._note_intents().items()
+                       if states.get(number) == "prioritized"}
+            mappings = {number: (project, version) for number, project, version in runtime.db.execute(
+                "SELECT number, project, version FROM initiative_note_sources ORDER BY number"
+            )}
+            for number in sorted(mappings.keys() - terminal):
+                if number not in intents or intents[number][1] != mappings[number][1]:
+                    self._revoke_note(number, terminal=False)
             for number in sorted(terminal - self.terminal_notes):
                 self._revoke_note(number, terminal=True)
+            objectives = self._note_objectives(intents)
+            submitted = self.queue.reconcile_note_sources(objectives)
             allowed = self._allows_note_priority()
             if allowed:
-                for project, note in runtime.notes.priority_intents():
-                    number = note["id"]
-                    if number in current or states.get(number) != "prioritized" or not self._objective(note["text"]):
-                        continue
+                additions = [(number, version, project) for number, (project, version, _) in intents.items()
+                             if mappings.get(number) != (project, version)]
+                if additions:
                     with write(runtime.db):
-                        runtime.db.execute("INSERT INTO initiative_note_sources VALUES(?,?,?)",
-                                           (number, note["version"], project))
-                    current[number] = note
-                for note in current.values():
-                    self._submit_note(note)
+                        runtime.db.executemany("INSERT OR REPLACE INTO initiative_note_sources VALUES(?,?,?)",
+                                               additions)
+                # Finished jobs are historical evidence of a submission for this version.
+                for source, objective in objectives.items():
+                    if source not in submitted:
+                        self._submit_note(source, objective)
             runtime.note_states = states
         except _LOCAL_ERRORS:
             return False
@@ -483,7 +490,12 @@ class InitiativeRuntime:
             self.notes_healthy = self._reconcile_notes()
             if not self.notes_healthy:
                 return
-        job = self.queue.claim(clock(), self.runtime.generation)
+        try:
+            job = self.queue.claim(clock(), self.runtime.generation)
+        except _LOCAL_ERRORS:
+            self.notes_healthy = False
+            self.note_sources_ready = False
+            return
         if job:
             self.job = job
             self.task = self.runtime.spawn("initiative", lambda: self._run(job))
