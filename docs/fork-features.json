@@ -369,17 +369,17 @@
       "text": {
         "ru": {
           "title": "Поведенческие самопроверки",
-          "summary": "EMRG проверяет учёт за 24 часа и два правила Личности на синтетических данных. Обычный чат владельца возвращает свежий результат по прямой команде. При включённых наблюдениях локальная сводка показывает нарушения и недоступность проверок.",
+          "summary": "На синтетических данных EMRG проверяет учёт за 24 часа, правку и откат Личности, отключение рефлексии, точную отмену и повтор запроса. Чат владельца показывает нарушения, исходники и ожидаемое поведение. При включённых наблюдениях локальная сводка отмечает нарушения и недоступные проверки.",
           "verify": "Проверьте штатный путь и внесённый дефект на синтетическом стенде. Сверьте результат команды «Проведи самопроверку EMRG» и категорию в разделе «На разбор» при включённых наблюдениях."
         },
         "en": {
           "title": "Behavioral self-checks",
-          "summary": "EMRG checks 24-hour usage accounting and two Persona rules with synthetic data. A direct command in ordinary owner chat returns a fresh result. With observations enabled, the local summary shows regressions and unavailable checks.",
+          "summary": "EMRG uses synthetic inputs to check 24-hour usage, Persona edits and reverts, disabled reflection, targeted cancellation and task replay. Owner chat shows findings with source paths and expected behavior. With observations enabled, the local summary shows regressions and unavailable checks.",
           "verify": "Exercise the normal path and an injected fault in a synthetic setup. Check the result of “Run the EMRG self-check” and the category under For review with observations enabled."
         },
         "zh": {
           "title": "行为自检",
-          "summary": "EMRG 使用合成数据检查 24 小时用量统计和两条人格规则。在所有者普通聊天中直接下达命令即可获得本次结果。启用观察后，本地摘要会显示回归问题及无法完成的检查。",
+          "summary": "EMRG 使用合成数据检查 24 小时用量统计、人格文档编辑与恢复、禁用自动记忆反思、指定请求的取消和请求重放。所有者聊天会显示发现的问题、源文件路径及预期行为。启用观察后，本地摘要会显示回归问题及无法完成的检查。",
           "verify": "在合成测试环境中验证正常流程和人为注入的故障。启用观察后，核对命令“Run the EMRG self-check”的返回结果及待审查页面中的分类。"
         }
       }
@@ -391,17 +391,17 @@
       "text": {
         "ru": {
           "title": "Защита правок и откатов Личности",
-          "summary": "Когда личный ход использовал предыдущие сообщения или содержимое PROJECT, для правки общего документа требуются текущее поручение с именем документа и локальное подтверждение. Для отката по запросу модели нужны полная текущая редакция и подтверждение точной архивной замены.",
+          "summary": "Когда личный ход использовал предыдущие сообщения или содержимое PROJECT, для правки общей записи нужны точное поручение с одним документом и локальное подтверждение. Для отката модель также должна прочитать полную текущую редакцию и показать точную архивную замену.",
           "verify": "На вымышленных документах проверьте отказ при отсутствии точного поручения после чтения истории и отказ при неполном чтении перед откатом. Проверьте запрос подтверждения при соблюдении условий."
         },
         "en": {
           "title": "Persona edit and restore safeguards",
-          "summary": "When a private turn uses earlier chat messages or PROJECT content, editing a shared document requires a current instruction naming it and local approval. A model-requested restore requires the complete current revision and approval of the exact archived replacement.",
+          "summary": "When a private turn uses earlier chat messages or PROJECT content, editing a shared document requires an exact current instruction naming a single document and local approval. A model-requested restore also requires the complete current revision and approval of the exact archived replacement.",
           "verify": "With synthetic documents, check that an edit is denied after history use without the exact instruction, and that a restore is denied after a partial read. Check for an approval prompt when the requirements are met."
         },
         "zh": {
           "title": "人格文档编辑与恢复保护",
-          "summary": "私密轮次使用先前的聊天消息或 PROJECT 内容时，编辑共享文档需要所有者在当前指令中明确点名文档，并在本地确认。模型请求恢复文档时，须读取完整的当前版本，并确认将用于替换的确切存档版本。",
+          "summary": "私密轮次使用先前的聊天消息或 PROJECT 内容时，编辑共享文档需要所有者在当前指令中明确指定唯一文档，并在本地确认。模型请求恢复文档时，还须读取完整的当前版本，并确认将用于替换的确切存档版本。",
           "verify": "使用合成文档验证两种拒绝情况：使用历史消息后缺少明确指令，以及恢复前只读取了部分文档。满足条件时检查是否出现确认提示。"
         }
       }

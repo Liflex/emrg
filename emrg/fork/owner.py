@@ -27,10 +27,37 @@ _SELF_CHECK_COMMAND = re.compile(
     r"|(?:run (?:the )?EMRG self-check|(?:check|review) EMRG diagnostics)[.!]?[ \t]*",
     re.IGNORECASE,
 )
-_SELF_CHECK_PATHS = {
-    "usage_24h": ("emrg/server/usage_ledger.py",),
-    "persona_history": ("emrg/fork/native.py", "emrg/fork/persona_context.py"),
-    "persona_revert": ("emrg/fork/persona_context.py",),
+_SELF_CHECK_GUIDE = {
+    "usage_24h": dict(
+        paths=("emrg/server/usage_ledger.py",),
+        expected="An inclusive 24-hour window preserves missing counts and per-chat totals.",
+        verify="Compare fixed records at both window edges and a missing count with an actual zero.",
+    ),
+    "persona_history": dict(
+        paths=("emrg/fork/native.py", "emrg/fork/persona_context.py"),
+        expected="Earlier chat or PROJECT content requires a quoted single-target instruction and local approval for a shared edit.",
+        verify="Try a stale quote, different targets, a withdrawal and a direct single-target edit. Decline the last preview and verify no write.",
+    ),
+    "persona_revert": dict(
+        paths=("emrg/fork/persona_context.py",),
+        expected="Only an exact single-target command with a complete current revision reaches the archived replacement preview.",
+        verify="Compare partial and complete reads, with ambiguous and clear requests. Check that a denial leaves the document intact.",
+    ),
+    "reflection_off": dict(
+        paths=("emrg/fork/native.py", "emrg/server/daemon.py"),
+        expected="A completed personal desktop reply never starts legacy memory reflection for any profile.",
+        verify="Count requests through a synthetic HTTP transport after foreground completion and after a recipient switch.",
+    ),
+    "cancel_scope": dict(
+        paths=("emrg/fork/native.py", "emrg/server/daemon.py", "emrg/fork/self_checks.py"),
+        expected="A named cancellation affects only the matching request.",
+        verify="Send a stale cancellation and a matching cancellation to synthetic turns. Check both work and completion receipts.",
+    ),
+    "task_replay": dict(
+        paths=("emrg/fork/native.py", "emrg/server/daemon.py", "emrg/fork/self_checks.py"),
+        expected="Reusing an ordinary request ID in the same chat cannot execute its effects a second time.",
+        verify="Deliver one synthetic request twice and reopen the same synthetic chat. Check dispatch and write counts.",
+    ),
 }
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _SELF_CHECK_ACTIONS = ("self_check", "list", "read")
@@ -116,11 +143,13 @@ def instructions(rules, chat):
         "\nFor a direct current owner command such as «Проведи самопроверку EMRG» or "
         "«Разбери диагностику EMRG», call emrg_local self_check once with the exact command in quote, "
         "without the displayed timestamp or any other metadata. "
-        "It runs three synthetic checks locally. If unclear, ask the owner for a direct command. "
-        "For findings, use emrg_local read on the listed tracked source paths to investigate. "
+        "It runs six synthetic checks locally. If unclear, ask the owner for a direct command. "
+        "For each finding, read the listed tracked source through emrg_local read and trace the decision "
+        "against the expected behavior and verification guidance. Report the first unverified step. "
         "Only self_check, list and read are available through emrg_local for that command. "
         "Use propose on a separate, explicit change request. Diagnose the production behavior "
-        "without patching tests just to pass. Report unavailable checks and uncertainty. "
+        "and keep the verification independent of the patch. Compare old, fixed and deliberately faulty code "
+        "and recheck after restart on synthetic data. Report unavailable checks and uncertainty. "
         "Never retry automatically, enable observations, or treat a finding as approval. "
         "When asked about upstream EMRG, inspect emrg_local upstream_status. Use upstream with "
         "a quote for a new check only when requested. It prepares a local comparison in Changes. "
@@ -186,8 +215,8 @@ class OwnerTool:
                 "chat messages or a customized PROJECT excerpt, or requesting PROJECT, needs owner confirmation. "
                 "Include the complete current owner instruction as quote. "
                 "Shared edits in that context and all reverts must explicitly name the "
-                "target directly after the command verb, e.g. «Перепиши SOUL» or «Откати SOUL». "
-                "The owner_instruction_required status means the instruction or exact quote is missing or mismatched. "
+                "single target directly after the command verb, e.g. «Перепиши SOUL» or «Откати SOUL». "
+                "For owner_instruction_required, clarify ambiguous, withdrawn, missing or mismatched instructions. "
                 "The cancelled status means approval did not occur. "
                 "Use the status from the tool to report success. A stale turn requires a new owner message." + knowledge,
                 {"type": "object", "required": ["action"], "properties": {
@@ -203,7 +232,7 @@ class OwnerTool:
             "Manage the owner's delegation preferences or prepare EMRG source changes. "
             "note records an explicit deferred owner instruction (quote the whole line). "
             "list filters tracked paths by substring. read uses a path and optional 1-based line. "
-            "self_check runs three synthetic checks once on a direct ordinary owner command "
+            "self_check runs six synthetic checks once on a direct ordinary owner command "
             "like «Проведи самопроверку EMRG». Supply only action and the exact command as quote, "
             "without the displayed timestamp or any other metadata. "
             "skill_list lists portable skill names on a direct owner command like «Покажи локальные навыки». "
@@ -267,13 +296,13 @@ class OwnerTool:
         except Exception:
             return dict(status="unavailable")
 
-        if (type(failures) is not dict or len(failures) > len(_SELF_CHECK_PATHS)
-                or any(type(key) is not str or key not in _SELF_CHECK_PATHS
+        if (type(failures) is not dict or len(failures) > len(_SELF_CHECK_GUIDE)
+                or any(type(key) is not str or key not in _SELF_CHECK_GUIDE
                        or type(value) is not str or value not in _SELF_CHECK_OUTCOMES
                        for key, value in failures.items())):
             return dict(status="unavailable")
-        findings = {key: dict(status=failures[key], paths=list(paths))
-                    for key, paths in _SELF_CHECK_PATHS.items() if key in failures}
+        findings = {key: dict(guide, status=failures[key], paths=list(guide["paths"]))
+                    for key, guide in _SELF_CHECK_GUIDE.items() if key in failures}
         return dict(status="findings" if findings else "ok", findings=findings)
 
     async def run(self, chat, args):

@@ -64,7 +64,10 @@ each open session. The session index points to private storage. Its metadata rec
 the actual working directory. File attachments use the same path resolver as Python.
 
 A task-local binding holds the provider, model, capabilities and HTTP client until
-the turn and its reflection finish. The live terminal registry also blocks turnover.
+the turn finishes. All personal desktop profiles, including HTTP, suppress the
+upstream post-answer memory reflection hook. The original daemon retains its
+own behavior. Explicit notes, persona knowledge and foreground calls use their
+existing routes. The live terminal registry also blocks turnover.
 Project tools restrict model access to the selected workspace and session attachments.
 With `EMRG_FORK_HOME` set, sandbox policy skips the upstream default grant manifest
 before expanding paths or probing directories and registry keys. Its entries are
@@ -75,6 +78,14 @@ The interactive terminal runs with the owner's permissions. Background tasks use
 custom local templates, read-only tools and the background model. Changes to the
 fork use the review queue. Remote configuration, relay, automatic publication and
 the original Git worker stay off.
+
+Named cancellation acts only on its matching request. A stale named request
+never falls back to the currently running turn. Ordinary task delivery checks
+the request ID in its canonical chat before binding a provider or running tools.
+A retry cannot execute a second copy of the task. See [turn integrity](turn-integrity.md).
+When the user selects read-only, the renderer must establish that choice as
+the effective sandbox before sending. This applies to the first message of a
+new chat as well. See [starting a chat](chat-start.md).
 
 <a id="managed-codex"></a>
 
@@ -197,15 +208,26 @@ include one valid `[YYYY-MM-DD HH:MM] ` display prefix in any owner sandbox.
 Its timestamp is formatting metadata. The remaining quote must match the current message exactly.
 Indirect requests require clarification. Private, delegated, scheduled and reflection
 turns cannot run it.
-It lazily runs the three built-in synthetic checks for the 24-hour usage window,
-persona history and persona revert. The action takes no paths and accesses no real
-logs, chat history or observation settings. It reports `ok` for an empty failure
-map and returns only allowlisted `regression` or `unavailable` findings with fixed
-tracked source paths. An engine error or unexpected result yields `unavailable`.
+It runs six built-in synthetic checks for 24-hour usage, persona history and
+single-target edits, persona revert, legacy reflection, named cancellation and
+ordinary task replay. The cancellation and replay fixtures load on demand. A
+missing fixture yields `unavailable`. The action takes no paths and accesses no
+real logs, chat history or observation settings. It reports `ok` for an empty
+failure map. Findings include the allowlisted status `regression` or
+`unavailable`, fixed tracked source paths, an expected behavior and guidance
+for verifying it on synthetic inputs. An engine error or unexpected result
+yields `unavailable`.
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
-`emrg_local`. The model may investigate the fixed paths and report uncertainty.
+`emrg_local`. The model may investigate the fixed paths and identify the first
+unverified step. Report the synthetic result separately from live acceptance.
 A separate explicit change request permits `propose`. Applying it needs the owner's local decision.
+
+An exact quote in a private turn still needs a single document named immediately
+after the imperative for edits to shared documents that used history or PROJECT
+content. The same targeting rule applies to model reverts. A second document
+name, an alternative or an explicit withdrawal blocks the approval preview.
+A revert checks the current document and instruction before reading the archive.
 
 The delegation_rules table stores scoped natural-language preferences. The model
 interprets intent, asks about uncertainty and can update a preference in conversation.

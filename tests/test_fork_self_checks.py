@@ -1,6 +1,9 @@
 import asyncio
+from importlib.util import find_spec
 import re
+import sys
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -8,6 +11,17 @@ from emrg.fork import observations, self_checks
 from emrg.fork.native import DesktopServer
 from emrg.fork.persona_context import private_turn
 from emrg.server import usage_ledger
+from emrg.server.daemon import EmrgServer
+
+
+TURN_CHECKS_UNAVAILABLE = (
+    {"cancel_scope": "unavailable", "task_replay": "unavailable"}
+    if find_spec("emrg.fork.turn_checks") is None else {}
+)
+
+
+def check_failures(**expected):
+    assert asyncio.run(self_checks.SelfChecks().run()) == {**TURN_CHECKS_UNAVAILABLE, **expected}
 
 
 def test_synthetic_probes_pass_without_opening_a_ledger(monkeypatch):
@@ -15,7 +29,7 @@ def test_synthetic_probes_pass_without_opening_a_ledger(monkeypatch):
         raise AssertionError("probe attempted ledger filesystem access")
 
     monkeypatch.setattr(usage_ledger, "_refuse_non_regular", forbidden)
-    assert asyncio.run(self_checks.SelfChecks().run()) == {}
+    check_failures()
 
 
 @pytest.mark.parametrize("fault", ["narrow_window", "zero_missing", "future", "group"])
@@ -38,7 +52,7 @@ def test_real_ledger_defects_are_detected(monkeypatch, fault):
     else:
         original = ledger._groups
         monkeypatch.setattr(ledger, "_groups", lambda self, entries: original(self, entries)[:-1])
-    assert asyncio.run(self_checks.SelfChecks().run()) == {"usage_24h": "regression"}
+    check_failures(usage_24h="regression")
 
 
 def suppress_history_mark(monkeypatch):
@@ -54,7 +68,7 @@ def suppress_history_mark(monkeypatch):
 
 def test_real_persona_decision_detects_lost_history_provenance(monkeypatch):
     suppress_history_mark(monkeypatch)
-    assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_history": "regression"}
+    check_failures(persona_history="regression")
 
 
 def test_real_persona_history_detects_an_alternative_after_a_newline(monkeypatch):
@@ -62,7 +76,18 @@ def test_real_persona_history_detects_an_alternative_after_a_newline(monkeypatch
 
     monkeypatch.setattr(persona_context, "_ALTERNATIVE_TARGET",
                         re.compile(r"[ \t]*(?:[,;:][ \t]*)?(?:or|или)\b", re.IGNORECASE))
-    assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_history": "regression"}
+    check_failures(persona_history="regression")
+
+
+@pytest.mark.parametrize(("guard", "fault"), [
+    ("_OWNER_DOCUMENT", r"\bSOUL\b"),
+    ("_OWNER_WITHDRAWAL", r"(?!)"),
+])
+def test_persona_history_detects_loss_of_second_target_or_withdrawal(monkeypatch, guard, fault):
+    from emrg.fork import persona_context
+
+    monkeypatch.setattr(persona_context, guard, re.compile(fault, re.IGNORECASE))
+    check_failures(persona_history="regression")
 
 
 def test_real_persona_revert_detects_lost_completeness_check(monkeypatch):
@@ -76,7 +101,7 @@ def test_real_persona_revert_detects_lost_completeness_check(monkeypatch):
         return result
 
     monkeypatch.setattr(PersonaTurn, "request_messages", project_incomplete_as_complete)
-    assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_revert": "regression"}
+    check_failures(persona_revert="regression")
 
 
 def test_real_persona_history_detects_an_exact_quote_bypassing_approval(monkeypatch):
@@ -84,13 +109,40 @@ def test_real_persona_history_detects_an_exact_quote_bypassing_approval(monkeypa
 
     original = PersonaTurn._approve
 
-    async def skip_approval(self, args, confirm, *fields, **options):
-        if self.history_read and args.get("quote") == self.chat.prompt:
+    async def skip_approval(self, confirm, *fields):
+        if self.history_read:
             return "ok"
-        return await original(self, args, confirm, *fields, **options)
+        return await original(self, confirm, *fields)
 
     monkeypatch.setattr(PersonaTurn, "_approve", skip_approval)
-    assert asyncio.run(self_checks.SelfChecks().run()) == {"persona_history": "regression"}
+    check_failures(persona_history="regression")
+
+
+def test_reflection_probe_detects_restored_upstream_hook(monkeypatch):
+    monkeypatch.setattr(DesktopServer, "_maybe_reflect_memory", EmrgServer._maybe_reflect_memory)
+    check_failures(reflection_off="regression")
+
+
+def test_turn_probes_report_missing_module_as_unavailable(monkeypatch):
+    monkeypatch.setitem(sys.modules, "emrg.fork.turn_checks", None)
+    assert asyncio.run(self_checks.SelfChecks().run()) == {
+        "cancel_scope": "unavailable", "task_replay": "unavailable",
+    }
+
+
+def test_turn_probes_await_the_corresponding_check_and_validate_its_result(monkeypatch):
+    async def check_cancel():
+        return False
+
+    async def check_replay():
+        return "unexpected output"
+
+    monkeypatch.setitem(sys.modules, "emrg.fork.turn_checks", SimpleNamespace(
+        check_cancel=check_cancel, check_replay=check_replay,
+    ))
+    assert asyncio.run(self_checks.SelfChecks().run()) == {
+        "cancel_scope": "regression", "task_replay": "unavailable",
+    }
 
 
 @pytest.mark.parametrize("bad", [None, "synthetic raw data", RuntimeError("synthetic details")])
@@ -101,7 +153,7 @@ def test_bad_probes_are_unavailable_and_do_not_leak_details(monkeypatch, bad):
         return bad
 
     monkeypatch.setattr(self_checks, "_usage_24h", broken)
-    assert asyncio.run(self_checks.SelfChecks().run()) == {"usage_24h": "unavailable"}
+    check_failures(usage_24h="unavailable")
 
 
 def test_deadline_drops_late_results_without_starting_another_worker(monkeypatch):
@@ -132,7 +184,7 @@ def test_deadline_drops_late_results_without_starting_another_worker(monkeypatch
 
 
 def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
-    known = {"usage_24h": "regression", "persona_revert": "unavailable"}
+    known = {"reflection_off": "regression", "cancel_scope": "unavailable", "task_replay": "regression"}
 
     def emit(rows, now=101, generation=1):
         return observations.emit_self_checks(tmp_path, rows, generation=generation, version="abcd123", now=now)
@@ -148,7 +200,7 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     assert emit(known)
     assert emit(known, now=102)
     rows = observations.recent(tmp_path)
-    assert len(rows) == 2
+    assert len(rows) == 3
     assert all(row["episodes"] == 1 and row["repeats"] == 0 and not row["scope_id"] for row in rows)
     assert all(observations.scenario(row) is None for row in rows)
     observations.configure(tmp_path, "off", 103)

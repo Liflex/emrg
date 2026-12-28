@@ -1,4 +1,5 @@
 import asyncio
+from importlib.util import find_spec
 import json
 import sys
 from types import SimpleNamespace
@@ -52,14 +53,21 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
     assert engine.calls == 1
 
     engine.result = {"usage_24h": "regression", "persona_history": "unavailable",
-                     "persona_revert": "regression"}
+                     "persona_revert": "regression", "reflection_off": "regression",
+                     "cancel_scope": "unavailable", "task_replay": "regression"}
     fresh = Chat("ordinary", tmp_path, "Разбери диагностику EMRG.", {}, "second")
-    assert invoke(tool, fresh) == {"status": "findings", "findings": {
-        "usage_24h": {"status": "regression", "paths": ["emrg/server/usage_ledger.py"]},
-        "persona_history": {"status": "unavailable", "paths": [
-            "emrg/fork/native.py", "emrg/fork/persona_context.py"]},
-        "persona_revert": {"status": "regression", "paths": ["emrg/fork/persona_context.py"]},
-    }}
+    result = invoke(tool, fresh)
+    assert result["status"] == "findings"
+    findings = result["findings"]
+    assert {key: fields["status"] for key, fields in findings.items()} == engine.result
+    assert findings["usage_24h"]["paths"] == ["emrg/server/usage_ledger.py"]
+    assert findings["persona_history"]["paths"] == ["emrg/fork/native.py", "emrg/fork/persona_context.py"]
+    assert findings["persona_revert"]["paths"] == ["emrg/fork/persona_context.py"]
+    assert "emrg/fork/native.py" in findings["reflection_off"]["paths"]
+    assert "emrg/server/daemon.py" in findings["cancel_scope"]["paths"]
+    assert "emrg/fork/self_checks.py" in findings["task_replay"]["paths"]
+    assert all(set(fields) == {"status", "paths", "expected", "verify"}
+               and fields["expected"] and fields["verify"] for fields in findings.values())
     assert engine.calls == 2
 
 
@@ -137,7 +145,12 @@ def test_diagnostic_turn_is_read_only_through_the_native_loop(desktop, tmp_path,
         await run(prompt=fix, rid="explicit-fix")
 
     asyncio.run(exercise())
-    assert [row["status"] for row in tool_results[:4]] == ["denied", "ok", "already_run", "denied"]
+    missing_turn_checks = find_spec("emrg.fork.turn_checks") is None
+    expected_status = "findings" if missing_turn_checks else "ok"
+    assert [row["status"] for row in tool_results[:4]] == ["denied", expected_status, "already_run", "denied"]
+    assert {key: fields["status"] for key, fields in tool_results[1]["findings"].items()} == (
+        {"cancel_scope": "unavailable", "task_replay": "unavailable"} if missing_turn_checks else {}
+    )
     assert tool_results[4]["paths"] == ["owned.py"]
     assert tool_results[5]["content"] == "original"
     card, = runtime.cards.all()

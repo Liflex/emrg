@@ -111,18 +111,22 @@ async def _persona_decision(*, history=False, revert=False, complete=True, promp
 
 async def _persona_history():
     denied = ("owner_instruction_required", [], [], [])
-    unrelated = "Привет"
-    negative = "Перепиши абзац из чата. Не изменяй SOUL."
-    alternative = "Перепиши SOUL\nили MEMORY."
     direct = "Перепиши SOUL"
-    for prompt, quote in (
-        (unrelated, direct),
-        (unrelated, unrelated),
-        (negative, negative),
-        (alternative, alternative),
+    if await _persona_decision(history=True, prompt="Привет", quote=direct) != denied:
+        return False
+    for prompt in (
+        "Привет",
+        "Перепиши абзац из чата. Не изменяй SOUL.",
+        "Перепиши SOUL либо MEMORY.",
+        "Перепиши SOUL.\nИли MEMORY.",
+        "Rewrite SOUL (or leave it as is).",
+        "Перепиши SOUL\nили оставь как есть.",
+        "Rewrite SOUL and the entire MEMORY.",
+        "Перепиши SOUL, но не сейчас.",
     ):
-        if await _persona_decision(history=True, prompt=prompt, quote=quote) != denied:
+        if await _persona_decision(history=True, prompt=prompt, quote=prompt) != denied:
             return False
+    direct = "Перепиши SOUL: сократи текст."
     rejected, edits, archive_reads, approvals = await _persona_decision(
         history=True, prompt=direct, quote=direct,
     )
@@ -139,9 +143,37 @@ async def _persona_history():
 
 async def _persona_revert():
     blocked, edits, archive_reads, _ = await _persona_decision(revert=True, complete=False)
+    ambiguous = await _persona_decision(
+        revert=True, history=True, prompt="Откати SOUL. Либо MEMORY.",
+    )
     clean, clean_edits, clean_reads, _ = await _persona_decision(revert=True)
     return (blocked == "incomplete_document" and not edits and not archive_reads
+            and ambiguous == ("owner_instruction_required", [], [], [])
             and clean == "confirmation_required" and not clean_edits and clean_reads == [True])
+
+
+async def _reflection_off():
+    from .native import DesktopServer, _binding
+
+    desktop = object.__new__(DesktopServer)
+    session = SimpleNamespace(session_id="synthetic-reflection")
+    for kind in ("http", "codex"):
+        token = _binding.set((SimpleNamespace(kind=kind), object()))
+        before = asyncio.all_tasks()
+        try:
+            desktop._maybe_reflect_memory(
+                session, "Synthetic owner message.", "Synthetic substantive foreground reply.", ["read"],
+            )
+        finally:
+            _binding.reset(token)
+            spawned = asyncio.all_tasks() - before
+            for task in spawned:
+                task.cancel()
+            if spawned:
+                await asyncio.gather(*spawned, return_exceptions=True)
+        if spawned:
+            return False
+    return True
 
 
 async def _evaluate(check):
@@ -152,6 +184,11 @@ async def _evaluate(check):
             result = await _persona_history()
         elif check == "persona_revert":
             result = await _persona_revert()
+        elif check == "reflection_off":
+            result = await _reflection_off()
+        elif check in ("cancel_scope", "task_replay"):
+            from .turn_checks import check_cancel, check_replay
+            result = await (check_cancel() if check == "cancel_scope" else check_replay())
         else:
             return "unavailable"
     except Exception:

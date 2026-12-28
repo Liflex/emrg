@@ -863,7 +863,7 @@ def test_inherited_self_edit_revocation_keeps_installation_consent(desktop, tmp_
     assert center.handle(revoke) == {"status": "stale"}
 
 
-def test_http_child_has_no_auxiliary_reflection_while_owner_keeps_it(desktop, tmp_path, monkeypatch):
+def test_http_owner_and_child_do_not_dispatch_auxiliary_reflection(desktop, tmp_path, monkeypatch):
     calls = []
 
     async def respond(request):
@@ -871,7 +871,6 @@ def test_http_child_has_no_auxiliary_reflection_while_owner_keeps_it(desktop, tm
         path, streaming = request.url.host, bool(body.get("stream"))
         calls.append((path, streaming))
         if not streaming:
-            assert "emrg_local" not in [t["function"]["name"] for t in body["tools"]]
             return httpx.Response(200, json={"choices": [{"message": {"role": "assistant", "content": "Done"},
                                                         "finish_reason": "stop"}]})
         if len(calls) == 1:
@@ -893,4 +892,4 @@ def test_http_child_has_no_auxiliary_reflection_while_owner_keeps_it(desktop, tm
         await desktop._await_memory_reflection(sid)
 
     asyncio.run(exercise())
-    assert calls == [("alpha.invalid", True), ("beta.invalid", True), ("alpha.invalid", True), ("alpha.invalid", False)]
+    assert calls == [("alpha.invalid", True), ("beta.invalid", True), ("alpha.invalid", True)]

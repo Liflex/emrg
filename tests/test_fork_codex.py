@@ -197,7 +197,7 @@ def test_suppressed_message_never_emitted(monkeypatch, stage, mode, action):
     asyncio.run(exercise())
 
 
-def test_no_unchecked_reflection_after_codex(monkeypatch):
+def test_no_legacy_reflection_for_any_desktop_profile(monkeypatch):
     from emrg.fork import native
     calls = []
     monkeypatch.setattr(native.EmrgServer, "_maybe_reflect_memory", lambda self: calls.append(True))
@@ -206,7 +206,7 @@ def test_no_unchecked_reflection_after_codex(monkeypatch):
         token = native._binding.set((SimpleNamespace(kind=kind), None))
         try:
             server._maybe_reflect_memory()
-            assert len(calls) == int(kind == "http")
+            assert calls == []
         finally:
             native._binding.reset(token)
 

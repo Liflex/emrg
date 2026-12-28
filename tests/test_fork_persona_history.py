@@ -123,6 +123,19 @@ def test_earlier_history_cannot_be_promoted_across_projects(desktop, tmp_path, m
     ("history", "Rewrite SOUL. Do not edit SOUL.",
      "Rewrite SOUL. Do not edit SOUL.", None, "owner_instruction_required"),
     ("history", "Please rewrite the document SOUL.", "Please rewrite the document SOUL.", False, "cancelled"),
+    ("history", "Rewrite SOUL: make it shorter.", "Rewrite SOUL: make it shorter.", True, "ok"),
+    ("history", "Rewrite SOUL. Keep the memoryless approach.",
+     "Rewrite SOUL. Keep the memoryless approach.", True, "ok"),
+    ("history", "Перепиши SOUL либо MEMORY.", "Перепиши SOUL либо MEMORY.", None, "owner_instruction_required"),
+    ("history", "Перепиши SOUL.\nИли MEMORY.", "Перепиши SOUL.\nИли MEMORY.", None, "owner_instruction_required"),
+    ("project", "Rewrite SOUL — (or MEMORY).", "Rewrite SOUL — (or MEMORY).", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL and the entire MEMORY.",
+     "Rewrite SOUL and the entire MEMORY.", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL / MEMORY.", "Rewrite SOUL / MEMORY.", None, "owner_instruction_required"),
+    ("history", "Перепиши SOUL, но не сейчас.", "Перепиши SOUL, но не сейчас.", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL. Do not proceed.", "Rewrite SOUL. Do not proceed.", None, "owner_instruction_required"),
+    ("history", "Rewrite SOUL (or leave it as is).",
+     "Rewrite SOUL (or leave it as is).", None, "owner_instruction_required"),
 ])
 def test_shared_edit_requires_matching_instruction_and_approval(
     desktop, tmp_path, monkeypatch, source, prompt, quote, approval, status,
@@ -165,6 +178,9 @@ def test_shared_edit_requires_matching_instruction_and_approval(
     ("Synthetic current", "Hello", False, None, "owner_instruction_required"),
     ("Synthetic current", "Откати правку в чате. Не восстанавливай SOUL.", False, None, "owner_instruction_required"),
     ("Synthetic current", "Откати SOUL;\nили MEMORY.", False, None, "owner_instruction_required"),
+    ("Synthetic current", "Откати SOUL. Либо MEMORY.", False, None, "owner_instruction_required"),
+    ("Synthetic current", "Restore SOUL and the entire MEMORY.", False, None, "owner_instruction_required"),
+    ("Synthetic current", "Restore SOUL, but not now.", False, None, "owner_instruction_required"),
     ("Synthetic current", "Restore the document SOUL", False, False, "cancelled"),
 ])
 def test_model_revert_requires_complete_current_document_and_exact_preview(

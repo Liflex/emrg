@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import closing
+from importlib.util import find_spec
 import json
 import sqlite3
 import sys
@@ -57,6 +58,8 @@ def test_initiative_controls_and_route_revision(runtime):
 
 def test_self_checks_flow_through_collector_to_status_without_creating_work(runtime, monkeypatch):
     from emrg.fork import self_checks
+    from emrg.fork.native import DesktopServer
+    from emrg.server.daemon import EmrgServer
 
     called = []
 
@@ -82,6 +85,14 @@ def test_self_checks_flow_through_collector_to_status_without_creating_work(runt
 
     monkeypatch.setattr(self_checks, "_persona_revert", regression)
     monkeypatch.setattr(self_checks, "_usage_24h", unavailable)
+    monkeypatch.setattr(DesktopServer, "_maybe_reflect_memory", EmrgServer._maybe_reflect_memory)
+    expected = {
+        ("self_check", "persona_revert", "regression"),
+        ("self_check", "usage_24h", "unavailable"),
+        ("self_check", "reflection_off", "regression"),
+    }
+    if find_spec("emrg.fork.turn_checks") is None:
+        expected.update(("self_check", code, "unavailable") for code in ("cancel_scope", "task_replay"))
 
     async def verify():
         layer = runtime.initiative_runtime
@@ -92,10 +103,7 @@ def test_self_checks_flow_through_collector_to_status_without_creating_work(runt
         await layer.collector
         state = runtime.snapshot()["initiative"]
         rows = state["observations"]
-        assert {(r["component"], r["operation"], r["outcome"]) for r in rows} == {
-            ("self_check", "persona_revert", "regression"),
-            ("self_check", "usage_24h", "unavailable"),
-        }
+        assert {(r["component"], r["operation"], r["outcome"]) for r in rows} == expected
         assert not any(state["jobs"].values())
         layer.collect_after = 0
         await runtime.tick()
@@ -135,6 +143,45 @@ def test_self_check_result_is_discarded_after_disable_and_reenable(runtime, monk
         assert runtime.snapshot()["initiative"]["observations"] == []
 
     asyncio.run(verify())
+
+
+def test_reflection_check_runs_again_after_reopening_the_controller(runtime, monkeypatch):
+    from emrg.fork.native import DesktopServer
+    from emrg.server.daemon import EmrgServer
+
+    async def collect(controller):
+        await controller.tick()
+        await controller.initiative_runtime.collector
+        assert controller.initiative_runtime.self_checks_generation == controller.generation
+
+    assert configure(runtime, mode="local")["status"] == "ok"
+    with monkeypatch.context() as fault:
+        fault.setattr(DesktopServer, "_maybe_reflect_memory", EmrgServer._maybe_reflect_memory)
+        asyncio.run(collect(runtime))
+    original, = [
+        row for row in observations.recent(runtime.root) if row["operation"] == "reflection_off"
+    ]
+    assert original["outcome"] == "regression"
+    runtime.db.close()
+
+    reopened = Runtime(runtime.root, runtime.generation)
+    try:
+        results = []
+        run = reopened.initiative_runtime.self_checks.run
+
+        async def record():
+            result = await run()
+            results.append(result)
+            return result
+
+        monkeypatch.setattr(reopened.initiative_runtime.self_checks, "run", record)
+        asyncio.run(collect(reopened))
+        assert len(results) == 1 and "reflection_off" not in results[0]
+        assert [row for row in observations.recent(reopened.root) if row["operation"] == "reflection_off"] == [
+            original
+        ]
+    finally:
+        reopened.db.close()
 
 
 @pytest.mark.parametrize("change", ["url", "credential"])
@@ -290,7 +337,8 @@ def test_silent_loss_and_repeated_reads_create_synthetic_objectives(runtime, mon
     asyncio.run(verify())
     snapshot = runtime.snapshot()["initiative"]
     assert snapshot["jobs"]["queued"] == 2
-    assert snapshot["observations"][0]["repeats"] == 1
+    read, = [row for row in snapshot["observations"] if row["component"] == "app" and row["operation"] == "read"]
+    assert read["repeats"] == 1
     assert runtime.note_states[note] == "missing"
     assert secret not in repr(snapshot)
     assert secret.encode() not in runtime.initiatives.path.read_bytes()
@@ -1049,7 +1097,7 @@ def test_closed_window_collector_failure_is_visible_and_retryable(runtime, tmp_p
         await runtime.tick()
         await asyncio.wait_for(runtime.initiative_runtime.collector, 10)
         assert runtime.errors == ["observations / unavailable"]
-        launch, = observations.recent(runtime.root)
+        launch, = [row for row in observations.recent(runtime.root) if row["component"] == "launcher"]
         assert (launch["component"], launch["outcome"], launch["episodes"]) == ("launcher", "error", 1)
         assert not runtime.db.execute("SELECT 1 FROM launcher_failures").fetchone()
         assert runtime.handle(dict(op="ping"))["status"] == "ok"
