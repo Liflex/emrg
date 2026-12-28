@@ -1,5 +1,6 @@
 """An explicitly requested repeat, one slot at a time, without catch-up bursts."""
 import json
+from uuid import uuid4
 from .journal import write
 
 
@@ -45,11 +46,16 @@ class UpstreamWatch:
         db.execute("CREATE TABLE IF NOT EXISTS upstream_preferences("
                    "id INTEGER PRIMARY KEY REFERENCES upstream_watch(id) ON DELETE CASCADE,"
                    "hours INTEGER NOT NULL, ai INTEGER NOT NULL)")
+        db.execute("""CREATE TABLE IF NOT EXISTS upstream_comparison(
+                      id INTEGER PRIMARY KEY REFERENCES upstream_watch(id) ON DELETE CASCADE,
+                      ticket TEXT NOT NULL, cid TEXT, version INTEGER, generation INTEGER)""")
         # Remain effective when an older controller clears the selection on rollback.
         db.execute("""CREATE TRIGGER IF NOT EXISTS revoke_upstream_model AFTER DELETE ON choices
                       WHEN OLD.scope='background' BEGIN UPDATE upstream_preferences SET ai=0; END""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS revoke_upstream_watch AFTER DELETE ON upstream_watch
                       BEGIN DELETE FROM upstream_preferences; END""")
+        db.execute("""CREATE TRIGGER IF NOT EXISTS forget_upstream_comparison AFTER DELETE ON choices
+                      WHEN OLD.scope='background' BEGIN DELETE FROM upstream_comparison; END""")
         self.epoch = 0
 
     def current(self):
@@ -67,6 +73,8 @@ class UpstreamWatch:
         if hours is not None and (type(hours) is not int or hours not in (3,6,12,24)):
             raise ValueError("Unsupported interval")
         with write(self.db):
+            if not enabled or ai is False:
+                self.clear_comparison()
             if not enabled:
                 self.db.execute("DELETE FROM upstream_preferences")
                 self.db.execute("DELETE FROM upstream_watch")
@@ -83,8 +91,37 @@ class UpstreamWatch:
 
     def claim(self,now):
         if (due := self.current()) is None or due > now:
-            return False
+            return None
         with write(self.db):
             interval, _ = self.options()
-            return bool(self.db.execute("UPDATE upstream_watch SET due=? WHERE due=?",
-                                        (int(now)+interval*3600,due)).rowcount)
+            if not self.db.execute("UPDATE upstream_watch SET due=? WHERE due=?",
+                                   (int(now)+interval*3600,due)).rowcount:
+                return None
+            # Invalidate the previous result at claim, even if fetching never starts.
+            ticket = uuid4().hex
+            self.db.execute("INSERT OR REPLACE INTO upstream_comparison(id,ticket) VALUES(1,?)", (ticket,))
+            return ticket
+
+    def clear_comparison(self):
+        with write(self.db):
+            self.db.execute("DELETE FROM upstream_comparison")
+
+    def remember_comparison(self, ticket, card, generation):
+        with write(self.db):
+            self.db.execute("UPDATE upstream_comparison SET cid=?,version=?,generation=? WHERE ticket=?",
+                            (card["id"], card["version"], generation, ticket))
+
+    def take_review(self):
+        if not self.options()[1] or not self.db.execute(
+                "SELECT 1 FROM upstream_comparison WHERE cid IS NOT NULL").fetchone():
+            return None
+        with write(self.db):
+            if not self.options()[1]:
+                return None
+            row = self.db.execute("SELECT cid,version,generation FROM upstream_comparison "
+                                  "WHERE cid IS NOT NULL").fetchone()
+            if row:
+                # Consume the slot before dispatch. A failure retries at the next comparison.
+                self.clear_comparison()
+                return (*row, self.epoch)
+        return None

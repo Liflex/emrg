@@ -45,11 +45,10 @@ def common_base(repo, first, second):
 
 
 def build_preview(previous, tip, *, repo, root, active, modules):
-    result = _compare(previous,tip,repo=repo,root=root,active=active,modules=modules)
+    exclusions = _exclusions(previous, repo, active)
+    result = _compare(previous,tip,repo=repo,root=root,active=active,modules=modules,
+                      exclusions=exclusions)
     if result:
-        exclusions = {c["id"]:set(c.get("excluded",[])) |
-                      (set() if c["state"]=="applied" else set(c["paths"]))
-                      for c in previous if c["state"] in RESOLVED}
         result.update(assess(repo,result["start"],tip,exclusions))
         for cid in result["dependencies"]:
             if cid not in result["blocked_by"]:
@@ -58,7 +57,34 @@ def build_preview(previous, tip, *, repo, root, active, modules):
     return result
 
 
-def _compare(previous, tip, *, repo, root, active, modules):
+def _exclusions(previous, repo, active):
+    exclusions = {}
+    for card in previous:
+        if card["state"] not in RESOLVED:
+            continue
+        excluded = set(card.get("excluded", []))
+        if card["state"] != "applied" and not _restored(card, repo, active):
+            excluded.update(card["paths"])
+        exclusions[card["id"]] = excluded
+    return exclusions
+
+
+def _restored(card, repo, active):
+    # A rollback is historical. A recorded installation can be selected again,
+    # and later local commits can descend from it.
+    if card["state"] != "rolled_back" or not card["applications"]:
+        return False
+    installed = (card["bundle"] or {}).get("commit")
+    if not installed:
+        return False
+    try:
+        return installed == active or git(repo, "--no-lazy-fetch", "merge-base",
+                                          commit_id(installed), commit_id(active)) == installed
+    except (ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _compare(previous, tip, *, repo, root, active, modules, exclusions):
     """Detached Git work and startup probes. No access to the controller database."""
     commit_id(tip)
     if any(c["tip"] == tip and c["state"] != "outdated" and
@@ -90,12 +116,7 @@ def _compare(previous, tip, *, repo, root, active, modules):
             elif shared != prior:
                 return history_conflict(repo,active,prior,tip)
         new_paths = set(git(repo,"diff","--no-renames","--name-only",start,tip).splitlines())
-        for c in resolved:
-            excluded = set(c.get("excluded",[]))
-            if c["state"] != "applied":
-                excluded.update(c["paths"])
-            if new_paths.intersection(excluded):
-                blocked.append(c["id"])
+        blocked = [cid for cid, excluded in exclusions.items() if new_paths.intersection(excluded)]
     if start == tip:
         return None
     work = Trees(repo,root).prepare(active,uuid4().hex)

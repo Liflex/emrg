@@ -124,22 +124,110 @@ def test_review_result_not_authority(tmp_path, monkeypatch, change):
     assert "private diagnostic" not in str(rt.snapshot())
 
 
-def test_enable_analysis_after_comparison_no_second_fetch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("restart", [False, True])
+def test_enable_analysis_after_comparison_no_second_fetch(tmp_path, monkeypatch, restart):
+    from emrg.fork.instance import Runtime
+
     rt, calls = setup(tmp_path, monkeypatch)
+    requests = []
+
     async def review(route, data, current):
+        assert current()
+        requests.append(data)
         return "report"
     rt.review_turn = review
 
     async def run():
+        nonlocal rt
+        rt.profiles.select("background", "local", "one")
         rt.handle(dict(op="upstream_daily", enabled=True, hours=3))
         await tick(rt)
         assert len(calls) == 1 and not rt.cards.all()[0].get("agent_review")
-        enable(rt)
+        deadline = rt.watch.current()
+        if restart:
+            rt.db.close()
+            rt = Runtime(tmp_path, 1)
+            rt.review_turn = review
         await tick(rt)
-        assert len(calls) == 1 and rt.cards.all()[0]["agent_review"] == "report"
+        assert not requests
+        assert rt.handle(dict(op="upstream_daily", enabled=True, ai=True))["status"] == "ok"
+        await tick(rt)
+        assert len(calls) == len(requests) == 1 and rt.watch.current() == deadline
+        assert rt.cards.all()[0]["agent_review"] == "report"
+        assert rt.cards.all()[0]["applications"] == 0
         rt.handle(dict(op="upstream_daily", enabled=False))
         rt.handle(dict(op="upstream_daily", enabled=True, hours=3))
         assert not rt.snapshot()["upstream_ai"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("invalidate", ["manual", "fetch_failed", "comment", "revise", "opt_out",
+                                         "clear_model", "generation", "queued_revocation"])
+def test_restart_cannot_review_invalidated_comparison(tmp_path, monkeypatch, invalidate):
+    from emrg.fork.instance import Runtime
+
+    rt, fetches = setup(tmp_path, monkeypatch)
+    rt.profiles.select("background", "local", "one")
+    assert rt.handle(dict(op="upstream_daily", enabled=True, hours=3))["status"] == "ok"
+
+    async def run():
+        nonlocal rt
+        await tick(rt)
+        assert len(fetches) == 1
+        generation = 1
+        card, = rt.cards.all()
+        if invalidate == "manual":
+            await rt.upstream()
+            assert len(fetches) == 2  # A manual comparison of the same tip clears the slot.
+        elif invalidate == "fetch_failed":
+            def unavailable(_):
+                raise OSError("synthetic fetch failure")
+            monkeypatch.setattr("emrg.fork.instance.refresh", unavailable)
+            with rt.db:
+                rt.db.execute("UPDATE upstream_watch SET due=0")
+            await tick(rt)
+            assert rt.upstream_status == "failed"
+        elif invalidate in ("comment", "revise"):
+            assert rt.cards.decide(card["id"], card["rev"], card["version"], invalidate,
+                                   "owner", "new decision") in ("commented", "editing")
+            if invalidate == "revise":
+                rt.cards.review(card["id"], rt.cards.get(card["id"])["version"])
+                assert rt.cards.get(card["id"])["rev"] == 2
+        elif invalidate == "opt_out":
+            assert rt.handle(dict(op="upstream_daily", enabled=True, ai=False))["status"] == "ok"
+        elif invalidate == "clear_model":
+            assert rt.handle(dict(op="select", scope="background", clear=True))["status"] == "ok"
+        elif invalidate == "generation":
+            assert rt.delivery.reload_source(1) == "restoring"
+            generation = 2
+        deadline = rt.watch.current()
+        rt.db.close()
+        rt = Runtime(tmp_path, generation)
+        if invalidate == "generation":
+            rt.ready()
+        if invalidate == "clear_model":
+            rt.profiles.select("background", "local", "one")
+
+        calls = []
+
+        async def review(route, data, current):
+            calls.append(data)
+            return "obsolete"
+
+        rt.review_turn = review
+        assert rt.handle(dict(op="upstream_daily", enabled=True, ai=True))["status"] == "ok"
+        before = len(fetches)
+        if invalidate == "queued_revocation":
+            await rt.tick()  # Take the slot, then revoke before the queued coroutine starts.
+            assert rt.running
+            assert rt.handle(dict(op="upstream_daily", enabled=True, ai=False))["status"] == "ok"
+            assert rt.handle(dict(op="upstream_daily", enabled=True, ai=True))["status"] == "ok"
+        await tick(rt)
+        current = rt.cards.get(card["id"])
+        assert not calls and not current.get("agent_review") and current["applications"] == 0
+        assert len(fetches) == before and rt.watch.current() == deadline
+        rt.db.close()
+
     asyncio.run(run())
 
 

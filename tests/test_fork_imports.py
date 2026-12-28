@@ -1,9 +1,113 @@
+import asyncio
+
+import pytest
+
+from bootstrap.launch import source_checkout
 from tests.test_fork_trees import repository
 from emrg.fork.imports import preview_import, reconcile
 from emrg.fork.cards import Cards
-from emrg.fork.trees import git
+from emrg.fork.feature_log import handle_feature_log
+from emrg.fork.instance import Runtime
+from emrg.fork.trees import Trees, git
 from emrg.fork.state import open_state
 from emrg.fork.journal import Journal
+from tests.test_fork_source import controller
+
+
+@pytest.mark.parametrize("bounces,path,allowed", [
+    (0, "one", True), (1, "one", False), (2, "one", True),
+    (2, "other", True), (2, "skipped", False), (2, "omitted", False),
+])
+def test_next_range_after_restoring_an_applied_upstream(tmp_path, bounces, path, allowed):
+    rt = controller(tmp_path)
+    base = rt.context()["base"]
+    work = Trees(rt.repo, tmp_path / "original").prepare(base, "update")
+
+    def commit(*names):
+        for name in names:
+            file = work / "docs" / (name + ".md")
+            file.parent.mkdir(exist_ok=True)
+            file.write_text(f"{name}: {git(work, 'rev-parse', 'HEAD')}\n", encoding="utf-8")
+            git(work, "add", file)
+        git(work, "commit", "-m", "Update " + ", ".join(names))
+        return git(work, "rev-parse", "HEAD")
+
+    def preview(tip):
+        ctx = rt.context()
+        ctx["active"] = ctx.pop("base")
+        return rt.cards.get(preview_import(rt.db, "upstream", tip, **ctx))
+
+    def decide(card, action, rid=None):
+        return rt.cards.decide(card["id"], card["rev"], card["version"], action,
+                               rid or action + card["id"], comment="LOCAL-PRIVATE")
+
+    def reopen_after_switch():
+        nonlocal rt
+        active = rt.journal.current()
+        source_checkout(rt.repo, active["previous"], active["bundle"], active["generation"])
+        rt.db.close()
+        rt = Runtime(tmp_path, active["generation"])
+        rt.ready()
+        rt.db.close()
+        rt = Runtime(tmp_path, active["generation"])
+        assert git(rt.repo, "rev-parse", "HEAD") == active["bundle"]
+
+    skipped = preview(commit("skipped"))
+    assert decide(skipped, "reject") == "rejected"
+    first = commit("one", "omitted")
+    applied = preview(first)
+    assert rt.cards.decide(applied["id"], applied["rev"], applied["version"],
+                           "condition", "omit-path", comment="omit",
+                           scope={"omit": ["docs/omitted.md"]}) == "checking"
+    asyncio.run(rt.improve(dict(id=applied["id"], kind="condition", operation="omit-path",
+                               paths=applied["paths"], feedback="omit")))
+    applied = rt.cards.get(applied["id"])
+    assert applied["excluded"] == ["docs/omitted.md"] and applied["state"] == "waiting"
+    assert asyncio.run(rt.delivery.transition(applied["id"], 1)) == "restoring"
+    target = rt.journal.current()["bundle"]
+    reopen_after_switch()
+
+    next_tip = commit(path)
+    pending = preview(next_tip) if bounces == 2 and path == "one" else None
+    if pending:
+        assert decide(pending, "accept") == "accepted"
+    for destination in (base, target)[:bounces]:
+        assert asyncio.run(rt.delivery.rollback(destination, rt.generation)) == "restoring"
+        reopen_after_switch()
+    if pending:
+        # A legacy card remains rolled_back after returning. An old receipt
+        # cannot resurrect the separate pending application.
+        assert rt.cards.get(applied["id"])["state"] == "rolled_back"
+        assert decide(pending, "accept") == "accepted"
+        assert decide(pending, "accept", "stale-request") == "stale"
+        assert asyncio.run(rt.delivery.transition(pending["id"], rt.generation)) == "cancelled"
+        assert rt.cards.get(pending["id"])["applications"] == 0
+
+    gen = rt.generation
+    entries = handle_feature_log(rt, dict(desktop=True, window_generation=gen, generation=gen, action="list"))["local"]
+    assert "LOCAL-PRIVATE" not in repr(entries)
+    entry = next(item for item in entries if item["revision"] == target)
+    assert entry["upstream"]["active"] is (bounces != 1)
+    assert entry["status"] == ("reverted" if bounces == 1 else "shipped")
+    assert [event["status"] for event in entry["history"]] == ["shipped"] + ["reverted"] * bool(bounces)
+    assert rt.cards.get(applied["id"])["applications"] == 1
+    assert not (rt.repo / "docs/skipped.md").exists()
+    assert not (rt.repo / "docs/omitted.md").exists()
+    assert (rt.repo / "docs/one.md").exists() is (bounces != 1)
+
+    follow = preview(next_tip)
+    assert follow["start"] == first and not git(rt.repo, "status", "--porcelain")
+    assert follow["checks"]["ok"] is allowed
+    assert (applied["id"] in follow["blocked_by"]) is (bounces == 1 or path == "omitted")
+    if path == "skipped":
+        assert skipped["id"] in follow["blocked_by"]
+    if pending:
+        assert decide(follow, "accept") == "accepted"
+        assert asyncio.run(rt.delivery.transition(follow["id"], rt.generation)) == "restoring"
+        reopen_after_switch()
+        descendant = preview(commit(path))
+        assert descendant["checks"]["ok"] and not descendant["blocked_by"]
+    rt.db.close()
 
 
 def test_consecutive_ranges(tmp_path):

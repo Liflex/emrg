@@ -24,6 +24,7 @@ from .feature_log import handle_feature_log
 from .imports import build_preview, record_preview, refresh, upstream_cards
 from .initiative_runtime import InitiativeRuntime
 from .initiative_switch import read_switch
+from .journal import write
 from .modules import Modules
 from .owner import Rules
 from .persona_context import PersonaCenter, READ_ACTIONS
@@ -66,8 +67,6 @@ class Runtime:
         self.schedule = Schedule(self.db)
         self.watch = UpstreamWatch(self.db)
         self.upstream_status = ""
-        self.last_scheduled_tip = None
-        self.review_pending = False
         self.review_task = None
         self.modules = Modules(self.db,Path(__file__).resolve().parents[2]/"modules",
                                source=bool(cfg.get("source")))
@@ -267,26 +266,30 @@ class Runtime:
                     card.update(state="review",scope=None)
                     self.cards.save(card,"rechecked")
 
-    async def upstream(self, *, scheduled=False):
-        self.last_scheduled_tip = None
-        self.review_pending = False
+    async def upstream(self, *, scheduled=None):
+        if scheduled is None:
+            self.watch.clear_comparison()
+        active = self.journal.current()
         self.upstream_status = "checking"
         tip = await asyncio.to_thread(refresh,self.repo)
         args = self.context()
         args["active"] = args.pop("base")
         previous = upstream_cards(self.cards)
         preview = await asyncio.to_thread(build_preview, previous, tip, **args)
-        stale = args["active"] != self.journal.current()["bundle"] or args["modules"] != self.modules.active()
-        cid = record_preview(self.cards, preview, previous, stale=stale)
-        if cid:
-            self.upstream_status = "stale" if self.cards.get(cid)["state"]=="outdated" else "new"
-        else:
-            self.upstream_status = "unchanged"
-        if scheduled and self.watch.current() is not None and not stale:
-            self.last_scheduled_tip = tip
-            self.review_pending = False
-            if self.watch.options()[1]:
-                await review(self, tip)
+        with write(self.db):
+            stale = (active != self.journal.current() or active["phase"] != "running"
+                     or args["modules"] != self.modules.active()
+                     or upstream_cards(self.cards) != previous)
+            cid = record_preview(self.cards, preview, previous, stale=stale)
+            self.upstream_status = "stale" if stale else ("new" if cid else "unchanged")
+            if scheduled and not stale:
+                # An unchanged public tip can retry a failed review on the next slot.
+                card = self.cards.get(cid) if cid else next(
+                    (c for c in previous if c["tip"] == tip and c["state"] != "outdated"), None)
+                if card:
+                    self.watch.remember_comparison(scheduled, card, active["generation"])
+        if scheduled and (selection := self.watch.take_review()):
+            await review(self, selection)
 
     def cancel_stale_review(self):
         self.initiative_runtime.refresh()
@@ -487,7 +490,7 @@ class Runtime:
             if r.get("clear") is True:
                 self.profiles.clear(r["scope"])
                 if r["scope"] == "background":
-                    self.review_pending = False
+                    self.watch.clear_comparison()
             else:
                 self.profiles.select(r["scope"],r["provider"],r["model"],r.get("effort",""))
             self.cancel_stale_review()
@@ -507,11 +510,6 @@ class Runtime:
                         return dict(status="needs_model")
             self.watch.enable(r["enabled"],time.time(),hours=r.get("hours"),ai=r.get("ai"))
             self.cancel_stale_review()
-            if not r["enabled"]:
-                self.last_scheduled_tip = None
-                self.review_pending = False
-            elif "ai" in r:
-                self.review_pending = bool(r["ai"] and self.last_scheduled_tip)
         elif op == "upstream":
             if "upstream" in self.activity.live.values() or self.activity.draining:
                 return dict(status="busy")
@@ -608,12 +606,11 @@ class Runtime:
             self.initiative_runtime.refresh(busy=True)
             return result
         self.activity.resume()
-        if not self.activity.live and self.watch.claim(time.time()):
-            self.spawn("upstream",lambda:self.upstream(scheduled=True))
-        elif not self.activity.live and self.review_pending:
-            self.review_pending = False
-            tip = self.last_scheduled_tip
-            self.spawn("upstream", lambda:review(self, tip))
+        if not self.activity.live:
+            if ticket := self.watch.claim(time.time()):
+                self.spawn("upstream",lambda:self.upstream(scheduled=ticket))
+            elif selection := self.watch.take_review():
+                self.spawn("upstream", lambda:review(self, selection))
         if not self.activity.live and self.db.execute(
                 "SELECT 1 FROM choices WHERE scope='background'").fetchone():
             scheduled = self.schedule.due(time.time())

@@ -2,7 +2,7 @@
 import asyncio
 import json
 
-from .imports import common_base, upstream_cards
+from .imports import common_base
 from .journal import write
 from .routes import resolve
 from .trees import git, commit_id
@@ -51,13 +51,15 @@ def public_input(repo, card, context_window):
     return json.dumps(data, ensure_ascii=False), partial
 
 
-def eligible(rt, card, epoch):
+def eligible(rt, card, epoch, generation):
+    active = rt.journal.current()
     return (rt.watch.epoch == epoch and rt.watch.options()[1]
+            and active["phase"] == "running" and active["generation"] == generation == rt.generation
             and not rt.activity.draining and not rt.pending_switch
             and card["state"] == "review"
             and (card["rev"] == 1 or (card["rev"] == 2 and card.get("policy_preview")))
             and not card.get("agent_review") and "history_changed" not in card.get("conflicts", [])
-            and card["base"] == rt.journal.current()["bundle"]
+            and card["base"] == active["bundle"]
             and not ({"base_changed", "decisions_changed", "modules_changed"} & set(card["blockers"]))
             and rt.cards.get(card["id"]) == card and rt.cards.current_import(card))
 
@@ -105,11 +107,14 @@ class ReviewClient:
         await self.client.close()
 
 
-async def review(rt, tip):
-    epoch = rt.watch.epoch
-    card = next((c for c in upstream_cards(rt.cards)
-                 if c["tip"] == tip and eligible(rt, c, epoch)), None)
-    if not card:
+async def review(rt, selection):
+    cid, version, generation, epoch = selection
+    try:
+        card = rt.cards.get(cid)
+    except ValueError:
+        return
+    if card["source"] != "upstream" or card["version"] != version or not eligible(
+            rt, card, epoch, generation):
         return
     try:
         route = resolve(rt.profiles, "background")
@@ -119,7 +124,7 @@ async def review(rt, tip):
     rt.upstream_status = "reviewing"
     try:
         def current():
-            if not eligible(rt, card, epoch):
+            if not eligible(rt, card, epoch, generation):
                 return False
             try:
                 return resolve(rt.profiles, "background") == route
