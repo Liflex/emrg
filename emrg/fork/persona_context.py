@@ -57,9 +57,21 @@ _OWNER_DOCUMENT_TARGET = re.compile(
     re.IGNORECASE,
 )
 _ALTERNATIVE_TARGET = re.compile(r"[^\w/]*(?:(?:or|или|либо)\b|/)", re.IGNORECASE)
+_LEAVE_UNCHANGED = (
+    r"(?:оставь\s+(?:(?:вс[её]|это|его)\s+)?как\s+есть|"
+    r"(?:leave|keep)\s+(?:it\s+)?(?:as\s+is|unchanged))(?=\s*(?:$|[.,;:!?)]))"
+)
+_ALTERNATIVE_OUTCOME = re.compile(
+    rf"[^\w]*\w.*?\b(?:or|или|либо)\s+(?:{_LEAVE_UNCHANGED}|"
+    r"не\s+(?:надо|нужно|переписывай|откатывай)|"
+    r"(?:do\s+not|don['’]t)(?=\s*(?:$|[.!?;)])))\b",
+    re.IGNORECASE | re.DOTALL,
+)
 _OWNER_WITHDRAWAL = re.compile(
     r"(?:^|[\r\n.,;:!?—–(])[^\S\r\n]*(?:(?:но|только|but|however)\s+)?"
     r"(?:не\s+(?:сейчас|надо|нужно|делай|трогай)|пока\s+не|отмена|отмени|"
+    rf"отбой|(?:я\s+)?передумала?|i\s+changed\s+my\s+mind|{_LEAVE_UNCHANGED}|"
+    r"(?:стоп|stop)(?=\s*(?:$|[.,;:!?)]))|"
     r"не\s+(?:меняй|изменяй|правь|переписывай|обновляй|заменяй|откатывай|восстанавливай)"
     r"(?:\s+(?:его|это|документ|ничего)|(?=\s*(?:$|[.!?;])))|"
     r"not\s+(?:now|yet)|never\s+mind|cancel|"
@@ -82,7 +94,8 @@ def _owner_instruction(prompt, quote, instruction, document=None):
     tail = command[target.end():]
     return (_OWNER_DOCUMENT.search(tail) is None
             and _ALTERNATIVE_TARGET.match(tail) is None
-            and _OWNER_WITHDRAWAL.search(tail) is None)
+            and _OWNER_WITHDRAWAL.search(tail) is None
+            and _ALTERNATIVE_OUTCOME.match(tail) is None)
 
 
 def _json(value):

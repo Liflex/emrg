@@ -4,9 +4,39 @@ import json
 
 import pytest
 
+from emrg.fork.self_checks import _persona_decision
 from emrg.fork.state import bind
 from emrg.protocol import TaskRequest
 from tests.test_fork_persona_context import decision, desktop, event, stand
+
+
+@pytest.mark.parametrize(("prompt", "revert", "admitted"), [
+    pytest.param("Перепиши SOUL.", False, True, id="direct-edit"),
+    pytest.param("Перепиши SOUL: сократи текст.", False, True, id="described-edit"),
+    pytest.param("Откати SOUL.", True, True, id="direct-revert"),
+    pytest.param("Перепиши SOUL кратко или оставь как есть.", False, False, id="alternative-ru"),
+    pytest.param("Откати SOUL. Стоп, я передумал.", True, False, id="revert-stop"),
+    pytest.param("Перепиши SOUL (отбой).", False, False, id="parenthetical-cancellation"),
+    pytest.param("Перепиши SOUL. Хотя нет, не надо.", False, False, id="explicit-refusal"),
+    pytest.param("Перепиши SOUL — передумал, оставь как есть.", False, False, id="changed-mind-ru"),
+    pytest.param("Rewrite SOUL. Stop, I changed my mind.", False, False, id="changed-mind-en"),
+    pytest.param("Rewrite SOUL briefly or leave it as is.", False, False, id="alternative-en"),
+    pytest.param("Перепиши SOUL, но не сейчас.", False, False, id="withdrawal-now"),
+    pytest.param("Rewrite SOUL. Keep the memoryless approach.", False, True, id="exact-document"),
+    pytest.param("Rewrite SOUL: use two short paragraphs or bullet points.", False, True, id="free-description"),
+    pytest.param("Перепиши SOUL: оставь как есть первый абзац, сократи остальные.",
+                 False, True, id="partial-preservation"),
+    pytest.param("Rewrite SOUL briefly or don't.", False, False, id="alternative-refusal"),
+    pytest.param("Réécris SOUL.", False, False, id="unsupported-imperative"),
+])
+def test_frozen_persona_instruction_reaches_approval_only_when_direct(prompt, revert, admitted):
+    status, writes, reads, approvals = asyncio.run(_persona_decision(
+        history=True, revert=revert, prompt=prompt, quote=prompt,
+    ))
+    assert status == ("cancelled" if admitted else "owner_instruction_required")
+    assert writes == []
+    assert reads == ([True] if admitted and revert else [])
+    assert len(approvals) == int(admitted)
 
 
 def persona_map(body):
