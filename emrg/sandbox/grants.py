@@ -114,7 +114,7 @@ ENFORCED_KINDS: dict[str, tuple[str, ...]] = {
     "other": (GRANT_DIRECTORY, GRANT_FILE),
 }
 
-#: The default manifest: what is writable in every session without a command.
+#: The original CLI's default manifest: writable extras without a command.
 #:
 #: Host-requested (rant 2026-10-22T20:12:00), and laid out per platform because
 #: the locations genuinely differ. ``lark-cli`` renews its user identity by
@@ -341,6 +341,13 @@ def _covers_protected_state(target: str) -> bool:
     return protected_hit(os.path.realpath(target), as_directory=True) is not None
 
 
+def _manifest_entries(platform: str | None) -> tuple[tuple[str, str], ...]:
+    # Fork mode skips inherited compatibility targets before expanding or probing them.
+    if os.environ.get("EMRG_FORK_HOME"):
+        return ()
+    return DEFAULT_MANIFEST.get(platform_family(platform), ())
+
+
 def default_grants(platform: str | None = None) -> list[RootGrant]:
     """The manifest's entries for this platform, as grants that really apply here.
 
@@ -367,11 +374,10 @@ def default_grants(platform: str | None = None) -> list[RootGrant]:
     decision D5 deleted.
 
     :param platform: the platform to read; defaults to ``sys.platform``.
-    :returns: the manifest's grants that exist on this host, in table order.
+    :returns: existing grants in table order, or an empty list in fork mode.
     """
-    family = platform_family(platform)
     out: list[RootGrant] = []
-    for kind, spelling in DEFAULT_MANIFEST.get(family, ()):
+    for kind, spelling in _manifest_entries(platform):
         target = os.path.expandvars(os.path.expanduser(spelling))
         if kind == GRANT_REGISTRY:
             # Imported here rather than at module scope: the registry predicate is
@@ -405,10 +411,9 @@ def manifest_targets(platform: str | None = None) -> list[str]:
     directory being present at the instant they ask.
 
     :param platform: the platform to read; defaults to ``sys.platform``.
-    :returns: the expanded targets, in table order.
+    :returns: expanded targets in table order, or an empty list in fork mode.
     """
-    family = platform_family(platform)
     return [
         os.path.expandvars(os.path.expanduser(spelling))
-        for _kind, spelling in DEFAULT_MANIFEST.get(family, ())
+        for _kind, spelling in _manifest_entries(platform)
     ]
