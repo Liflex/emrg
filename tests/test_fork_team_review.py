@@ -117,7 +117,9 @@ def test_native_team_uses_two_read_only_sessions_and_does_not_repeat(desktop, mo
             assert all(f"Отдельное заключение {model}" in answer for model in (SOL, ASTRA))
             assert str(parent.cwd) not in answer and "sub-team-chat" not in answer
             submit(ui, parent, "team-one")
-            assert "уже был доставлен" in await completed(ui, parent, "team-one")
+            ui.incoming.put_nowait(dict(type="ping"))
+            await ui.wait_frame(lambda frame: "uptime_seconds" in frame)
+            assert sum(f.get("done") is True and f.get("request_id") == "team-one" for f in ui.frames) == 1
         finally:
             ui.incoming.put_nowait(None)
             await transport

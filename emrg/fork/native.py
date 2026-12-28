@@ -17,7 +17,7 @@ from emrg.server.daemon import CONFIG_SERVICE_MESSAGE_TYPES, EmrgServer, default
 from emrg.server.llm import CONTENT_FILTER_ERROR
 from emrg.server.model_scope import ModelChoice
 from emrg.server.tool_types import ToolResult
-from emrg.session import Session
+from emrg.session import Session, is_safe_session_id, session_dir
 from emrg.tools.glob_tool import GlobTool
 from emrg.tools.grep_tool import GrepTool
 from .intake import previous_proposal, standalone as standalone_note
@@ -25,7 +25,10 @@ from .owner import Chat, OwnerTool, Rules, instructions, standalone, turn
 from .owner_skills import team_brief, team_reviewers
 from .persona_context import PRIVATE_REPLY, PersonaClient, private_turn
 from .routes import delegation_pool, resolve
-from .team_review import FAILED, NO_HERDR, ROUTE_CHANGED, ReviewDenied, ReviewerClient, ReviewRequest, ReviewTurnClient
+from .team_review import (
+    FAILED, NO_HERDR, OUTCOMES, ROUTE_CHANGED, ReviewDenied, ReviewerClient, ReviewJournal,
+    ReviewRequest, ReviewTurnClient, report_digest,
+)
 
 
 _binding = ContextVar("native_turn", default=None)
@@ -122,6 +125,9 @@ class DesktopServer(EmrgServer):
         self._hold = None
         self._approval_queue = asyncio.Lock()
         self._owner_connections = {}
+        self._team_journal = ReviewJournal(runtime.db)
+        self._team_live = {}
+        self._team_sent = {}
         for name in list(self.tools.names):
             if name in {"read", "write", "edit", "grep", "glob"}:
                 self.tools.register(ProjectTool(self.tools.get(name), runtime))
@@ -196,11 +202,15 @@ class DesktopServer(EmrgServer):
         return protected
 
     async def _inject_pending_messages(self, session, messages):
+        if isinstance(self.llm, ReviewTurnClient):
+            return 0, False
         if private_turn.get() is not None:
             return 0, False
         return await super()._inject_pending_messages(session, messages)
 
     def _maybe_reflect_memory(self, *args, **kwargs):
+        if isinstance(self.llm, ReviewTurnClient):
+            return
         # The upstream reflection loop dispatches tools outside the chat permission checks.
         binding = _binding.get()
         if (_scheduled.get() or _delegated.get() or private_turn.get() is not None
@@ -272,6 +282,13 @@ class DesktopServer(EmrgServer):
         return None
 
     async def _send(self, ws, data):
+        if "_team_scope" in data:
+            data = dict(data)
+            key = (data.pop("_team_scope"), data["request_id"])
+            sent = self._team_sent.setdefault(ws, set())
+            if key in sent:
+                return False
+            sent.add(key)
         private = private_turn.get()
         delivered_at = None
         if (private is not None and data.get("session_id") == private.chat.sid
@@ -302,6 +319,7 @@ class DesktopServer(EmrgServer):
         try:
             await super()._handle_client(ws)
         finally:
+            self._team_sent.pop(ws, None)
             center = getattr(self.runtime, "persona", None)
             if center is not None:
                 center.forget_connection(ws)
@@ -310,6 +328,23 @@ class DesktopServer(EmrgServer):
                     self._owner_connections.pop(key, None)
 
     async def _broadcast(self, session_id, data):
+        client = self.llm
+        if (isinstance(client, ReviewTurnClient) and data.get("done")
+                and data.get("request_id") == client.key[1] and private_turn.get() is None):
+            receipt = self._team_journal.get(*client.key)
+            if receipt is not None:
+                if receipt["state"] == "cancel_pending":
+                    outcome = "cancelled"
+                elif (receipt["state"] == "ready" and data.get("timestamp")
+                      and report_digest(data.get("content") or "") == receipt["digest"]):
+                    outcome = "complete"
+                    self._team_journal.settle(*client.key, "complete")
+                else:
+                    outcome = "interrupted"
+                    self._team_journal.interrupt(*client.key)
+                data = dict(data, _team_scope=client.key[0], team_outcome=outcome)
+                if outcome != "complete":
+                    data.update(content=OUTCOMES[outcome], cancelled=True)
         if private_turn.get() is not None and data.get("delta") and data.get("content") == PRIVATE_REPLY:
             return
         episode = _read_episode.get()
@@ -536,22 +571,27 @@ class DesktopServer(EmrgServer):
                             sandbox=req.sandbox, team=team)
                 turn.set(chat)
                 if team is not None:
-                    # Check past the inbox's normal bounded replay window as well.
-                    replayed = bool(req.id) and any(
-                        row.get("role") == "user" and row.get("request_id") == req.id
-                        for row in session._read_history()
-                    )
+                    key = (str(session.dir_path.resolve()), req.id)
+                    replayed = bool(req.id) and self._team_user_record(session, req.id)
 
                     async def run_team():
                         if private_turn.get() is not None:
                             return f"AI TEAM доступна только из открытого обычного чата владельца.\n\n{NO_HERDR}"
                         if replayed:
-                            return f"Этот запрос AI TEAM уже был доставлен.\n\n{NO_HERDR}"
+                            return OUTCOMES["unknown"]
                         if not req.id or remembered not in self._all_connections:
                             return f"AI TEAM требует нового сообщения из открытого чата владельца.\n\n{NO_HERDR}"
-                        return await team.report(chat, req, self._run_subagent_tool)
+                        if not self._team_journal.begin(*key):
+                            return OUTCOMES["unknown"]
 
-                    client = ReviewTurnClient(client, run_team)
+                        def checkpoint(role, finding):
+                            self._team_journal.checkpoint(*key, role, finding)
+
+                        report = await team.report(chat, req, self._run_subagent_tool, checkpoint)
+                        self._team_journal.ready(*key, report)
+                        return report
+
+                    client = ReviewTurnClient(client, run_team, key)
                     _binding.set((route, client))
                     req.tools = []
                 if getattr(getattr(self.runtime, "initiative_runtime", None), "observing", False):
@@ -561,6 +601,9 @@ class DesktopServer(EmrgServer):
             elif req.tools is not None:
                 req.tools = [name for name in req.tools if name != "emrg_local"]
             task = super()._start_turn(session, req, ws)
+            if isinstance(client, ReviewTurnClient):
+                self._team_live[client.key] = task
+                task.add_done_callback(lambda _: self._team_live.pop(client.key, None))
         except BaseException:
             activity.leave(ticket)
             asyncio.create_task(client.close())
@@ -667,9 +710,79 @@ class DesktopServer(EmrgServer):
         else:
             await self._send(ws, dict(type="model_set", model=model_name))
 
+    @staticmethod
+    def _team_user_record(session, request_id):
+        return any(row.get("role") == "user" and row.get("request_id") == request_id
+                   for row in session.read_transcript())
+
+    def _recover_team(self, scope, session):
+        if self._session_busy.get(session.session_id) or not self._team_journal.pending(scope):
+            return {}
+        center = getattr(self.runtime, "persona", None)
+        if center and center.is_enabled():
+            return {}
+        return self._team_journal.recover(scope, session, resolve_client_tier(session) == "read-only")
+
+    async def _admit_team_frame(self, kind, sid, data, ws):
+        if kind == "cancel":
+            # The daemon also supports a sessionless cancel from the current view.
+            if not sid:
+                sid = next((name for name, subs in self._session_subscribers.items() if ws in subs), "")
+            task = self._session_turn_task.get(sid)
+            for key, active in self._team_live.items():
+                if task is active and not active.done():
+                    self._team_journal.settle(*key, "cancel_pending")
+                    break
+            return True
+        cwd = data.get("cwd")
+        if (kind not in {"task", "resume_session", "list_history"}
+                or not isinstance(cwd, str) or not cwd or not is_safe_session_id(sid) or sid.startswith("sub-")):
+            return True
+        rid = data.get("id")
+        if kind == "task" and (not isinstance(rid, str) or not rid):
+            return True
+        try:
+            scope = str(session_dir(Path(cwd), sid).resolve())
+        except (OSError, RuntimeError, ValueError):
+            return True
+        key = (scope, rid)
+        if kind == "task" and key in self._team_live:
+            return False
+        row = self._team_journal.get(*key) if kind == "task" else None
+        prompt = data.get("prompt")
+        if kind == "task" and row is None and (not isinstance(prompt, str) or team_brief(prompt) is None):
+            return True
+        if kind != "task" and not self._team_journal.pending(scope):
+            return True
+        canonical = self._canonical_session_cwd(sid)
+        if canonical is None or Path(cwd).resolve() != Path(canonical):
+            return row is None
+        session = Session.load(sid, Path(canonical))
+        recovered = self._recover_team(scope, session)
+        if kind != "task":
+            return True
+        if row is not None:
+            state = self._team_journal.get(*key)["state"]
+            outcome = {"running": "interrupted", "ready": "interrupted", "interrupt_pending": "interrupted",
+                       "cancel_pending": "cancelled"}.get(state, state)
+        elif self._team_user_record(session, rid):
+            # Older history has no trustworthy association between request and answer.
+            outcome = "unknown"
+        else:
+            return True
+        if key not in self._team_sent.get(ws, ()):
+            content, stamp = recovered.get(rid, (OUTCOMES[outcome], None))
+            await self._send(ws, dict(request_id=rid, session_id=sid, content=content, delta=True, done=False))
+            await self._send(ws, dict(request_id=rid, session_id=sid, content=content, timestamp=stamp,
+                                      done=True, delta=False, cancelled=outcome != "complete",
+                                      _team_scope=scope, team_outcome=outcome))
+        return False
+
     async def _desktop_admit(self, data, ws):
         kind = data.get("type")
         sid = data.get("session_id") or ""
+        if not await self._admit_team_frame(kind, sid, data, ws):
+            return False
         if self.runtime.activity.draining and kind in {"task", "compact", "terminal_open"}:
             await self._send(ws, dict(error="Обновление EMRG. Повторите после переключения.", session_id=sid))
             return False
