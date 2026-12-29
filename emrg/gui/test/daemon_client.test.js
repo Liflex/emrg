@@ -1304,6 +1304,34 @@ test("命令-响应配对（G93）：list_sessions → sessions_list resolve", a
   assert.strictEqual(res.sessions.length, 1);
 });
 
+test("a typed clear failure rejects its own command and a retry can succeed", async (t) => {
+  const originalForkHome = process.env.EMRG_FORK_HOME;
+  const forkHome = fs.mkdtempSync(path.join(tmpHome, "fork-"));
+  process.env.EMRG_FORK_HOME = forkHome;
+  t.after(() => {
+    if (originalForkHome === undefined) delete process.env.EMRG_FORK_HOME;
+    else process.env.EMRG_FORK_HOME = originalForkHome;
+  });
+  fs.writeFileSync(path.join(forkHome, "desktop.json"), JSON.stringify({
+    port: 56131, token: "seekrit-token", generation: 1,
+  }));
+  const client = new DaemonClient();
+  await connectClient(client);
+  const payload = { session_id: "s1", cwd: tmpHome };
+  const error = "Could not update the session archive. Try clearing again.";
+  const failed = assert.rejects(client.sendCommandAndWait("clear_session", payload, 2000), { message: error });
+  currentMockWs.emit("message", Buffer.from(JSON.stringify({
+    type: "clear_result", session_id: "s1", ok: false, error,
+  })));
+  await failed;
+
+  const retried = client.sendCommandAndWait("clear_session", payload, 2000);
+  currentMockWs.emit("message", Buffer.from(JSON.stringify({
+    type: "clear_result", session_id: "s1", ok: true,
+  })));
+  assert.deepStrictEqual(await retried, { type: "clear_result", session_id: "s1", ok: true });
+});
+
 test("RESPONSE_TYPES 映射表与 daemon 命令名一致（修正 clear/rename/trigger + 补 rewind/read_memory）", async () => {
   const client = new DaemonClient();
   await connectClient(client);

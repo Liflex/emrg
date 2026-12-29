@@ -104,6 +104,23 @@ When the user selects read-only, the renderer must establish that choice as
 the effective sandbox before sending. This applies to the first message of a
 new chat as well. See [starting a chat](chat-start.md).
 
+### Явная очистка чата
+
+`Session.clear` записывает отметку `history_drop` под блокировкой записи истории
+до её замены и удаления файла очереди. Если дневной архив не принимает отметку,
+демон возвращает вызывающему окну `clear_result` с `ok: false` и фиксированным текстом
+без пути, содержимого и подробностей системной ошибки. Живая история, очередь,
+метаданные и квитанции ожидающих запросов сохраняются. Окно показывает сообщение
+на выбранном языке и позволяет повторить `/clear`. При успехе демон завершает
+ожидающие запросы и рассылает обновление очереди. В окне очистка отображается
+после подтверждения демона.
+
+[Интеграционный тест](../tests/test_fork_clear_history.py) вызывает штатный обработчик
+DesktopServer с блокировкой записи на Windows и с отказом непосредственно при
+записи. В каждом случае он сверяет файлы и квитанции, повторяет команду после
+снятия отказа и открывает сеанс через новый экземпляр сервера. Запись отметки
+и замена живой истории остаются отдельными операциями.
+
 <a id="managed-codex"></a>
 
 ## Composer model choices
@@ -281,6 +298,7 @@ to cover receipt admission, queue delivery and access ceilings.
 `Session.rewind_to` с архивом в памяти для проверки усечения и сохранения сводок.
 Отдельный тест на синтетических файлах проверяет два отката, промежуточную компактацию
 и повторное открытие сеанса. Восстановление метаданных по-прежнему не читает архивы.
+
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. Find the named function in the reported source. The line hint is

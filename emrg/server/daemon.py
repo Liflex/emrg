@@ -119,6 +119,7 @@ from emrg.protocol import (
     new_task_id,
 )
 from emrg.session import (
+    ClearHistoryError,
     Session,
     _REWIND_DESCRIPTOR_LIMIT,
     is_safe_session_id,
@@ -4899,7 +4900,16 @@ class EmrgServer:
             session = self._get_or_create_session(session_id, Path(cwd))
             # Clearing makes the old letters void: the inbox file goes with the history.
             dropped = len(self._inbox_queue(session))
-            session.clear()
+            try:
+                session.clear()
+            except ClearHistoryError as exc:
+                await self._send(ws, {
+                    "type": "clear_result",
+                    "session_id": session_id,
+                    "ok": False,
+                    "error": str(exc),
+                })
+                return
             after_clear = getattr(self, "_after_inbox_clear", None)
             if after_clear:
                 await after_clear(session)

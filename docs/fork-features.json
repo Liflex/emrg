@@ -407,6 +407,28 @@
       }
     },
     {
+      "id": "retryable-chat-clear",
+      "origin": "fork",
+      "area": "core",
+      "text": {
+        "ru": {
+          "title": "Повтор очистки чата при ошибке архива",
+          "summary": "Если не удалось записать отметку в архив, чат и очередь сохраняются. Окно сообщает об ошибке и предлагает повторить /clear.",
+          "verify": "На синтетическом стенде заблокируйте запись в дневной архив. Выполните /clear, проверьте сообщение и сохранность очереди и истории. Снимите блокировку, повторите команду и откройте чат снова."
+        },
+        "en": {
+          "title": "Retry chat clearing after an archive error",
+          "summary": "If the archive cannot record the clear marker, the chat and its queue are preserved. The window shows an error and asks you to retry /clear.",
+          "verify": "Block writes to the daily archive in a synthetic setup. Run /clear and check that the error appears and the queue and history are preserved. Release the lock, retry and reopen the chat."
+        },
+        "zh": {
+          "title": "归档写入失败后重试清空对话",
+          "summary": "归档无法写入清空标记时，对话和队列会保留。窗口会显示错误并提示重试 /clear。",
+          "verify": "在合成测试环境中阻止写入每日归档。执行 /clear，确认显示错误且队列与历史记录仍在。解除锁定后重试，再重新打开对话。"
+        }
+      }
+    },
+    {
       "id": "desktop-runtime-behavior-gate",
       "origin": "fork",
       "area": "core",

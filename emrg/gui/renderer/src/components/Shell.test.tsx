@@ -846,6 +846,39 @@ describe("Shell (Batch 5 slice 3 chat wiring)", () => {
     await waitFor(() => expect(screen.getByText("Current conversation cleared.")).toBeInTheDocument());
   });
 
+  it("/clear reports a failed archive write in the default Liflex locale and can retry", async () => {
+    const m = mockEmrg();
+    m.clearSession.mockRejectedValueOnce(new Error("synthetic IPC diagnostic"));
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({ status: "offline" }) });
+    const savedLocale = localStorage.getItem("emrg.locale");
+    localStorage.removeItem("emrg.locale");
+    try {
+      render(<I18nProvider><DaemonBridgeProvider><Shell /></DaemonBridgeProvider></I18nProvider>);
+      await waitFor(() => expect(m.onEvent).toHaveBeenCalledTimes(1));
+      act(() => m.emit(openSessionsFrame([{ sid: "s1", title: "Тестовый чат" }], "s1")));
+      await screen.findByTestId("open-session-item");
+      act(() => m.emit(deltaFrame("s1", "Старое сообщение")));
+      expect(await screen.findByText("Старое сообщение")).toBeInTheDocument();
+
+      await typeIntoComposer("/clear");
+      fireEvent.click(screen.getByTestId("composer-send"));
+      expect(await screen.findByText("Не удалось очистить чат. Повторите /clear.")).toBeInTheDocument();
+      expect(screen.getByText("Старое сообщение")).toBeInTheDocument();
+      expect(screen.queryByText("Текущий чат очищен.")).not.toBeInTheDocument();
+      expect(screen.queryByText(/synthetic IPC diagnostic/)).not.toBeInTheDocument();
+
+      await typeIntoComposer("/clear");
+      fireEvent.click(screen.getByTestId("composer-send"));
+      expect(await screen.findByText("Текущий чат очищен.")).toBeInTheDocument();
+      expect(screen.queryByText("Старое сообщение")).not.toBeInTheDocument();
+      expect(m.clearSession.mock.calls).toEqual([[{ sessionId: "s1" }], [{ sessionId: "s1" }]]);
+    } finally {
+      if (savedLocale === null) localStorage.removeItem("emrg.locale");
+      else localStorage.setItem("emrg.locale", savedLocale);
+      vi.unstubAllGlobals();
+    }
+  });
+
   // ── Batch 5 slice 5：workspace 视图切换（vanilla switchView 语义） ──
 
   it("默认 sessions 视图：显示会话区（transcript/composer），不显示面板", async () => {

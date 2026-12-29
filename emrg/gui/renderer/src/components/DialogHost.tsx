@@ -442,7 +442,16 @@ export const DialogHost = forwardRef<DialogHostHandle, DialogHostProps>(function
     switch (cmd) {
       case "/clear":
         if (!needSession()) return;
-        if (b) await b.clearSession({ sessionId: sid as string });
+        if (!b) {
+          transcript.addSystemMessage(t("app.clearFailed"), sid);
+          break;
+        }
+        try {
+          await b.clearSession({ sessionId: sid as string });
+        } catch {
+          transcript.addSystemMessage(t("app.clearFailed"), sid);
+          break;
+        }
         transcript.clear(sid);
         transcript.addSystemMessage(t("app.cleared"), sid);
         break;

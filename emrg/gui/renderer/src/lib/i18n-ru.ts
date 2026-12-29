@@ -942,6 +942,7 @@ export const RU_DICT: Record<string, string> = {
   "app.noImprovements": "Улучшений пока нет. Предложите первое с помощью /rant",
   "app.cmdUnknown": "Команда {cmd} не найдена. Введите /, чтобы увидеть список.",
   "app.cleared": "Текущий чат очищен.",
+  "app.clearFailed": "Не удалось очистить чат. Повторите /clear.",
   "app.compacted": "История чата сжата.",
   "app.nothingToCompact": "Сжимать нечего.",
   "app.compactFailed": "Не удалось сжать историю ({msg})",
