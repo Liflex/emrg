@@ -774,6 +774,10 @@ class SessionMetadataError(OSError):
     """The session metadata could not be safely read or committed."""
 
 
+class ClearHistoryError(OSError):
+    """The archive rejected the clear marker before live history was reset."""
+
+
 # Two Session objects in this process can refer to the same file. Keep the
 # read/merge/replace together so an append cannot restore a previous setting.
 _META_WRITE_LOCK = threading.Lock()
@@ -2415,9 +2419,9 @@ class Session:
         other order leaves removed content coming back in the interface, which is the
         failure this exists to prevent: a content removal that leaks.
 
-        A marker that cannot be written is logged, not raised. The removal it describes is
-        still the caller's decision, and refusing it would leave the content in the file
-        the model reads.
+        Clear requires the cutoff marker and fails before replacing live history if the
+        marker cannot be written. Selective removal still logs archive errors and removes
+        the selected records from the model's context.
         """
         digests = set()
         for record in records:
@@ -2443,7 +2447,11 @@ class Session:
             _refuse_a_non_regular_subject(path, io_path=io_path)
             with open(io_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(marker, ensure_ascii=False) + "\n")
-        except (OSError, NotARegularFile) as exc:
+        except OSError as exc:
+            if before is not None:
+                raise ClearHistoryError(
+                    "Could not update the session archive. Try clearing again."
+                ) from None
             logger.warning(
                 "session %s: cannot record %d dropped record(s) in %s: %s",
                 self.session_id, len(digests), path.name, exc,
@@ -2643,8 +2651,8 @@ class Session:
     def clear(self) -> None:
         """Clear the session's message history, keeping metadata intact.
 
-        Writes an empty history.jsonl file, resets message_count to 0,
-        and creates a system note about the reset.
+        Record the archive cutoff before resetting history or discarding queued prompts.
+        Raise ClearHistoryError if the archive cannot record the cutoff.
         """
         now = datetime.now().isoformat()
         previous = self._history_meta_for_rewrite()
