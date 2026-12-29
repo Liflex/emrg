@@ -64,13 +64,16 @@ each open session. The session index points to private storage. Its metadata rec
 the actual working directory. File attachments use the same path resolver as Python.
 
 Session metadata is staged in the same directory and atomically replaced after
-checking the existing file. Ordinary saves preserve persisted settings, including
-the sandbox tier, even when the caller holds an older session object. Invalid,
-unreadable or linked metadata blocks settings changes and can block reopening a
-session. An already open session still appends history and logs a generic warning
-if its metadata update fails. No repair is attempted. The write lock covers one
-process. The file checks assume a stable session directory and do not provide
-cross-process locking or power-loss recovery.
+checking the existing file. A load reads a validated snapshot and closes the file
+before parsing. Windows sharing failures have bounded retries, and each replacement
+attempt rechecks the staged write's original revision. Settings saves merge only
+the requested fields into the persisted metadata. An append increments the persisted
+message count. Opening via an existing ID restores the validated state from disk.
+Invalid, unreadable or linked metadata blocks settings changes and can block reopening
+a session. Missing metadata also blocks these operations when session history exists.
+An already open session still appends history and logs a generic warning if its
+metadata update fails. The write lock covers one process. The file checks assume a
+stable session directory and do not provide cross-process locking or power-loss recovery.
 
 A task-local binding holds the provider, model, capabilities and HTTP client until
 the turn finishes. All personal desktop profiles, including HTTP, suppress the
