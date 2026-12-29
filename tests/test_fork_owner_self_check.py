@@ -118,10 +118,15 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
     replay = findings["task_replay"]
     assert replay["paths"] == [
         "emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py",
+        "emrg/session.py",
     ]
     assert "read-only" in replay["expected"] and "active writer" in replay["expected"]
     assert "retained inbox" in replay["expected"] and "at most one" in replay["expected"]
     assert "_separate_turn" in replay["verify"] and "_claim_inbox_injection" in replay["verify"]
+    assert "preserves the read-only tier and restrictions" in replay["expected"]
+    assert "removes only the named settings" in replay["expected"]
+    assert "Session._save_meta_with_title and _merge_meta_settings" in replay["verify"]
+    assert "preservation and explicit reset cases in _check_revoked_settings" in replay["verify"]
     assert all(set(fields) == {"status", "paths", "source", "line", "fixture", "expected", "verify"}
                and fields["source"] and "::" in fields["fixture"]
                and fields["expected"] and fields["verify"] for fields in findings.values())
