@@ -47,6 +47,7 @@ _delegated = ContextVar("liflex_delegated", default=False)
 _ordinary_batch = ContextVar("liflex_ordinary_batch", default=None)
 _PRIVATE_QUEUE_CANCELLED = "private_queue_cancelled"
 _SANDBOX_BY_AUTHORITY = ("read-only", "workspace-write", "danger-full-access")
+_MAX_PENDING_STORAGE_OBSERVATIONS = 16
 _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
 
@@ -251,6 +252,8 @@ class DesktopServer(EmrgServer):
         self._running = True
         self._hold = None
         self._approval_queue = asyncio.Lock()
+        self._storage_observation_writer = asyncio.Lock()
+        self._storage_observations: set[asyncio.Task] = set()
         self._owner_connections = {}
         self._private_queue_receipts = PrivateQueueReceipts(runtime.db)
         self._turn_receipts = TurnReceipts(runtime.db)
@@ -447,6 +450,28 @@ class DesktopServer(EmrgServer):
             for key, socket in tuple(self._owner_connections.items()):
                 if socket is ws:
                     self._owner_connections.pop(key, None)
+
+    def _storage_observation_epoch(self) -> int | None:
+        initiative = getattr(self.runtime, "initiative_runtime", None)
+        if initiative is not None and initiative.observing:
+            return initiative.observation_epoch
+        return None
+
+    def _observe_storage_error(self, operation: str, epoch: int | None) -> None:
+        if epoch is None or len(self._storage_observations) >= _MAX_PENDING_STORAGE_OBSERVATIONS:
+            return
+        # A storage fault must never make the reply wait for another storage write.
+        task = asyncio.create_task(self._record_storage_error(operation, epoch))
+        self._storage_observations.add(task)
+        task.add_done_callback(self._storage_observations.discard)
+
+    async def _record_storage_error(self, operation: str, epoch: int) -> None:
+        try:
+            async with self._storage_observation_writer:
+                await asyncio.to_thread(self.runtime.observe, "storage", operation, "error", epoch=epoch)
+        except Exception:
+            # Best effort, including failed writes. Never retry or log exception details.
+            pass
 
     async def _broadcast(self, session_id, data):
         client = self.llm
@@ -1260,7 +1285,7 @@ class DesktopServer(EmrgServer):
                 return False
         return True
 
-    async def _process_message(self, msg, ws):
+    async def _process_message(self, msg, ws, *, storage_epoch=None):
         kind = msg.get("type", "")
         if kind == "ping":
             choice = self._choice_for_session(None)
@@ -1283,7 +1308,7 @@ class DesktopServer(EmrgServer):
             finally:
                 self.sync_activity()
                 self.runtime.activity.leave(ticket)
-        return await super()._process_message(msg, ws)
+        return await super()._process_message(msg, ws, storage_epoch=storage_epoch)
 
     def sync_activity(self):
         terminal = any(t.alive for group in self._terminals._terms.values() for t in group.values())

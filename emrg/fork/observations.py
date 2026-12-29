@@ -23,6 +23,7 @@ _MODES = ("off", "local", "auto")
 _SOURCES = ("all", "gui", "app")
 _OPERATIONS = {
     "app": ("read",),
+    "storage": ("history_view", "history_clear", "recall_save", "recall_list", "inbox_write"),
     "window": ("restore", "save", "start"),
     "launcher": ("start",),
     "controller": ("request", "tick"),
@@ -204,7 +205,8 @@ def _categories(event):
         return None
     component, operation, outcome = (event.get(field) for field in ("component", "operation", "outcome"))
     if (type(component) is str and type(operation) is str and type(outcome) is str
-            and operation in _OPERATIONS.get(component, ()) and outcome in _OUTCOMES):
+            and operation in _OPERATIONS.get(component, ()) and outcome in _OUTCOMES
+            and (component != "storage" or outcome == "error")):
         return component, operation, outcome
     return None
 
