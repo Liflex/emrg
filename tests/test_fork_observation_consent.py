@@ -17,8 +17,9 @@ from emrg.fork.instance import Runtime
 from emrg.fork.native import DesktopServer
 from emrg.fork.routes import LocalClient, Route
 from emrg.server import inbox
-from emrg.session import ClearHistoryError, Session
+from emrg.session import ClearHistoryError, Session, _daily_archive_io_path
 from emrg.tools.read_tool import ReadTool
+from tests.test_fork_inbox_contract import deny_windows_replace, ping, watch
 from tests.test_fork_initiative_runtime import configure
 from tests.test_fork_persona_context import event
 from tests.test_fork_team_review import connect, submit
@@ -105,6 +106,62 @@ def assert_no_raw_contents(runtime):
 
 def unauthorized():
     return httpx.Response(401, json={"error": {"message": _PROVIDER_ERROR}})
+
+
+@pytest.mark.parametrize("mode", ["local", "off"])
+def test_clear_read_denied(stand, mode):
+    open_controller, chat = stand
+    clear = dict(type="clear_session", session_id=chat.session_id, cwd=str(chat.cwd))
+    expected_counts = {("storage", "history_clear", "error"): 1} if mode == "local" else {}
+
+    async def reject_dispatch(_request):
+        pytest.fail("Clearing must not call a provider")
+
+    async def exercise():
+        async with (
+            open_controller(reject_dispatch) as desktop,
+            connected(desktop) as requester,
+            connected(desktop) as subscriber,
+        ):
+            set_mode(desktop.runtime, mode)
+            session = desktop._get_or_create_session(chat.session_id, chat.cwd)
+            session.append_message(dict(type="message", role="user", content=_PROMPT))
+            await watch(requester, session)
+            await watch(subscriber, session)
+            subscriber.frames.clear()
+            queue = inbox.inbox_path(session.dir_path)
+            assert inbox.append_row(queue, dict(request_id="waiting", prompt=_PROMPT))
+            archive = _daily_archive_io_path(session._daily_history_path())
+            paths = (session._meta_path, session._history_path, archive, queue)
+            before = {path: path.read_bytes() for path in paths}
+
+            with deny_windows_replace(session._meta_path, share=0):
+                with pytest.raises(PermissionError):
+                    session._meta_path.read_bytes()
+                requester.incoming.put_nowait(clear)
+                assert await requester.wait_frame(type="clear_result") == {
+                    "type": "clear_result", "session_id": chat.session_id, "ok": False,
+                    "error": "Could not finish clearing the session. Reopen the session and try again.",
+                }
+                await ping(requester)
+            assert subscriber.frames == []
+            assert set(desktop._session_subscribers[chat.session_id]) == {requester, subscriber}
+            assert {path: path.read_bytes() for path in paths} == before
+            await asyncio.gather(*getattr(desktop, "_storage_observations", ()))
+            assert episode_counts(desktop.runtime) == expected_counts
+            assert_no_raw_contents(desktop.runtime)
+
+            requester.incoming.put_nowait(clear)
+            assert (await requester.wait_frame(type="clear_result"))["ok"] is True
+            assert (await subscriber.wait_frame(type="inbox"))["dropped"] == 1
+            assert not queue.exists()
+
+        async with open_controller(reject_dispatch) as reopened:
+            session = reopened._get_or_create_session(chat.session_id, chat.cwd)
+            assert [row["content"] for row in session.read_transcript()] == ["[Session cleared]"]
+            assert episode_counts(reopened.runtime) == expected_counts
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("mode", ["local", "off", "auto"])

@@ -4936,18 +4936,21 @@ class EmrgServer:
                     "error": "clear_session requires session_id and cwd",
                 })
                 return
-            session = self._get_or_create_session(session_id, Path(cwd))
-            # Clearing makes the old letters void: the inbox file goes with the history.
-            dropped = len(self._inbox_queue(session))
             try:
+                session = self._get_or_create_session(session_id, Path(cwd))
+                # Clearing makes the old letters void: the inbox file goes with the history.
+                dropped = len(self._inbox_queue(session))
                 session.clear()
-            except ClearHistoryError as exc:
+            except OSError as exc:
                 self._observe_storage_error("history_clear", storage_epoch)
                 await self._send(ws, {
                     "type": "clear_result",
                     "session_id": session_id,
                     "ok": False,
-                    "error": str(exc),
+                    "error": (
+                        str(exc) if isinstance(exc, ClearHistoryError) else
+                        "Could not finish clearing the session. Reopen the session and try again."
+                    ),
                 })
                 return
             after_clear = getattr(self, "_after_inbox_clear", None)
