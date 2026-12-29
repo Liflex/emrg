@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import io
 import json
 import logging
 import ntpath
@@ -50,6 +51,8 @@ _LLM_LOG_BACKUP_COUNT = 2
 #: flat — 200 is far past what anyone scrolls to and small enough that the file is one
 #: cheap read on every append.
 _INPUT_HISTORY_MAX = 200
+_INPUT_HISTORY_NAME = "input_history.jsonl"
+_INPUT_HISTORY_STAGING_NAME = _INPUT_HISTORY_NAME + ".tmp"
 
 # ── input history · a rename a second handle can refuse (issue #2900) ─────────
 #: How long the rename of a freshly written input history keeps being retried before the
@@ -624,6 +627,29 @@ def _ordinary_extended_path(path: Path) -> Path:
         if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return path
     return Path("\\\\?\\" + name)
+
+
+def _input_history_io_path(path: Path) -> Path:
+    if os.name != "nt" or _windows_path_units(path) < _WINDOWS_PATH_LIMIT:
+        return path
+    if not any(part.startswith(" ") for part in path.parts[1:]):
+        parent = _ordinary_extended_path(path.parent)
+        if parent != path.parent:
+            return parent / path.name
+    raise NotARegularFile("input history requires an ordinary local Windows path")
+
+
+def _input_history_stat(path: Path) -> os.stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    kind = special_file_kind(info.st_mode)
+    if kind or (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise NotARegularFile(f"input history is {kind or 'a reparse point'}")
+    if info.st_nlink != 1:
+        raise NotARegularFile("input history has multiple links")
+    return info
 
 
 def _unlink_long_daily_archives(target: Path) -> None:
@@ -2327,8 +2353,9 @@ class Session:
 
     def _input_history_path(self) -> Path:
         """Where the prompts the host typed are kept, per session (issue #2349)."""
-        return self._dir / "input_history.jsonl"
+        return self._dir / _INPUT_HISTORY_NAME
 
+    @_serialize_history
     def append_input_history(self, text: str) -> None:
         """Record one accepted prompt as recallable input history.
 
@@ -2355,18 +2382,28 @@ class Session:
         if len(records) > _INPUT_HISTORY_MAX:
             records = records[-_INPUT_HISTORY_MAX:]
 
-        path = self._input_history_path()
-        _refuse_a_non_regular_subject(path)
+        ordinary = self._input_history_path()
+        path = _input_history_io_path(ordinary)
+        _input_history_stat(path)
         # Rewritten whole rather than appended to: the cap is enforced on write, and a
         # half-written tail is what an append-then-truncate would produce if the process
         # died between the two. The temporary file is a sibling so the rename stays on one
         # filesystem, which is what makes it atomic.
-        tmp = path.with_name(path.name + ".tmp")
-        _refuse_a_non_regular_subject(tmp)
-        with open(tmp, "w", encoding="utf-8") as f:
-            for record in records:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-        retries = _replace_input_history(tmp, path)
+        tmp = _input_history_io_path(ordinary.with_name(_INPUT_HISTORY_STAGING_NAME))
+        if _input_history_stat(tmp) is not None:
+            tmp.unlink()
+        staged = open(tmp, "x", encoding="utf-8")
+        try:
+            with staged:
+                for record in records:
+                    staged.write(json.dumps(record, ensure_ascii=False) + "\n")
+            retries = _replace_input_history(tmp, path)
+        except BaseException:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("could not clean up input history staging file")
+            raise
         if retries:
             logger.warning(
                 "input history %s landed after %d retried rename(s): the destination was "
@@ -2378,12 +2415,28 @@ class Session:
 
     def read_input_history(self) -> list[dict]:
         """The recorded prompts, oldest first — the order recall walks backwards through."""
-        path = self._input_history_path()
-        if not path.exists():
+        for attempt in range(_META_IO_ATTEMPTS - 1):
+            try:
+                return self._read_input_history()
+            except PermissionError as error:
+                if not _retry_meta_sharing(error, attempt, reading=True):
+                    raise
+        return self._read_input_history()
+
+    def _read_input_history(self) -> list[dict]:
+        path = _input_history_io_path(self._input_history_path())
+        info = _input_history_stat(path)
+        if info is None:
             return []
-        _refuse_a_non_regular_subject(path)
         records: list[dict] = []
-        with open(path, encoding="utf-8") as f:
+        with _open_snapshot(path) as snapshot, io.TextIOWrapper(snapshot, encoding="utf-8") as f:
+            opened = os.fstat(snapshot.fileno())
+            if (
+                not os.path.samestat(info, opened)
+                or not stat.S_ISREG(opened.st_mode)
+                or opened.st_nlink != 1
+            ):
+                raise NotARegularFile("input history changed before it could be read")
             for line in f:
                 line = line.strip()
                 if not line:
@@ -2873,6 +2926,13 @@ class Session:
                 _unlink_long_daily_archives(target)
                 checkpoint = target / _HISTORY_STATE_FILE
                 _unlink_extended_history_file(checkpoint, _history_checkpoint_io_path(checkpoint))
+                for name in (_INPUT_HISTORY_NAME, _INPUT_HISTORY_STAGING_NAME):
+                    entry = target / name
+                    try:
+                        io_entry = _input_history_io_path(entry)
+                    except NotARegularFile:
+                        continue
+                    _unlink_extended_history_file(entry, io_entry)
             shutil.rmtree(target)
             logger.info("session deleted: %s", session_id)
             # Global index (rant 2026-08-13T16:42:22): drop the deleted session.
