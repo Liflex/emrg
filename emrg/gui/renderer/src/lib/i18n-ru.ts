@@ -224,6 +224,7 @@ export const RU_DICT: Record<string, string> = {
   "initiative.event.reflection_off": "Самоанализ — проверьте отсутствие записи при отключении",
   "initiative.event.cancel_scope": "Отмена — проверьте, что остановлен только выбранный запрос",
   "initiative.event.task_replay": "Повторная доставка — проверьте, что запрос не запускается снова",
+  "initiative.event.session_settings": "Настройки сеанса — проверьте режим доступа, отозванные пути, выбор MCP и счётчик сообщений",
   "initiative.event.regression": "Нарушена проверяемая гарантия",
   "initiative.event.prepare": "Подготовка",
   "initiative.event.apply": "Применение",

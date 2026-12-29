@@ -222,16 +222,17 @@ include one valid `[YYYY-MM-DD HH:MM] ` display prefix in any owner sandbox.
 Its timestamp is formatting metadata. The remaining quote must match the current message exactly.
 Indirect requests require clarification. Private, delegated, scheduled and reflection
 turns cannot run it.
-It runs six built-in synthetic checks for 24-hour usage, persona history and
+It runs built-in synthetic checks for 24-hour usage, persona history and
 single-target edits, persona revert, legacy reflection, named cancellation and
-ordinary task replay. The cancellation and replay fixtures load on demand. A
+ordinary task replay, plus a separate session settings check. The cancellation
+and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
 failure map. Findings include the allowlisted status `regression` or
 `unavailable`, a tracked source symbol, a fixture path and symbol, and the
-expected behavior. A persona history regression includes a case ID from the local
-fixture's `_PersonaHistoryCase` enum and its expected outcome only when that case
-failed in the current batch before the deadline. Declining a direct edit leaves
+expected behavior. Persona history and session settings can include an allowlisted
+case ID and its expected outcome when that case fails in the current batch before
+the deadline. Declining a direct edit leaves
 the document unchanged without reading the archive. A direct revert reads the
 archived revision once for the exact approval preview and leaves the document
 unchanged when declined. An engine error or unexpected result yields `unavailable`. The
@@ -246,6 +247,14 @@ check also forces an inbox deletion failure and verifies that the cancelled
 receipt blocks dispatch after reopening the receipt store. Each request in the
 same chat may dispatch at most once. Transport and the full request loop require
 separate tests. See [turn integrity](turn-integrity.md).
+Session settings exercises the real setters with a stale in-memory session and
+a current metadata snapshot. The fixture overrides `_read_meta` and `_commit_meta`
+and supplies no usable path. An unrelated update preserves read-only mode, revoked
+paths, an explicit empty MCP selection and the stored message count. Setting MCP
+to `None` and clearing withheld paths each remove only their own key. Failures
+are classified as `preserve`, `reset` or `stale_count`. If the storage seam is
+missing, the check reports `unavailable`. The standalone replay check continues
+to cover receipt admission, queue delivery and access ceilings.
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. Find the named function in the reported source. The line hint is

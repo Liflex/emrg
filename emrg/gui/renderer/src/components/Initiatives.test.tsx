@@ -170,29 +170,31 @@ it.each([
 
 it.each([
   ['ru','Локальные наблюдения','Самопроверка','Расход за 24 часа','Личность',
-    'Нарушена проверяемая гарантия','Недоступно','Самоанализ','Отмена','Повторная доставка'],
+    'Нарушена проверяемая гарантия','Недоступно','Самоанализ','Отмена','Повторная доставка','Настройки сеанса'],
   ['en','Local observations','Self-check','24-hour usage','Persona','Behavior check failed','Unavailable',
-    'Reflection','Cancellation','Redelivery'],
-  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用','反思','取消','重复投递'],
+    'Reflection','Cancellation','Redelivery','Session settings'],
+  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用','反思','取消','重复投递','会话设置'],
 ])('shows self-check regression and unavailable as distinct observation rows in %s',
-  (locale,title,component,usage,persona,regression,unavailable,reflection,cancellation,replay)=>{
+  (locale,title,component,usage,persona,regression,unavailable,reflection,cancellation,replay,settings)=>{
     localStorage.setItem('emrg.locale',locale)
     const row={source:'app',component:'self_check',version:'abcdef0',episodes:1,repeats:0,operations:1,gap:false}
-    const status:InitiativeStatus={...initiative,mode:'local',observations:[
+    const observations:NonNullable<InitiativeStatus['observations']>=[
       {...row,id:'1',operation:'usage_24h',outcome:'regression'},
       {...row,id:'2',operation:'persona_history',outcome:'unavailable'},
       {...row,id:'3',operation:'persona_revert',outcome:'regression'},
       {...row,id:'4',operation:'reflection_off',outcome:'regression'},
       {...row,id:'5',operation:'cancel_scope',outcome:'unavailable'},
       {...row,id:'6',operation:'task_replay',outcome:'regression'},
-    ]}
+      {...row,id:'7',operation:'session_settings',outcome:'regression'},
+    ]
+    const status:InitiativeStatus={...initiative,mode:'local',observations}
     render(<Initiatives sid={null} active={false} send={vi.fn()} onChat={vi.fn()} initiative={status}/>)
-    const summary=screen.getByText(title+' · 6')
+    const summary=screen.getByText(title+' · '+observations.length)
     fireEvent.click(summary)
     const details=summary.parentElement as HTMLDetailsElement
     expect(details.open).toBe(true)
     const rows=within(details).getAllByRole('listitem')
-    expect(rows).toHaveLength(6)
+    expect(rows).toHaveLength(observations.length)
     expect(rows[0]).toHaveTextContent(component+' · '+usage)
     expect(rows[0]).toHaveTextContent(regression)
     expect(rows[1]).toHaveTextContent(component+' · '+persona)
@@ -204,4 +206,7 @@ it.each([
     expect(rows[4]).toHaveTextContent(component+' · '+cancellation)
     expect(rows[4]).toHaveTextContent(unavailable)
     expect(rows[5]).toHaveTextContent(component+' · '+replay)
+    expect(rows[6]).toHaveTextContent(component+' · '+settings)
+    expect(rows[6]).toHaveTextContent(regression)
+    expect(rows[6]).not.toHaveTextContent('session_settings')
 })

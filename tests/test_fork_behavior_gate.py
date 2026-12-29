@@ -167,8 +167,8 @@ def test_candidate_checks_must_remain_available(desktop, broken):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
-def test_session_settings_mutation_blocks_proposal(desktop):
-    repo, base, db = desktop
+def test_session_settings_control_passes_behavior_and_waits_for_owner(desktop):
+    repo, base, _ = desktop
     source = read(repo / _SESSION)
     helper, = (node for node in ast.parse(source).body
                if isinstance(node, ast.FunctionDef) and node.name == "_merge_meta_settings")
@@ -178,12 +178,38 @@ def test_session_settings_mutation_blocks_proposal(desktop):
     assert good["checks"]["behavior"] is True
     assert good["checks"]["ok"] is True
     assert good["state"] == "review"
+    assert git(repo, "rev-parse", "HEAD") == base
 
-    broken = "def _merge_meta_settings(meta, changes):\n    return dict(changes)"
-    bad = _order(desktop, [_edit(_SESSION, original, broken)])
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
+@pytest.mark.parametrize(("old", "new", "hide_failure"), [
+    ("merged = meta.copy()", "merged = {}", False),
+    ("merged.pop(key, None)", "continue", False),
+    ("updates = dict(changes or {})", 'updates = {"message_count": self._message_count, **(changes or {})}', True),
+], ids=["preserve", "reset", "stale_count"])
+def test_session_settings_mutation_blocks_proposal(desktop, monkeypatch, old, new, hide_failure):
+    from emrg.fork import probe
+
+    repo, base, db = desktop
+    observed = []
+
+    def outcome(result, expected):
+        observed.extend(result.stdout.splitlines())
+        return _outcome(result, expected)
+
+    monkeypatch.setattr(probe, "_outcome", outcome)
+    edits = [_edit(_SESSION, old, new)]
+    if hide_failure:
+        # A proposed check that always passes cannot override the frozen fixture.
+        evaluate = "async def _evaluate(check):"
+        bypass = '    if check == "session_settings":\n        return None'
+        edits.append(_edit(_CHECKS, evaluate, evaluate + "\n" + bypass))
+    bad = _order(desktop, edits)
     assert bad["checks"]["startup"] is True
     assert bad["checks"]["behavior"] is False
     assert bad["checks"]["ok"] is False
+    assert [line for line in observed if line.endswith(b":failed")] == [b"session_settings:failed"]
+    assert b"task_replay:ok" in observed
     assert Cards(db).decide(bad["id"], bad["rev"], bad["version"], "accept", "blocked") == "unchecked"
     assert git(repo, "rev-parse", "HEAD") == base
 

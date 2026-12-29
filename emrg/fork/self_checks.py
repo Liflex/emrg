@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import suppress
+from copy import deepcopy
 from enum import Enum
 import json
 from pathlib import Path
@@ -33,6 +34,12 @@ class _PersonaHistoryCase(Enum):
     DIRECT_REVERT_DECLINED = "direct_revert_declined"
     APPROVAL_DECLINED = "approval_declined"
     NO_HISTORY_CONTROL = "no_history_control"
+
+
+class _SessionSettingsCase(Enum):
+    PRESERVE = "preserve"
+    RESET = "reset"
+    STALE_COUNT = "stale_count"
 
 
 def _usage_24h():
@@ -224,6 +231,49 @@ async def _reflection_off():
     return True
 
 
+def _session_settings():
+    from emrg.session import Session
+
+    if not callable(getattr(Session, "_commit_meta", None)):
+        return None  # The storage seam is required to exercise the setters without I/O.
+
+    revision = (1, 2, 3, 4)
+    original = dict(session_id="synthetic", sandbox="read-only", message_count=9,
+                    sandbox_withheld=["synthetic-revoked-root"], mcp_servers=[])
+
+    class MemorySession(Session):
+        def __init__(self):
+            self.session_id = "synthetic"
+            self._meta_path = object()  # An invalid path even if a save bypasses _commit_meta.
+            self._message_count = 0
+            self.saved = deepcopy(original)
+
+        def _read_meta(self):
+            return deepcopy(self.saved), revision
+
+        def _commit_meta(self, meta, expected_revision):
+            if expected_revision != revision:
+                raise ValueError("synthetic metadata revision mismatch")
+            self.saved = deepcopy(meta)
+
+    session = MemorySession()
+    session.set_depth(1)
+    expected = dict(original, depth=1)
+    if session.saved != expected:
+        if dict(session.saved, message_count=9) == expected:
+            return _SessionSettingsCase.STALE_COUNT
+        return _SessionSettingsCase.PRESERVE
+
+    session.set_mcp_servers(None)
+    del expected["mcp_servers"]
+    if session.saved != expected:
+        return _SessionSettingsCase.RESET
+
+    session.set_sandbox_withheld([])
+    del expected["sandbox_withheld"]
+    return True if session.saved == expected else _SessionSettingsCase.RESET
+
+
 async def _evaluate(check):
     outcome, _ = await _evaluate_with_case(check)
     return outcome
@@ -242,11 +292,14 @@ async def _evaluate_with_case(check):
         elif check in ("cancel_scope", "task_replay"):
             from .turn_checks import check_cancel, check_replay
             result = await (check_cancel() if check == "cancel_scope" else check_replay())
+        elif check == "session_settings":
+            result = _session_settings()
         else:
             return "unavailable", None
     except Exception:
         return "unavailable", None
-    if check == "persona_history" and type(result) is _PersonaHistoryCase:
+    if ((check == "persona_history" and type(result) is _PersonaHistoryCase)
+            or (check == "session_settings" and type(result) is _SessionSettingsCase)):
         return "regression", result.value
     if type(result) is not bool:
         return "unavailable", None
