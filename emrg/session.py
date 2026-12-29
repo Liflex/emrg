@@ -643,6 +643,15 @@ class SessionMetadataError(OSError):
 # Two Session objects in this process can refer to the same file. Keep the
 # read/merge/replace together so an append cannot restore a previous setting.
 _META_WRITE_LOCK = threading.Lock()
+_META_IO_ATTEMPTS = 5
+
+
+def _retry_meta_sharing(error: OSError, attempt: int) -> bool:
+    # Windows can report access denied for a replace blocked by a read handle.
+    if attempt + 1 == _META_IO_ATTEMPTS or getattr(error, "winerror", None) not in (5, 32, 33):
+        return False
+    time.sleep(0.01 * 2**attempt)
+    return True
 
 
 def _meta_stat(path: Path) -> os.stat_result | None:
@@ -662,6 +671,16 @@ def _meta_revision(info: os.stat_result | None) -> tuple | None:
     if info is None:
         return None
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _merge_meta_settings(meta: dict, changes: dict) -> dict:
+    merged = meta.copy()
+    for key, value in changes.items():
+        if value is None:
+            merged.pop(key, None)
+        else:
+            merged[key] = value
+    return merged
 
 
 class Session:
@@ -821,13 +840,13 @@ class Session:
         now = datetime.now().isoformat()
         session._created_at = now
         session._updated_at = now
-        session._save_meta()
+        session._restore_meta(session._save_meta_with_title(None, create_only=True))
         logger.info("session created: %s in %s", sid, cwd)
         return session
 
     @classmethod
     def create_with_id(cls, session_id: str, cwd: Path) -> Session:
-        """Create a new session with a specific session ID (from client).
+        """Open or create the session with a specific session ID (from client).
 
         The id is asked **before** the session is constructed, because constructing one
         creates its directory: a refused name would reach `mkdir` and come back as a
@@ -840,8 +859,8 @@ class Session:
         now = datetime.now().isoformat()
         session._created_at = now
         session._updated_at = now
-        session._save_meta()
-        logger.info("session created with given id: %s in %s", session_id, cwd)
+        session._restore_meta(session._save_meta_with_title(None, create_only=True))
+        logger.info("session opened with given id: %s in %s", session_id, cwd)
         return session
 
     @classmethod
@@ -849,16 +868,21 @@ class Session:
         """Load an existing session from disk."""
         session = cls(session_id, cwd)
         meta, _ = session._read_meta()
+        session._restore_meta(meta)
+        logger.info("session loaded: %s (%d messages)", session_id, session._message_count)
+        return session
+
+    def _restore_meta(self, meta: dict) -> None:
         if meta:
-            session._message_count = meta.get("message_count", 0)
-            session._compact_count = meta.get("compact_count", 0)
-            session._created_at = meta.get("created_at", "")
-            session._updated_at = meta.get("updated_at", "")
-            session._last_compact_at = meta.get("last_compact_at")
-            session._sandbox = meta.get("sandbox")
+            self._message_count = meta.get("message_count", 0)
+            self._compact_count = meta.get("compact_count", 0)
+            self._created_at = meta.get("created_at", "")
+            self._updated_at = meta.get("updated_at", "")
+            self._last_compact_at = meta.get("last_compact_at")
+            self._sandbox = meta.get("sandbox")
             stored_grants = meta.get("sandbox_grants")
             if isinstance(stored_grants, list):
-                session._sandbox_grants = [
+                self._sandbox_grants = [
                     grant for grant in (RootGrant.from_wire(v) for v in stored_grants)
                     if grant is not None
                 ]
@@ -869,32 +893,30 @@ class Session:
                 # than silently lose it on the next daemon restart.
                 stored_roots = meta.get("sandbox_roots")
                 if isinstance(stored_roots, list):
-                    session._sandbox_grants = [
+                    self._sandbox_grants = [
                         RootGrant.from_path(r) for r in stored_roots if isinstance(r, str)
                     ]
             stored_withheld = meta.get("sandbox_withheld")
             if isinstance(stored_withheld, list):
-                session._sandbox_withheld = [r for r in stored_withheld if isinstance(r, str)]
+                self._sandbox_withheld = [r for r in stored_withheld if isinstance(r, str)]
             stored_depth = meta.get("depth")
             # `isinstance(..., int)` is not enough on its own: `True` is an int, and
             # a JSON `true` in this field would then read as depth 1.
             if isinstance(stored_depth, int) and not isinstance(stored_depth, bool):
-                session._depth = max(0, stored_depth)
+                self._depth = max(0, stored_depth)
             stored_model = meta.get("model")
             # A name, or nothing: a `true`/`0` here is a file that was edited by
             # hand, and reading it as a name would send every request to a model
             # no profile has.
             if isinstance(stored_model, str) and stored_model.strip():
-                session._model = stored_model.strip()
+                self._model = stored_model.strip()
             stored_mcp = meta.get("mcp_servers")
             if isinstance(stored_mcp, list):
                 seen_mcp: list[str] = []
                 for entry in stored_mcp:
                     if isinstance(entry, str) and entry.strip() and entry.strip() not in seen_mcp:
                         seen_mcp.append(entry.strip())
-                session._mcp_servers = seen_mcp
-        logger.info("session loaded: %s (%d messages)", session_id, session._message_count)
-        return session
+                self._mcp_servers = seen_mcp
 
     # ── Properties ────────────────────────────────────────────
 
@@ -1209,6 +1231,13 @@ class Session:
 
         # Write to main history
         _refuse_a_non_regular_subject(self._history_path)
+        if not self._has_meta:
+            try:
+                # Initialize a new direct Session before its first history record.
+                self._save_meta_with_title(None, create_only=True)
+            except OSError:
+                # An already open session still writes history if metadata is unavailable.
+                pass
         with open(self._history_path, "a", encoding="utf-8") as f:
             f.write(line)
 
@@ -1226,11 +1255,14 @@ class Session:
         # records are persisted but do not inflate the user-facing message count
         # (rant 2026-08-31T14:18:14: count previously grew for every record,
         # including tool_results, and compact never decremented it).
-        if record.get("type", "message") == "message":
-            self._message_count += 1
+        delta = int(record.get("type", "message") == "message")
+        self._message_count += delta
         self._updated_at = datetime.now().isoformat()
         try:
-            self._save_meta()
+            meta = self._save_meta_with_title(
+                None, changes={"updated_at": self._updated_at}, message_delta=delta,
+            )
+            self._message_count = meta["message_count"]
         except OSError:
             # History is already on disk. A retry of the append would duplicate it.
             logger.warning("session metadata update skipped after history append")
@@ -1597,7 +1629,7 @@ class Session:
             1 for r in new_history if r.get("type", "message") == "message"
         )
         self._updated_at = datetime.now().isoformat()
-        self._save_meta()
+        self._save_history_meta()
         logger.info(
             "session %s: rewound to %d — history.jsonl holds %d record(s), "
             "%d record(s) left the archives",
@@ -1940,7 +1972,7 @@ class Session:
         self._compact_count += 1
         self._last_compact_at = datetime.now().isoformat()
         self._updated_at = self._last_compact_at
-        self._save_meta()
+        self._save_history_meta(compacted=True)
 
         # `len(compacted)` is still the honest count: a record trimmed to fit the
         # tail budget is *retained* (it keeps its place in the history), so it is
@@ -2047,7 +2079,7 @@ class Session:
             1 for r in kept if r.get("type", "message") == "message"
         )
         self._updated_at = datetime.now().isoformat()
-        self._save_meta()
+        self._save_history_meta()
         logger.warning(
             "history: dropped %d record(s) at %s (%d left, %d message(s))",
             removed, sorted(doomed), len(kept), self._message_count,
@@ -2063,25 +2095,30 @@ class Session:
 
     # ── Meta persistence ──────────────────────────────────────
 
-    def _save_meta(self) -> None:
-        self._save_meta_with_title(None)
+    def _save_history_meta(self, *, compacted: bool = False) -> None:
+        changes = {"message_count": self._message_count, "updated_at": self._updated_at}
+        if compacted:
+            changes.update(compact_count=self._compact_count, last_compact_at=self._last_compact_at)
+        self._save_meta_with_title(None, changes=changes)
+
+    def _has_history(self) -> bool:
+        for path in (self._history_path, self._history_dir()):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            return True
+        return any(_DAILY_ARCHIVE_NAME.fullmatch(path.name) for path in self._dir.iterdir())
 
     def _read_meta(self) -> tuple[dict, tuple | None]:
         path = self._meta_path
         try:
-            revision = _meta_revision(_meta_stat(path))
-            if revision is None:
-                if self._has_meta:
-                    raise SessionMetadataError("session metadata is missing")
+            data, revision = self._read_meta_snapshot(path)
+            if data is None:
                 return {}, None
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-            with open(path, "r", encoding="utf-8", opener=lambda name, _: os.open(name, flags)) as stream:
-                if (revision != _meta_revision(os.fstat(stream.fileno()))
-                        or revision != _meta_revision(_meta_stat(path))):
-                    raise SessionMetadataError("session metadata changed during read")
-                meta = json.load(stream)
-            if revision != _meta_revision(_meta_stat(path)):
-                raise SessionMetadataError("session metadata changed during read")
+            # Parsing may take arbitrarily longer than the read. On Windows the
+            # open handle would prevent replacement for that entire time.
+            meta = json.loads(data.decode("utf-8"))
         except (NotARegularFile, SessionMetadataError):
             raise
         except OSError:
@@ -2094,31 +2131,59 @@ class Session:
         self._has_meta = True
         return meta, revision
 
+    def _read_meta_snapshot(self, path: Path) -> tuple[bytes | None, tuple | None]:
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        for attempt in range(_META_IO_ATTEMPTS):
+            try:
+                revision = _meta_revision(_meta_stat(path))
+                if revision is None:
+                    if self._has_meta or self._has_history():
+                        raise SessionMetadataError("session metadata is missing")
+                    return None, None
+                with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
+                    if revision != _meta_revision(os.fstat(stream.fileno())):
+                        continue
+                    data = stream.read()
+                    if (revision == _meta_revision(os.fstat(stream.fileno()))
+                            and revision == _meta_revision(_meta_stat(path))):
+                        return data, revision
+            except OSError as error:
+                if not _retry_meta_sharing(error, attempt):
+                    raise
+        raise SessionMetadataError("session metadata changed during read")
+
     def _save_meta_with_title(
         self, title: str | None, *, sandbox: str | None = None, changes: dict | None = None,
-    ) -> None:
+        create_only: bool = False, message_delta: int | None = None,
+    ) -> dict:
         path = self._meta_path
         with _META_WRITE_LOCK:
             meta, revision = self._read_meta()
-            meta.update(
-                session_id=self.session_id,
-                created_at=self._created_at,
-                updated_at=self._updated_at,
-                cwd=str(self.cwd),
-                message_count=self._message_count,
-                compact_count=self._compact_count,
-                last_compact_at=self._last_compact_at,
-            )
-            # Only explicit setters can replace settings from the current file.
+            if revision is None:
+                meta = dict(
+                    session_id=self.session_id,
+                    created_at=self._created_at,
+                    updated_at=self._updated_at,
+                    cwd=str(self.cwd),
+                    message_count=0,
+                    compact_count=0,
+                    last_compact_at=None,
+                )
+            elif create_only:
+                return meta
+
+            updates = dict(changes or {})
             if sandbox is not None:
-                meta["sandbox"] = sandbox
+                updates["sandbox"] = sandbox
             if title is not None:
-                meta["title"] = title
-            for key, value in (changes or {}).items():
-                if value is None:
-                    meta.pop(key, None)
-                else:
-                    meta[key] = value
+                updates["title"] = title
+            if message_delta is not None:
+                count = meta.get("message_count", 0)
+                if type(count) is not int or count < 0:
+                    raise SessionMetadataError("invalid session metadata")
+                updates["message_count"] = count + message_delta
+            meta = _merge_meta_settings(meta, updates)
 
             staged = None
             try:
@@ -2129,9 +2194,16 @@ class Session:
                     json.dump(meta, stream, indent=2, ensure_ascii=False)
                     stream.flush()
                     os.fsync(stream.fileno())
-                if revision != _meta_revision(_meta_stat(path)):
-                    raise SessionMetadataError("session metadata changed before save")
-                os.replace(staged, path)
+                for attempt in range(_META_IO_ATTEMPTS):
+                    if revision != _meta_revision(_meta_stat(path)):
+                        raise SessionMetadataError("session metadata changed before save")
+                    try:
+                        os.replace(staged, path)
+                    except OSError as error:
+                        if not _retry_meta_sharing(error, attempt):
+                            raise
+                    else:
+                        break
                 self._has_meta = True
             except (NotARegularFile, SessionMetadataError):
                 raise
@@ -2148,6 +2220,7 @@ class Session:
         # path is unchanged) and never raises — a failed index write must not
         # break session creation or message persistence.
         upsert_session_index(self.session_id, self._dir)
+        return meta
 
     # ── Clear ──────────────────────────────────────────────────
 
@@ -2158,6 +2231,8 @@ class Session:
         and creates a system note about the reset.
         """
         now = datetime.now().isoformat()
+        if not self._has_meta:
+            self._save_meta_with_title(None, create_only=True)
         reset_record = {
             "timestamp": now,
             "type": "message",
@@ -2179,7 +2254,7 @@ class Session:
             pass
         self._message_count = 0
         self._updated_at = now
-        self._save_meta()
+        self._save_history_meta()
         logger.info("session cleared: %s", self.session_id)
 
     # ── Static: delete session ────────────────────────────────
