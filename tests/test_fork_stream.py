@@ -17,6 +17,13 @@ def test_stream_keeps_every_chunk(tmp_path,monkeypatch):
             pass
     route=SimpleNamespace(client=lambda _:Client())
     monkeypatch.setattr("emrg.fork.instance.resolve",lambda *_:route)
-    runtime=SimpleNamespace(journal=journal,generation=1,partial={},profiles=None,history=lambda:[])
+    runtime = SimpleNamespace(
+        journal=journal,
+        generation=1,
+        partial={},
+        profiles=None,
+        history=lambda: [],
+        initiative_runtime=SimpleNamespace(observing=False),
+    )
     asyncio.run(Runtime.turn(runtime,"one","main","request"))
     assert journal.db.execute("SELECT result FROM jobs").fetchone()[0]=="hello world"

@@ -13,6 +13,7 @@ import asyncio
 import json
 import os
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -24,6 +25,7 @@ from emrg.config import LlmConfig, load_config
 from emrg.connect import connect_to_server
 from emrg.server.config_apply import ConfigApplier
 from emrg.server.tool_types import ToolResult
+from emrg.session import Session
 from emrg.tools.shell_dialects import shell_tool_name
 
 #: The shell tool this host's daemon mounts. A fake model that wants to run a
@@ -46,6 +48,12 @@ def _make_config() -> LlmConfig:
         auto_compact_threshold=0.0,
         vision=False,
     )
+
+
+def _seed_session(cwd: Path, sid: str, records: Iterable[dict]) -> None:
+    session = Session.create_with_id(sid, cwd)
+    for record in records:
+        session.append_message(record.copy())
 
 
 def _make_fake_chat_stream():
@@ -246,17 +254,12 @@ class TestWSVibeCheck:
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
-                # Pre-create the task's session history on disk (session files
-                # are organized by cwd: <cwd>/.emrg/sessions/<session_id>/).
-                sess_dir = tmp / ".emrg" / "sessions" / "deepseek-harness-opensource-task"
-                sess_dir.mkdir(parents=True, exist_ok=True)
-                (sess_dir / "history.jsonl").write_text(
-                    json.dumps({"type": "message", "role": "user",
-                                "content": "run the deepseek-harness cycle"}) + "\n" +
-                    json.dumps({"type": "message", "role": "assistant",
-                                "content": "fetched upstream, analyzed PR, wrote memory"}) + "\n",
-                    encoding="utf-8",
-                )
+                _seed_session(tmp, "deepseek-harness-opensource-task", [
+                    {"type": "message", "role": "user",
+                     "content": "run the deepseek-harness cycle"},
+                    {"type": "message", "role": "assistant",
+                     "content": "fetched upstream, analyzed PR, wrote memory"},
+                ])
 
                 server, _, cleanup = await _boot_server(tmp)
                 try:
@@ -313,23 +316,20 @@ class TestWSVibeCheck:
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
-                sess_dir = tmp / ".emrg" / "sessions" / "two-runs-task"
-                sess_dir.mkdir(parents=True, exist_ok=True)
-                (sess_dir / "history.jsonl").write_text(
-                    json.dumps({"type": "message", "role": "user",
-                                "content": "previous run prompt",
-                                "timestamp": "2026-10-08T09:00:05"}) + "\n" +
-                    json.dumps({"type": "message", "role": "assistant",
-                                "content": "the previous run merged PR #1760",
-                                "timestamp": "2026-10-08T09:20:00"}) + "\n" +
-                    json.dumps({"type": "message", "role": "user",
-                                "content": "this run prompt",
-                                "timestamp": "2026-10-08T13:08:26"}) + "\n" +
-                    json.dumps({"type": "message", "role": "assistant",
-                                "content": "this run voted and wrote the record",
-                                "timestamp": "2026-10-08T13:30:00"}) + "\n",
-                    encoding="utf-8",
-                )
+                _seed_session(tmp, "two-runs-task", [
+                    {"type": "message", "role": "user",
+                     "content": "previous run prompt",
+                     "timestamp": "2026-10-08T09:00:05"},
+                    {"type": "message", "role": "assistant",
+                     "content": "the previous run merged PR #1760",
+                     "timestamp": "2026-10-08T09:20:00"},
+                    {"type": "message", "role": "user",
+                     "content": "this run prompt",
+                     "timestamp": "2026-10-08T13:08:26"},
+                    {"type": "message", "role": "assistant",
+                     "content": "this run voted and wrote the record",
+                     "timestamp": "2026-10-08T13:30:00"},
+                ])
 
                 server, _, cleanup = await _boot_server(tmp)
                 try:
@@ -380,27 +380,27 @@ class TestWSVibeCheck:
         async def _test():
             with tempfile.TemporaryDirectory() as tmp:
                 tmp = Path(tmp)
-                sess_dir = tmp / ".emrg" / "sessions" / "emrg-task"
-                sess_dir.mkdir(parents=True, exist_ok=True)
-                lines = []
+                records = []
                 # 60 user → assistant(tool_calls) → tool_result triples:
                 # 180 llm messages → [-100:] starts at an index ≡ 2 (mod 3) = tool.
                 for i in range(60):
-                    lines.append(json.dumps({
-                        "type": "message", "role": "user", "content": f"cycle {i}",
-                    }, ensure_ascii=False))
-                    lines.append(json.dumps({
-                        "type": "message", "role": "assistant", "content": None,
-                        "tool_calls": [{
-                            "id": f"x{i}", "type": "function",
-                            "function": {"name": "bash", "arguments": "{}"},
-                        }],
-                    }, ensure_ascii=False))
-                    lines.append(json.dumps({
-                        "type": "tool_result", "tool_call_id": f"x{i}",
-                        "content": "ok",
-                    }, ensure_ascii=False))
-                (sess_dir / "history.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    records.extend([
+                        {
+                            "type": "message", "role": "user", "content": f"cycle {i}",
+                        },
+                        {
+                            "type": "message", "role": "assistant", "content": None,
+                            "tool_calls": [{
+                                "id": f"x{i}", "type": "function",
+                                "function": {"name": "bash", "arguments": "{}"},
+                            }],
+                        },
+                        {
+                            "type": "tool_result", "tool_call_id": f"x{i}",
+                            "content": "ok",
+                        },
+                    ])
+                _seed_session(tmp, "emrg-task", records)
 
                 server, _, cleanup = await _boot_server(tmp)
                 try:
@@ -431,6 +431,7 @@ class TestWSVibeCheck:
                         # must start with a non-tool role
                         first_hist = next(m for m in msgs[1:] if m["role"] != "system")
                         assert first_hist["role"] != "tool", [m["role"] for m in msgs[:6]]
+                        assert first_hist["content"].endswith("cycle 27")
                         assert len(msgs) <= 2 + 100, len(msgs)
                     finally:
                         await ws.close()
@@ -2793,17 +2794,15 @@ class TestWSHistoryPagination:
 
     @staticmethod
     def _seed_history(cwd: Path, sid: str, n: int) -> None:
-        from emrg.session import Session
-        sess = Session(sid, cwd)
-        records = []
-        for i in range(n):
-            records.append({
+        _seed_session(cwd, sid, [
+            {
                 "type": "message",
                 "role": "user",
                 "content": f"msg-{i:02d}",
                 "timestamp": f"2026-08-13T{i:02d}:00:00",
-            })
-        sess._write_history(records)
+            }
+            for i in range(n)
+        ])
 
     def test_full_list_without_limit(self):
         """Absent limit → full list (backward compatible)."""
@@ -2914,9 +2913,7 @@ class TestWSHistoryPagination:
             with tempfile.TemporaryDirectory() as tmp:
                 cwd = Path(tmp)
                 sid = "s_hist"
-                from emrg.session import Session
-                sess = Session(sid, cwd)
-                records = [
+                _seed_session(cwd, sid, [
                     {"type": "message", "role": "user", "content": "u1",
                      "timestamp": "2026-09-02T00:01:00"},
                     {"type": "message", "role": "assistant", "content": "a1",
@@ -2927,8 +2924,7 @@ class TestWSHistoryPagination:
                      "timestamp": "2026-09-02T00:04:00"},
                     {"type": "message", "role": "assistant", "content": "a2",
                      "timestamp": "2026-09-02T00:05:00"},
-                ]
-                sess._write_history(records)
+                ])
                 _, _, cleanup = await _boot_server(cwd)
                 try:
                     ws = await connect_to_server()
@@ -3022,9 +3018,7 @@ class TestWSHistoryRecords:
 
     @classmethod
     def _seed(cls, cwd: Path, sid: str, records=None) -> None:
-        from emrg.session import Session
-        sess = Session(sid, cwd)
-        sess._write_history(records if records is not None else cls.CONVERSATION)
+        _seed_session(cwd, sid, records if records is not None else cls.CONVERSATION)
 
     def test_records_mode_returns_the_whole_ordered_sequence(self):
         """Every record, in order, with its absolute index — and no preview.
@@ -3153,15 +3147,12 @@ class TestWSHistoryRecords:
                         assert page1 == [6, 7, 8]
                         assert first.get("has_more") is True
                         # A new turn appends under the cursor.
-                        from emrg.session import Session
-                        grown = list(self.CONVERSATION) + [
+                        _seed_session(cwd, sid, [
                             {"type": "message", "role": "user", "content": "u3",
                              "timestamp": "2026-09-20T00:08:00"},
                             {"type": "message", "role": "assistant", "content": "a4",
                              "timestamp": "2026-09-20T00:09:00"},
-                        ]
-                        sess = Session(sid, cwd)
-                        sess._write_history(grown)
+                        ])
                         second = await self._cmd(ws, {
                             "type": "list_history", "session_id": sid,
                             "cwd": str(cwd), "include_records": True,
@@ -3456,8 +3447,7 @@ class TestWSHistoryRecords:
                     assert frame["kept_count"] == 3, frame
                     assert frame["removed_count"] == 1, frame
                     assert frame["rewritten_count"] == 1, frame
-                    from emrg.session import Session
-                    held = Session(sid, cwd)._read_history()
+                    held = Session.load(sid, cwd)._read_history()
                     assert len(held) == frame["rewritten_count"], (held, frame)
                     assert [r.get("type") for r in held] == ["summary"], held
                 finally:
