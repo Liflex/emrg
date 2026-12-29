@@ -79,8 +79,9 @@ def records_with_trigger_at(n: int, position: int, *, kind: str = "message") -> 
 
 def write_session(tmp_path: Path, records: list[dict]) -> Session:
     """A real session on disk holding exactly these records."""
-    session = Session("s_probe_test", tmp_path)
-    session._write_history(records)
+    session = Session.create_with_id("s_probe_test", tmp_path)
+    for record in records:
+        session.append_message(record.copy())
     return session
 
 
@@ -230,10 +231,12 @@ def test_a_stale_index_removes_nothing(tmp_path: Path):
 def test_the_message_count_follows_the_removal(tmp_path: Path):
     """The count on screen is derived from the records left, as `compact` derives it."""
     session = write_session(tmp_path, records_with_trigger_at(10, 9))
-    session._message_count = 10
+    session = Session.load(session.session_id, tmp_path)
+    assert session.message_count == 10
 
     assert session.drop_history_records([0, 1]) == 2
-    assert session._message_count == 8
+    assert session.message_count == 8
+    assert Session.load(session.session_id, tmp_path).message_count == 8
 
 
 def test_removing_an_assistant_culprit_takes_its_tool_results(tmp_path: Path):
