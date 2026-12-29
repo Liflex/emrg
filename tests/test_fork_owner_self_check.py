@@ -164,7 +164,27 @@ def test_every_trusted_persona_case_is_reported(tmp_path, engine, case):
         assert "no edit" in finding["expected"]
 
 
-@pytest.mark.parametrize("check", ["persona_history", "session_settings"])
+@pytest.mark.parametrize("case", ["keep_summary", "distinct_id", "duplicate_id"])
+def test_history_rewind_guides_tracked_source_investigation(tmp_path, engine, case):
+    engine.result = {"history_rewind": "regression"}
+    engine.cases = {"history_rewind": case}
+    tool = OwnerTool(None, None)
+    result = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "current"))
+    assert result["status"] == "findings" and result["edits"] is False
+    assert set(result["findings"]) == {"history_rewind"}
+    finding = result["findings"]["history_rewind"]
+    assert finding["case"] == case
+    assert finding["paths"] == ["emrg/session.py", "emrg/fork/self_checks.py", "tests/test_session.py"]
+    assert finding["source"] == "_filter_archive_lines"
+    assert finding["fixture"] == "emrg/fork/self_checks.py::_history_rewind"
+    assert finding["expected"] and finding["verify"]
+
+    engine.result = {"history_rewind": "unavailable"}
+    later = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "later"))
+    assert "case" not in later["findings"]["history_rewind"]
+
+
+@pytest.mark.parametrize("check", ["persona_history", "session_settings", "history_rewind"])
 def test_unknown_diagnostic_case_text_does_not_leave_the_tool(tmp_path, engine, check):
     engine.result = {check: "regression"}
     engine.cases = {check: "synthetic arbitrary details"}

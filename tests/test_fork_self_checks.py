@@ -1,5 +1,6 @@
 import asyncio
 from importlib.util import find_spec
+import inspect
 import re
 import sys
 from threading import Event
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from emrg.fork import observations, self_checks
+from emrg import session as session_module
 from emrg.fork.native import DesktopServer
 from emrg.fork.persona_context import private_turn
 from emrg.server import usage_ledger
@@ -34,6 +36,40 @@ def test_synthetic_probes_pass_without_opening_a_ledger(monkeypatch):
 
     monkeypatch.setattr(usage_ledger, "_refuse_non_regular", forbidden)
     check_failures()
+
+
+def test_history_rewind_fixture_has_no_storage_access(monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("history rewind fixture attempted filesystem access")
+
+    with monkeypatch.context() as guarded:
+        for path in ("builtins.open", "io.open", "os.open", "os.scandir", "os.stat", "os.lstat"):
+            guarded.setattr(path, forbidden)
+        result = self_checks._history_rewind()
+    assert result is True
+
+
+@pytest.mark.parametrize(("predicate", "case"), [
+    ("False", "keep_summary"),
+    ("True", "distinct_id"),
+    ("any(parsed.get('compact_id') == row.get('compact_id') for row in standing)", "duplicate_id"),
+])
+def test_history_rewind_detects_production_filter_mutations(monkeypatch, predicate, case):
+    assert self_checks._history_rewind() is True
+    source = inspect.getsource(session_module._filter_archive_lines)
+    assert source.count("if parsed in standing:") == 1
+    namespace = vars(session_module).copy()
+    exec(source.replace("if parsed in standing:", f"if {predicate}:"), namespace)
+    monkeypatch.setattr(session_module, "_filter_archive_lines", namespace["_filter_archive_lines"])
+
+    failures, cases = asyncio.run(self_checks.SelfChecks().run_with_cases())
+    assert failures == {**TURN_CHECKS_UNAVAILABLE, **SETTINGS_UNAVAILABLE, "history_rewind": "regression"}
+    assert cases == {"history_rewind": case}
+
+
+def test_history_rewind_missing_filter_is_unavailable_without_a_case(monkeypatch):
+    monkeypatch.delattr(session_module, "_filter_archive_lines")
+    assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == ("unavailable", None)
 
 
 @pytest.mark.parametrize("fault", ["narrow_window", "zero_missing", "future", "group"])
@@ -192,25 +228,25 @@ def test_deadline_drops_late_results_without_starting_another_worker(monkeypatch
     assert not checks.worker.is_alive()
 
 
-@pytest.mark.parametrize("check", ["persona_history", "session_settings"])
-def test_timed_out_case_is_not_reused_by_a_later_run(monkeypatch, check):
+@pytest.mark.parametrize(("check", "case"), [
+    ("persona_history", self_checks._PersonaHistoryCase.WITHDRAWAL),
+    ("session_settings", self_checks._SessionSettingsCase.RESET),
+    ("history_rewind", self_checks._HistoryRewindCase.DUPLICATE_ID),
+])
+def test_timed_out_case_is_not_reused_by_a_later_run(monkeypatch, check, case):
     entered, release = Event(), Event()
     checks = self_checks.SelfChecks()
 
-    def wait():
+    def late_case():
         entered.set()
         release.wait(5)
+        return case
 
     async def late_withdrawal():
-        wait()
-        return self_checks._PersonaHistoryCase.WITHDRAWAL
-
-    def late_settings():
-        wait()
-        return self_checks._SessionSettingsCase.RESET
+        return late_case()
 
     with monkeypatch.context() as faulty:
-        reevaluate = late_withdrawal if check == "persona_history" else late_settings
+        reevaluate = late_withdrawal if check == "persona_history" else late_case
         faulty.setattr(self_checks, f"_{check}", reevaluate)
         try:
             failures, cases = asyncio.run(checks.run_with_cases(timeout=0.25))
@@ -228,7 +264,7 @@ def test_timed_out_case_is_not_reused_by_a_later_run(monkeypatch, check):
 
 def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     known = {"reflection_off": "regression", "cancel_scope": "unavailable", "task_replay": "regression",
-             "session_settings": "regression"}
+             "session_settings": "regression", "history_rewind": "regression"}
 
     def emit(rows, now=101, generation=1):
         return observations.emit_self_checks(tmp_path, rows, generation=generation, version="abcd123", now=now)
@@ -238,6 +274,7 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     assert not emit({"arbitrary": "unavailable"})
     assert not emit({"usage_24h": "raw fixture text"})
     assert not emit({"session_settings": "stale_count"})
+    assert not emit({"history_rewind": "duplicate_id"})
     assert not emit(dict.fromkeys((*observations.SELF_CHECKS, "overflow"), "regression"))
     assert not observations.emit(tmp_path, dict(
         component="self_check", operation="usage_24h", outcome="unavailable", now=101,
@@ -245,7 +282,8 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     assert emit(known)
     assert emit(known, now=102)
     rows = observations.recent(tmp_path)
-    assert len(rows) == 4
+    assert len(rows) == len(known)
+    assert {row["operation"]: row["outcome"] for row in rows} == known
     assert all(row["episodes"] == 1 and row["repeats"] == 0 and not row["scope_id"] for row in rows)
     assert all(observations.scenario(row) is None for row in rows)
     observations.configure(tmp_path, "off", 103)

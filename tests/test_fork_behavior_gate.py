@@ -214,6 +214,39 @@ def test_session_settings_mutation_blocks_proposal(desktop, monkeypatch, old, ne
     assert git(repo, "rev-parse", "HEAD") == base
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
+def test_history_rewind_gate_rejects_reused_identity(desktop, monkeypatch):
+    from emrg.fork import probe
+
+    repo, base, db = desktop
+    observed = []
+
+    def outcome(result, expected):
+        observed.append(result.stdout.splitlines())
+        return _outcome(result, expected)
+
+    monkeypatch.setattr(probe, "_outcome", outcome)
+    match = "if parsed in standing:"
+    good = _order(desktop, [_edit(_SESSION, match, "if (parsed in standing):")])
+    assert good["checks"]["startup"] is True
+    assert good["checks"]["behavior"] is True
+    assert good["checks"]["ok"] is True
+    assert good["state"] == "review"
+    assert b"history_rewind:ok" in observed[-1]
+
+    match_id = "if any(parsed.get('compact_id') == row.get('compact_id') for row in standing):"
+    evaluate = "async def _evaluate(check):"
+    bypass = evaluate + '\n    if check == "history_rewind":\n        return None'
+    bad = _order(desktop, [_edit(_SESSION, match, match_id), _edit(_CHECKS, evaluate, bypass)])
+    assert bad["checks"]["startup"] is True
+    assert bad["checks"]["behavior"] is False
+    assert bad["checks"]["ok"] is False
+    assert [line for line in observed[-1] if line.endswith(b":failed")] == [b"history_rewind:failed"]
+    assert b"session_settings:ok" in observed[-1]
+    assert Cards(db).decide(bad["id"], bad["rev"], bad["version"], "accept", "blocked") == "unchecked"
+    assert git(repo, "rev-parse", "HEAD") == base
+
+
 def test_session_only_change_requires_behavior_probe(desktop, monkeypatch):
     repo, base, _ = desktop
     with (repo / _SESSION).open("a", encoding="utf-8") as file:

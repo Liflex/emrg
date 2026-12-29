@@ -42,6 +42,12 @@ class _SessionSettingsCase(Enum):
     STALE_COUNT = "stale_count"
 
 
+class _HistoryRewindCase(Enum):
+    KEEP_SUMMARY = "keep_summary"
+    DISTINCT_ID = "distinct_id"
+    DUPLICATE_ID = "duplicate_id"
+
+
 def _usage_24h():
     from emrg.server.usage_ledger import UsageLedger
 
@@ -274,6 +280,34 @@ def _session_settings():
     return True if session.saved == expected else _SessionSettingsCase.RESET
 
 
+def _history_rewind():
+    from emrg.session import _filter_archive_lines
+
+    kept = dict(type="summary", timestamp="03", covers_before="02", compact_id="c_001",
+                content="synthetic retained summary")
+    discarded = dict(kept, content="synthetic discarded summary", compact_id="c_002")
+    prefix = json.dumps(dict(type="message", timestamp="01", content="synthetic retained turn"))
+    suffix = json.dumps(dict(type="message", timestamp="02", content="synthetic discarded turn"))
+    # Different field order and spacing are allowed on disk.
+    selected = json.dumps(dict(reversed(list(kept.items()))), separators=(",", ":"))
+
+    def filter_day(other):
+        return _filter_archive_lines(
+            [prefix, selected, suffix, json.dumps(other)], [kept],
+            dropped=set(), cut="", remaining=1,
+        )
+
+    expected = ([prefix, selected], 0)
+    control = filter_day(discarded)
+    if selected not in control[0]:
+        return _HistoryRewindCase.KEEP_SUMMARY
+    if control != expected:
+        return _HistoryRewindCase.DISTINCT_ID
+    if filter_day(dict(discarded, compact_id=kept["compact_id"])) != expected:
+        return _HistoryRewindCase.DUPLICATE_ID
+    return True
+
+
 async def _evaluate(check):
     outcome, _ = await _evaluate_with_case(check)
     return outcome
@@ -294,12 +328,15 @@ async def _evaluate_with_case(check):
             result = await (check_cancel() if check == "cancel_scope" else check_replay())
         elif check == "session_settings":
             result = _session_settings()
+        elif check == "history_rewind":
+            result = _history_rewind()
         else:
             return "unavailable", None
     except Exception:
         return "unavailable", None
     if ((check == "persona_history" and type(result) is _PersonaHistoryCase)
-            or (check == "session_settings" and type(result) is _SessionSettingsCase)):
+            or (check == "session_settings" and type(result) is _SessionSettingsCase)
+            or (check == "history_rewind" and type(result) is _HistoryRewindCase)):
         return "regression", result.value
     if type(result) is not bool:
         return "unavailable", None

@@ -1276,6 +1276,54 @@ class TestReadTranscript:
             f"msg {i}" for i in range(80, 90)
         ]
 
+    @pytest.mark.parametrize("legacy_duplicate", [False, True], ids=["distinct", "legacy-duplicate"])
+    def test_second_rewind_does_not_restore_removed_summary(self, tmp_path, monkeypatch, legacy_duplicate):
+        def append(content, second):
+            session.append_message(dict(type="message", role="user", content=content,
+                                        timestamp=f"2026-12-29T00:00:{second:02}"))
+
+        def reuse_first_id(path):
+            records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+            for record in records:
+                if record["content"] == discarded_summary:
+                    assert record["compact_id"] != first_id
+                    record["compact_id"] = first_id
+            path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+        monkeypatch.setattr(Session, "_daily_history_path",
+                            lambda self: self._history_dir() / "history_261229.jsonl")
+        session = Session.create(tmp_path)
+        private_marker = "synthetic-private-marker"
+        survivor = "summary of the initial messages"
+        discarded_summary = f"summary containing {private_marker}"
+        for second, content in enumerate(("first", "second", "third", private_marker)):
+            append(content, second)
+        session.compact(survivor, keep_recent=1)
+        first_id = session._read_history()[0]["compact_id"]
+        append("old tail", 4)
+        session.compact(discarded_summary, keep_recent=1)
+        if legacy_duplicate:
+            # Emulate an old stored collision after creating the archive with today's writer.
+            reuse_first_id(session._daily_history_path())
+            reuse_first_id(session._history_path)
+        session = Session.load(session.session_id, tmp_path)
+
+        expected = ["first", "second", "third", survivor]
+        context = [{"role": "user", "content": f"[Previous conversation summary]\n{survivor}"}]
+        session.rewind_to(self._index_of(session, private_marker))
+        assert [row["content"] for row in session.read_transcript()] == expected
+        assert session.get_messages_for_llm() == context
+
+        append("new turn", 5)
+        append("new tail", 6)
+        session.compact("summary of the new turn", keep_recent=1)
+        session.rewind_to(self._index_of(session, "new turn"))
+        session = Session.load(session.session_id, tmp_path)
+
+        assert session.get_messages_for_llm() == context
+        assert [row["content"] for row in session.read_transcript()] == expected
+        assert [row["content"] for row in session._archive_records()[3]] == [survivor]
+
     def test_a_rewound_away_tail_does_not_return_after_the_next_compaction(
         self, tmp_path,
     ):

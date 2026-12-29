@@ -170,12 +170,12 @@ it.each([
 
 it.each([
   ['ru','Локальные наблюдения','Самопроверка','Расход за 24 часа','Личность',
-    'Нарушена проверяемая гарантия','Недоступно','Самоанализ','Отмена','Повторная доставка','Настройки сеанса'],
+    'Нарушена проверяемая гарантия','Недоступно','Самоанализ','Отмена','Повторная доставка','Настройки сеанса','Откат истории'],
   ['en','Local observations','Self-check','24-hour usage','Persona','Behavior check failed','Unavailable',
-    'Reflection','Cancellation','Redelivery','Session settings'],
-  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用','反思','取消','重复投递','会话设置'],
+    'Reflection','Cancellation','Redelivery','Session settings','History rewind'],
+  ['zh','本地观察','自检','24 小时用量','个人资料','行为检查失败','不可用','反思','取消','重复投递','会话设置','历史回退'],
 ])('shows self-check regression and unavailable as distinct observation rows in %s',
-  (locale,title,component,usage,persona,regression,unavailable,reflection,cancellation,replay,settings)=>{
+  (locale,title,component,usage,persona,regression,unavailable,reflection,cancellation,replay,settings,rewind)=>{
     localStorage.setItem('emrg.locale',locale)
     const row={source:'app',component:'self_check',version:'abcdef0',episodes:1,repeats:0,operations:1,gap:false}
     const observations:NonNullable<InitiativeStatus['observations']>=[
@@ -186,6 +186,7 @@ it.each([
       {...row,id:'5',operation:'cancel_scope',outcome:'unavailable'},
       {...row,id:'6',operation:'task_replay',outcome:'regression'},
       {...row,id:'7',operation:'session_settings',outcome:'regression'},
+      {...row,id:'8',operation:'history_rewind',outcome:'regression'},
     ]
     const status:InitiativeStatus={...initiative,mode:'local',observations}
     render(<Initiatives sid={null} active={false} send={vi.fn()} onChat={vi.fn()} initiative={status}/>)
@@ -209,4 +210,7 @@ it.each([
     expect(rows[6]).toHaveTextContent(component+' · '+settings)
     expect(rows[6]).toHaveTextContent(regression)
     expect(rows[6]).not.toHaveTextContent('session_settings')
+    expect(rows[7]).toHaveTextContent(component+' · '+rewind)
+    expect(rows[7]).toHaveTextContent(regression)
+    expect(rows[7]).not.toHaveTextContent('history_rewind')
 })

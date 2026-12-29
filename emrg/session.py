@@ -630,13 +630,40 @@ def _record_digest(record: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _summary_key(record: dict) -> str:
-    """Name a summary, so a rewrite of the archive can tell whether it survived.
-
-    `compact_id` is what `compact` writes; the timestamp is the fallback for a
-    summary old enough to predate it.
-    """
-    return str(record.get("compact_id") or record.get("timestamp") or "")
+def _filter_archive_lines(
+    lines: list[str], standing: list[dict], *, dropped: set[str], cut: str, remaining: int,
+) -> tuple[list[str], int]:
+    """Keep the original lines and carry the remaining visible count to the next day."""
+    survivors: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        parsed: object = None
+        if stripped:
+            try:
+                parsed = json.loads(stripped)
+            except json.JSONDecodeError:
+                pass
+        if not isinstance(parsed, dict):
+            survivors.append(line)
+            continue
+        kind = parsed.get("type")
+        if kind == _HISTORY_DROP_TYPE:
+            survivors.append(line)
+            continue
+        if kind == "summary":
+            # Old archives can reuse a compaction ID or timestamp. Only the exact
+            # summary kept by the rewind can stand in for the surviving conversation.
+            if parsed in standing:
+                survivors.append(line)
+            continue
+        if (cut and str(parsed.get("timestamp", "")) < cut) or _record_digest(parsed) in dropped:
+            # Already out of the view; the marker that hides it stays.
+            survivors.append(line)
+            continue
+        if remaining:
+            remaining -= 1
+            survivors.append(line)
+    return survivors, remaining
 
 
 class SessionMetadataError(OSError):
@@ -1902,8 +1929,8 @@ class Session:
         leaves last month's file with its mtime; the file that holds the cut is written
         to a temporary beside it and renamed over. A day left with nothing is removed.
         """
-        standing = {_summary_key(r) for r in new_history if r.get("type") == "summary"}
-        limit = sum(1 for r in kept_display if r.get("type") != "summary")
+        standing = [r for r in new_history if r.get("type") == "summary"]
+        remaining = sum(1 for r in kept_display if r.get("type") != "summary")
         directory = self._history_dir()
         try:
             entries = sorted(directory.iterdir())
@@ -1913,7 +1940,6 @@ class Session:
                 self.session_id, directory, exc,
             )
             return 0
-        seen = 0
         removed = 0
         for entry in entries:
             if not _DAILY_ARCHIVE_NAME.match(entry.name):
@@ -1927,39 +1953,10 @@ class Session:
             except OSError as exc:
                 logger.warning("cannot read %s: %s", entry.name, exc)
                 continue
-            survivors: list[str] = []
-            for line in lines:
-                stripped = line.strip()
-                parsed: object = None
-                if stripped:
-                    try:
-                        parsed = json.loads(stripped)
-                    except json.JSONDecodeError:
-                        parsed = None
-                if not isinstance(parsed, dict):
-                    survivors.append(line)
-                    continue
-                kind = parsed.get("type")
-                if kind == _HISTORY_DROP_TYPE:
-                    survivors.append(line)
-                    continue
-                if kind == "summary":
-                    if _summary_key(parsed) in standing:
-                        survivors.append(line)
-                    else:
-                        removed += 1
-                    continue
-                if (cut and str(parsed.get("timestamp", "")) < cut) or (
-                    _record_digest(parsed) in dropped
-                ):
-                    # Already out of the view; the marker that hides it stays.
-                    survivors.append(line)
-                    continue
-                if seen < limit:
-                    seen += 1
-                    survivors.append(line)
-                else:
-                    removed += 1
+            survivors, remaining = _filter_archive_lines(
+                lines, standing, dropped=dropped, cut=cut, remaining=remaining,
+            )
+            removed += len(lines) - len(survivors)
             if len(survivors) == len(lines):
                 continue
             if not survivors:

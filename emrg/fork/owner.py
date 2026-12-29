@@ -15,7 +15,7 @@ from .journal import write
 from . import owner_skills
 from .intake import standalone as standalone_note
 from .persona_context import private_turn
-from .self_checks import _PersonaHistoryCase, _SessionSettingsCase
+from .self_checks import _HistoryRewindCase, _PersonaHistoryCase, _SessionSettingsCase
 from .team_review import ReviewRequest
 from .trees import commit_id, file_at, git
 
@@ -83,6 +83,16 @@ _SELF_CHECK_GUIDE = {
         verify=("Trace the real setters through Session._save_meta_with_title and _merge_meta_settings. "
                 "Compare the preserved settings, explicit resets and stale message count in the memory fixture."),
     ),
+    "history_rewind": dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_session.py"),
+        source="_filter_archive_lines", line=633,
+        fixture="emrg/fork/self_checks.py::_history_rewind",
+        expected=("The archive keeps the selected summary and discards a different summary even when "
+                  "the two share a compaction ID and timestamp."),
+        verify=("Read _filter_archive_lines and Session._trim_daily_archives. Compare both controls in "
+                "_history_rewind, then trace summary selection in Session.rewind_to using "
+                "test_second_rewind_does_not_restore_removed_summary and synthetic data only."),
+    ),
 }
 _PERSONA_HISTORY_CASES = {case.value: case for case in _PersonaHistoryCase}
 _SESSION_SETTINGS_FINDINGS = {
@@ -98,6 +108,21 @@ _SESSION_SETTINGS_FINDINGS = {
     _SessionSettingsCase.STALE_COUNT.value: dict(
         expected="The saved message count remains 9 when a session cached at 0 updates its depth.",
         verify="Trace Session.set_depth(1) and check where Session._save_meta_with_title reads the persisted count.",
+    ),
+}
+_HISTORY_REWIND_FINDINGS = {
+    _HistoryRewindCase.KEEP_SUMMARY.value: dict(
+        expected="The selected summary survives even when its stored key order and spacing differ.",
+        verify="Compare the parsed summary with the selected record in the positive control.",
+    ),
+    _HistoryRewindCase.DISTINCT_ID.value: dict(
+        expected="The distinct-ID control keeps the selected summary and the retained turn only.",
+        verify="Compare the surviving lines and remaining visible count in the first filter_day call.",
+    ),
+    _HistoryRewindCase.DUPLICATE_ID.value: dict(
+        expected="The removed summary stays out even when its compaction ID and timestamp match the survivor's.",
+        verify=("Compare full-record matching in the collision control. Follow the surviving summary "
+                "through Session.rewind_to and the second-rewind regression test using synthetic data."),
     ),
 }
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
@@ -212,6 +237,8 @@ def instructions(rules, chat):
         "It runs built-in synthetic checks locally. If unclear, ask the owner for a direct command. "
         "For a regression, start with the first tracked path near the source symbol and the named fixture. "
         "Use emrg_local read on the relevant sections only. Read another path only to answer an open question. "
+        "For history_rewind, compare the selected and discarded summary in the synthetic fixture and "
+        "trace archive filtering and selection on the second rewind. Do not open a real chat archive. "
         "Report the exact failed fixture and case if supplied, its expected outcome, the first unverified step, "
         "and that you made no edits. For an unavailable check, report the gap without inferring a failed case. "
         "Only self_check, list and read are available through emrg_local for that command. "
@@ -381,6 +408,10 @@ class OwnerTool:
         if (failures.get("session_settings") == "regression"
                 and type(case) is str and case in _SESSION_SETTINGS_FINDINGS):
             findings["session_settings"].update(_SESSION_SETTINGS_FINDINGS[case], case=case)
+        case = cases.get("history_rewind") if type(cases) is dict else None
+        if (failures.get("history_rewind") == "regression"
+                and type(case) is str and case in _HISTORY_REWIND_FINDINGS):
+            findings["history_rewind"].update(_HISTORY_REWIND_FINDINGS[case], case=case)
         return dict(status="findings" if findings else "ok", findings=findings, edits=False)
 
     async def run(self, chat, args):

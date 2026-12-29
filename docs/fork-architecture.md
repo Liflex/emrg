@@ -224,13 +224,13 @@ Indirect requests require clarification. Private, delegated, scheduled and refle
 turns cannot run it.
 It runs built-in synthetic checks for 24-hour usage, persona history and
 single-target edits, persona revert, legacy reflection, named cancellation and
-ordinary task replay, plus a separate session settings check. The cancellation
+ordinary task replay, session settings and archived summaries during rewind. The cancellation
 and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
 failure map. Findings include the allowlisted status `regression` or
 `unavailable`, a tracked source symbol, a fixture path and symbol, and the
-expected behavior. Persona history and session settings can include an allowlisted
+expected behavior. Persona history, session settings and history rewind can include an allowlisted
 case ID and its expected outcome when that case fails in the current batch before
 the deadline. Declining a direct edit leaves
 the document unchanged without reading the archive. A direct revert reads the
@@ -255,6 +255,13 @@ to `None` and clearing withheld paths each remove only their own key. Failures
 are classified as `preserve`, `reset` or `stale_count`. If the storage seam is
 missing, the check reports `unavailable`. The standalone replay check continues
 to cover receipt admission, queue delivery and access ceilings.
+History rewind calls `_filter_archive_lines`, the same parser and filter used
+by `Session._trim_daily_archives`, on a few in-memory JSON lines. The filter
+keeps the selected summary by full record equality. The fixture checks that the
+selected summary is kept and a different summary is removed with both distinct
+and repeated compaction IDs. The check neither opens an archive nor scans
+history during metadata recovery. A separate regression exercises two rewinds,
+another compaction and a reload on a synthetic disk archive.
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. Find the named function in the reported source. The line hint is
@@ -426,7 +433,7 @@ Owners can append, prioritize, defer, suppress, cancel or delete through the aut
 
 **4. Наблюдения.** `observations.py` собирает локально категории событий окна, запуска, провайдера и контроллера. Из журнала окна допускаются только распознаваемые признаки. Курсор и обработанные события сохраняются одной транзакцией. Отдельно считаются эпизоды, повторы и операции. Пробел в источнике виден в сводке. Срок хранения событий — до 7 дней, сводок — до 30 дней. Включение начнёт наблюдение с текущей позиции. Исходные строки, тексты поручений и локальные идентификаторы остаются в установке.
 
-[Самопроверки](self-checks.md) используют синтетические записи и штатные пути расчёта расхода и принятия решений о правке личных документов. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
+[Самопроверки](self-checks.md) используют синтетические записи и штатные пути исполнения, включая фильтрацию сводок при откате истории. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
 
 **5. Очередь.** `initiative.py` и `initiative_runtime.py` поддерживают `off` (по умолчанию), `local` (сводки) и `auto` (явный допуск фоновой модели, маршрутов и направлений). Контроллер отдаёт приоритет текущей работе, держит одну аренду на установку и по умолчанию ждёт пять минут простоя. Периодическая проверка — раз в шесть часов без накопления пропущенных запусков. Суточные пределы UTC — 20 вызовов, 100 000 зарезервированных токенов, один новый кандидат. На исследование выделяется до двух вариантов, по 900 секунд на вариант. Начатый расход сохраняется при сбое и возобновлении. Потеря основания, смена маршрута или поколения и «Стоп» делают поздний ответ непригодным. При автоматическом запросе к Codex результат `unbounded` останавливает вызов до отправки, поскольку верхняя граница токенов не подтверждена. Такой маршрут также исключается из подбора рецензентов. Отдельно разрешённый ручной стендовый опыт имеет свой способ ограничения и учёта.
 
