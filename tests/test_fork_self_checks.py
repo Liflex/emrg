@@ -127,6 +127,22 @@ def test_reflection_probe_detects_restored_upstream_hook(monkeypatch):
     check_failures(reflection_off="regression")
 
 
+@pytest.mark.parametrize("fault", ["discard_existing", "ignore_reset"])
+def test_task_replay_detects_lost_session_settings(monkeypatch, fault):
+    from emrg import session
+
+    merge = session._merge_meta_settings
+    check_failures()
+
+    def broken(meta, changes):
+        if fault == "discard_existing":
+            return merge({}, changes)
+        return merge(meta, {key: value for key, value in changes.items() if value is not None})
+
+    monkeypatch.setattr(session, "_merge_meta_settings", broken)
+    check_failures(task_replay="regression")
+
+
 def test_turn_probes_report_missing_module_as_unavailable(monkeypatch):
     monkeypatch.setitem(sys.modules, "emrg.fork.turn_checks", None)
     assert asyncio.run(self_checks.SelfChecks().run()) == {

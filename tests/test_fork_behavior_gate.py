@@ -24,6 +24,7 @@ _PERSONA = "emrg/fork/persona_context.py"
 _CHECKS = "emrg/fork/self_checks.py"
 _TURN_CHECKS = "emrg/fork/turn_checks.py"
 _OBSERVATIONS = "emrg/fork/observations.py"
+_SESSION = "emrg/session.py"
 
 
 @pytest.fixture(scope="module")
@@ -163,6 +164,38 @@ def test_candidate_checks_must_remain_available(desktop, broken):
     assert card["checks"]["behavior"] is False
     assert card["checks"]["ok"] is False
     assert Cards(db).decide(card["id"], card["rev"], card["version"], "accept", "blocked") == "unchecked"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
+def test_session_settings_mutation_blocks_proposal(desktop):
+    repo, base, db = desktop
+    source = read(repo / _SESSION)
+    helper, = (node for node in ast.parse(source).body
+               if isinstance(node, ast.FunctionDef) and node.name == "_merge_meta_settings")
+    original = ast.get_source_segment(source, helper)
+    good = _order(desktop, [_edit(_SESSION, original, original + "\n# Synthetic control")])
+    assert good["checks"]["startup"] is True
+    assert good["checks"]["behavior"] is True
+    assert good["checks"]["ok"] is True
+    assert good["state"] == "review"
+
+    broken = "def _merge_meta_settings(meta, changes):\n    return dict(changes)"
+    bad = _order(desktop, [_edit(_SESSION, original, broken)])
+    assert bad["checks"]["startup"] is True
+    assert bad["checks"]["behavior"] is False
+    assert bad["checks"]["ok"] is False
+    assert Cards(db).decide(bad["id"], bad["rev"], bad["version"], "accept", "blocked") == "unchecked"
+    assert git(repo, "rev-parse", "HEAD") == base
+
+
+def test_session_only_change_requires_behavior_probe(desktop, monkeypatch):
+    repo, base, _ = desktop
+    with (repo / _SESSION).open("a", encoding="utf-8") as file:
+        file.write("\n# Synthetic session edit\n")
+    git(repo, "add", _SESSION)
+    git(repo, "commit", "-m", "Synthetic session edit")
+    monkeypatch.setattr("emrg.fork.evolution.behavior_probe", lambda *_: (True, False))
+    assert inspect_change(repo, base, {}, [_SESSION])["checks"]["behavior"] is False
 
 
 def test_runtime_subdirectory_is_required_but_unrelated_python_is_not(desktop, monkeypatch):
