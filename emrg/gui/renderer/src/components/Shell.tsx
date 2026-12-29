@@ -498,19 +498,48 @@ export function Shell() {
   // Reloading the renderer leaves the main process's open connections in place.
   // A reused connection does not replay resume_result. Read the project's existing
   // session listing, and let live daemon frames take precedence over that read.
+  // A reply without this chat's row (or a rejected read) is an ordinary, temporary
+  // file hiccup — not "known with no mode": retry once, briefly, then stay unknown.
+  // Switching chats, a live frame or unmount cancels the pending timer and result.
   useEffect(() => {
     if (!activeSid || !sandboxProject || liveSandbox) return;
     const b = wsBridge();
     if (!b?.listAgentSessions) return;
+    const listAgentSessions = b.listAgentSessions;
     let active = true;
-    void b.listAgentSessions({ projectPath: sandboxProject }).then(({ sessions }) => {
+    let retried = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleRetry = () => {
+      retried = true;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (active) void listAgentSessions({ projectPath: sandboxProject }).then(({ sessions }) => {
+          if (!active) return;
+          const row = sessions?.find((session) => session.session_id === activeSid);
+          if (row) setListedSandbox({ sid: activeSid, projectPath: sandboxProject, mode: resumeSandboxMode(row) });
+        }).catch(() => {
+          // No response remains: stay unknown, no auto write, no further polling.
+        });
+      }, 250);
+    };
+    void listAgentSessions({ projectPath: sandboxProject }).then(({ sessions }) => {
       if (!active) return;
       const row = sessions?.find((session) => session.session_id === activeSid);
-      setListedSandbox({ sid: activeSid, projectPath: sandboxProject, mode: resumeSandboxMode(row) });
+      if (row) {
+        setListedSandbox({ sid: activeSid, projectPath: sandboxProject, mode: resumeSandboxMode(row) });
+        return;
+      }
+      // The listing answered but has no row for this chat: an absent row is not
+      // a stored "no mode" — keep the pending state and retry exactly once.
+      if (!retried) scheduleRetry();
     }).catch(() => {
       // Until the daemon answers, render no selected tier for this open chat.
+      if (active && !retried) scheduleRetry();
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+    };
   }, [activeSid, sandboxProject, liveSandbox]);
 
   const activeKnown = appState.sessions.find((s) => s.session_id === activeSid);

@@ -109,7 +109,10 @@ Reloading the Liflex renderer can reuse open daemon connections without another
 session listing and matches the exact chat ID. Live `resume_result` and
 `sandbox_set` reports take precedence. While the listing is pending, the mode
 buttons have no selected tier and an ordinary send leaves the tier to the
-daemon. Restoring a mode never sends `set_sandbox`. Explicit choices still wait
+daemon. A listing that answers without the active chat's row, or a rejected
+read, keeps that pending state — one short bounded retry, then it stays
+unknown rather than claiming a stored mode. Restoring a mode never sends
+`set_sandbox`. Explicit choices still wait
 for daemon confirmation.
 
 ### Явная очистка чата
