@@ -223,6 +223,147 @@ def test_failed_legacy_and_lost_receipts_do_not_run_after_reopen(desktop, monkey
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("resume_idle", [False, True], ids=["named-idle", "view-idle"])
+def test_cancel_of_idle_chat_keeps_running_chat(desktop, monkeypatch, resume_idle):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        assert json.loads(request.content)["stream"]
+        calls.append("ordinary")
+        entered.set()
+        await release.wait()
+        return event("synthetic answer")
+
+    active, _ = stand(desktop, monkeypatch, respond)
+    idle = desktop._get_or_create_session("idle-chat", active.cwd)
+    idle.append_message(dict(role="user", content="synthetic idle history"))
+    cwd = str(active.cwd)
+
+    async def exercise():
+        async with connection(desktop) as owner, connection(desktop) as watcher:
+            try:
+                submit(owner, active, "running", "synthetic active turn", tools=[])
+                await asyncio.wait_for(entered.wait(), 5)
+                watcher.incoming.put_nowait(dict(type="resume_session", session_id=active.session_id, cwd=cwd))
+                assert "error" not in await watcher.wait_frame(type="resume_result")
+                cancel = dict(type="cancel")
+                if resume_idle:
+                    owner.incoming.put_nowait(dict(type="resume_session", session_id=idle.session_id, cwd=cwd))
+                    assert "error" not in await owner.wait_frame(type="resume_result")
+                else:
+                    cancel.update(session_id=idle.session_id, cwd=cwd)
+                owner.incoming.put_nowait(cancel)
+                owner.incoming.put_nowait(dict(type="ping"))
+                await owner.wait_frame(type="pong")
+                terminal_or_receipt = [
+                    (f["session_id"], f.get("type"), f.get("cancelled"))
+                    for f in owner.frames + watcher.frames
+                    if f.get("type") == "cancelled" or f.get("done")
+                ]
+                assert terminal_or_receipt == []
+                release.set()
+                recipient = watcher if resume_idle else owner
+                assert await completed(recipient, active, "running") == "synthetic answer"
+                assert calls == ["ordinary"]
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+
+
+def test_named_active_cancel_from_peer_settles_ordinary_receipt(desktop, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        assert json.loads(request.content)["stream"]
+        calls.append("ordinary")
+        entered.set()
+        await release.wait()
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+    sid, cwd = session.session_id, str(session.cwd)
+
+    async def exercise():
+        async with connection(desktop) as owner, connection(desktop) as peer:
+            try:
+                submit(owner, session, "running", "synthetic active turn", tools=[])
+                await asyncio.wait_for(entered.wait(), 5)
+                peer.incoming.put_nowait(dict(type="cancel", session_id=sid, cwd=cwd))
+                terminal = await owner.wait_frame(done=True, request_id="running")
+                assert terminal.get("cancelled") and terminal["session_id"] == sid
+                await owner.wait_frame(type="turn_end", session_id=sid)
+                await peer.wait_frame(type="cancelled", session_id=sid)
+                assert sum(f.get("type") == "cancelled" and f.get("session_id") == sid
+                           for f in owner.frames) == 1
+            finally:
+                release.set()
+        async with reopen(desktop, monkeypatch) as server, connection(server) as owner:
+            submit(owner, session, "running", "synthetic retry", tools=[])
+            await receipt(owner, "running", "cancelled")
+            assert calls == ["ordinary"]
+
+    asyncio.run(exercise())
+
+
+def test_cancel_signals_the_child_without_interrupting_its_parent(desktop, monkeypatch):
+    parent_entered, child_entered = asyncio.Event(), asyncio.Event()
+    release_parent, release_child = asyncio.Event(), asyncio.Event()
+
+    async def respond(request):
+        body = json.loads(request.content)
+        assert body["stream"]
+        if "synthetic child turn" in body["messages"][-1]["content"]:
+            child_entered.set()
+            await release_child.wait()
+            return event("synthetic child answer")
+        parent_entered.set()
+        await release_parent.wait()
+        return event("synthetic parent answer")
+
+    parent, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        async with connection(desktop) as owner, connection(desktop) as watcher:
+            state = {}
+            child = None
+            try:
+                submit(owner, parent, "parent", "synthetic parent turn", tools=[])
+                await asyncio.wait_for(parent_entered.wait(), 5)
+                child = asyncio.create_task(desktop._run_subagent_child(
+                    parent_session_id=parent.session_id, parent_cwd=str(parent.cwd),
+                    prompt="synthetic child turn", intent="", state=state, parent_tools=[],
+                ))
+                await asyncio.wait_for(child_entered.wait(), 5)
+                sid = state["child"]
+                signal = desktop._session_cancel[sid]
+                assert sid not in desktop._session_turn_task
+                child_cwd = desktop._session_task_cwds[sid]
+                watcher.incoming.put_nowait(dict(type="resume_session", session_id=sid, cwd=child_cwd))
+                assert "error" not in await watcher.wait_frame(type="resume_result")
+                owner.incoming.put_nowait(dict(type="cancel", session_id=sid))
+                owner.incoming.put_nowait(dict(type="ping"))
+                await owner.wait_frame(type="pong")
+                assert signal.is_set() and not child.done()
+                assert not desktop._session_cancel[parent.session_id].is_set()
+                assert not any(f.get("type") == "cancelled" for f in owner.frames + watcher.frames)
+                release_child.set()
+                terminal = await watcher.wait_frame(done=True, session_id=sid)
+                assert terminal.get("cancelled") and terminal["content"] == ""
+                assert "synthetic child answer" not in (await asyncio.wait_for(child, 5))["text"]
+                release_parent.set()
+                assert await completed(owner, parent, "parent") == "synthetic parent answer"
+            finally:
+                release_child.set()
+                release_parent.set()
+                if child is not None:
+                    await asyncio.wait_for(child, 5)
+
+    asyncio.run(exercise())
+
+
 def test_check_cancel_rejects_reintroduced_connection_fallback(monkeypatch):
     assert asyncio.run(turn_checks.check_cancel())
     original = EmrgServer._cancel_target
@@ -237,8 +378,11 @@ def test_check_cancel_rejects_reintroduced_connection_fallback(monkeypatch):
 
 def test_check_cancel_detects_a_second_interrupt(monkeypatch):
     assert asyncio.run(turn_checks.check_cancel())
+    original = EmrgServer._request_turn_cancel
 
     def interrupt_again(self, task, event):
+        if task is None:
+            return original(self, task, event)
         event.set()
         task.cancel()
 

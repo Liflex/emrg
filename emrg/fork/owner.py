@@ -59,10 +59,15 @@ _SELF_CHECK_GUIDE = {
     ),
     "cancel_scope": dict(
         paths=("emrg/server/daemon.py", "emrg/fork/turn_checks.py"),
-        source="EmrgServer._cancel_target", line=2185,
+        source="EmrgServer._cancel_target", line=2201,
         fixture="emrg/fork/turn_checks.py::check_cancel",
-        expected="An explicit session ID resolves only to that session. A stale ID resolves to no event or task.",
-        verify="Compare the resolver's targets for stale, matching and implicit session IDs with two synthetic sessions.",
+        expected=("Cancellation uses the named session or the current view. An idle view leaves the previous "
+                  "turn running. Connection-local handles are used only when neither ID is available. "
+                  "A child with only an event receives the signal without a task cancellation receipt."),
+        verify=("Read EmrgServer._cancel_target and check_cancel. Compare an idle view after switching from a "
+                "running chat, an explicit active target, and a connection without a selected chat. "
+                "Trace _handle_client and _request_turn_cancel for the child signal and the receipt boundary. "
+                "Verify frame delivery and the ordinary terminal outcome with a synthetic transport test."),
     ),
     "task_replay": dict(
         paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py"),
