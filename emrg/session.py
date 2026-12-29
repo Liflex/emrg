@@ -371,18 +371,17 @@ def _archive_lines(path: Path) -> list[bytes]:
             for line in path.read_bytes().splitlines(keepends=True)]
 
 
-def _merge_archive(source: Path, destination: Path) -> None:
-    """Append the records ``source`` holds to ``destination``, each one once.
+def _merge_archive(io_source: Path, destination: Path, io_destination: Path) -> None:
+    """Append each record from the legacy archive to the destination once.
 
     Idempotent, and that is what makes an interrupted migration safe to repeat: a second
     run over the same pair adds nothing. The merged content is written to a staging file
     beside the destination and renamed into place, so a death mid-write leaves the
     previous file whole rather than half-written; only then is the source removed.
     """
-    io_destination = _daily_archive_io_path(destination)
     kept = _archive_lines(io_destination)
     seen = set(kept)
-    for line in _archive_lines(source):
+    for line in _archive_lines(io_source):
         if line in seen:
             continue
         seen.add(line)
@@ -395,7 +394,7 @@ def _merge_archive(source: Path, destination: Path) -> None:
     _refuse_a_non_regular_subject(staging, io_path=io_staging)
     io_staging.write_bytes(b"".join(kept))
     io_staging.replace(io_destination)
-    source.unlink()
+    io_source.unlink()
 
 
 def _refuse_a_non_regular_subject(path: Path, *, io_path: Path | None = None) -> None:
@@ -578,6 +577,7 @@ DAILY_HISTORY_DIR = "history"
 _DAILY_ARCHIVE_NAME = re.compile(r"^history_\d{6}\.jsonl$")
 
 _WINDOWS_PATH_LIMIT = 260
+_WINDOWS_HISTORY_DIRECTORY_LIMIT = 248
 
 
 def _windows_path_units(path: Path) -> int:
@@ -589,10 +589,22 @@ def _daily_archive_io_path(path: Path) -> Path:
     """Use Win32 extended spelling only for ordinary absolute daily archive paths."""
     if os.name != "nt" or _windows_path_units(path) < _WINDOWS_PATH_LIMIT:
         return path
-    return _ordinary_extended_archive_path(path)
+    return _ordinary_extended_path(path)
 
 
-def _ordinary_extended_archive_path(path: Path) -> Path:
+def _prepare_daily_archive(path: Path) -> Path:
+    """Create the archive directory and return the spelling for opening the file."""
+    io_path = _daily_archive_io_path(path)
+    parent = path.parent
+    # Win32 directory creation reaches its limit before file open does. Extend only
+    # this directory at that boundary, using the spelling already checked for the file.
+    if io_path != path and _windows_path_units(parent) == _WINDOWS_HISTORY_DIRECTORY_LIMIT:
+        parent = io_path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    return io_path
+
+
+def _ordinary_extended_path(path: Path) -> Path:
     """Find the extended spelling without following a Windows reparse point."""
     name = str(path)
     if not re.fullmatch(r"[A-Za-z]:\\", path.anchor) or ntpath.normpath(name) != name:
@@ -630,7 +642,7 @@ def _unlink_long_daily_archives(target: Path) -> None:
         if _windows_path_units(directory) + max_tail < _WINDOWS_PATH_LIMIT:
             continue
         try:
-            if _ordinary_extended_archive_path(directory) == directory:
+            if _ordinary_extended_path(directory) == directory:
                 continue
             entries = list(directory.iterdir())
         except (FileNotFoundError, NotADirectoryError):
@@ -640,18 +652,21 @@ def _unlink_long_daily_archives(target: Path) -> None:
             staged = nested and entry.suffix in (".cut", ".merging")
             if not _DAILY_ARCHIVE_NAME.fullmatch(entry.stem if staged else entry.name):
                 continue
-            io_path = _daily_archive_io_path(entry)
-            if io_path == entry:
-                continue
-            try:
-                info = io_path.lstat()
-            except FileNotFoundError:
-                continue
-            if (
-                stat.S_ISREG(info.st_mode)
-                and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
-            ):
-                io_path.unlink(missing_ok=True)
+            _unlink_extended_history_file(entry, _daily_archive_io_path(entry))
+
+
+def _unlink_extended_history_file(path: Path, io_path: Path) -> None:
+    if io_path == path:
+        return
+    try:
+        info = io_path.lstat()
+    except FileNotFoundError:
+        return
+    if (
+        stat.S_ISREG(info.st_mode)
+        and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    ):
+        io_path.unlink(missing_ok=True)
 
 
 #: The `type` of an archive line that is not a transcript record but a note *about* the
@@ -787,6 +802,16 @@ _HISTORY_STATE_KEYS = (
     "history_revision", "message_count", "compact_count", "last_compact_at", "updated_at",
 )
 _HISTORY_STATE_FILE = "history-checkpoint.json"
+# At the supported daily path of 269 units, its sibling checkpoint is 264.
+_WINDOWS_CHECKPOINT_PATH_LIMIT = 264
+
+
+def _history_checkpoint_io_path(path: Path) -> Path:
+    if os.name == "nt":
+        units = _windows_path_units(path)
+        if _WINDOWS_PATH_LIMIT <= units <= _WINDOWS_CHECKPOINT_PATH_LIMIT:
+            return _ordinary_extended_path(path)
+    return path
 
 
 def _serialize_history(method):
@@ -868,9 +893,14 @@ def _decode_meta(data: bytes, session_id: str) -> dict:
 @contextmanager
 def _staged_session_file(path: Path, lines: Iterable[str]):
     staged = None
+    prefix = f".{path.stem}-"
+    # Keep temporary checkpoint names as short as live history's staging names,
+    # including when the final checkpoint still fits the ordinary Win32 limit.
+    if os.name == "nt" and path.name == _HISTORY_STATE_FILE:
+        prefix = ".history-"
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.stem}-", delete=False,
+            mode="w", encoding="utf-8", dir=path.parent, prefix=prefix, delete=False,
         ) as stream:
             staged = Path(stream.name)
             stream.writelines(lines)
@@ -918,7 +948,8 @@ def _history_state(meta: dict) -> dict:
 
 
 def _rewrite_checkpoints(path: Path) -> list[dict]:
-    data, _ = _read_metadata_snapshot(path.with_name(_HISTORY_STATE_FILE))
+    checkpoint = _history_checkpoint_io_path(path.with_name(_HISTORY_STATE_FILE))
+    data, _ = _read_metadata_snapshot(checkpoint)
     if data is None:
         return []
     try:
@@ -1552,21 +1583,20 @@ class Session:
         for entry in entries:
             if not _DAILY_ARCHIVE_NAME.match(entry.name):
                 continue
-            # `is_file()` is true only for a regular file. The session directory sits
-            # inside the agent's own workspace, so a FIFO at this name is a thing a
-            # session can create, and the read that merges it would never return.
-            if not entry.is_file():
-                continue
             destination = target / entry.name
             try:
-                target.mkdir(parents=True, exist_ok=True)
-                io_destination = _daily_archive_io_path(destination)
+                io_source = _daily_archive_io_path(entry)
+                # The workspace can hold a FIFO at this name. Only regular files
+                # can be migrated, and a legacy source can also reach MAX_PATH.
+                if not io_source.is_file():
+                    continue
+                io_destination = _prepare_daily_archive(destination)
                 if io_destination.exists():
-                    _merge_archive(entry, destination)
+                    _merge_archive(io_source, destination, io_destination)
                 else:
                     # `replace` is a rename inside one directory tree: the archive keeps
                     # its bytes and its inode instead of being copied across the disk.
-                    entry.replace(io_destination)
+                    io_source.replace(io_destination)
             except (OSError, NotARegularFile) as exc:
                 logger.warning(
                     "session %s: cannot move %s into %s: %s",
@@ -1615,8 +1645,7 @@ class Session:
         # helper: a path helper that writes is a second writer, and a fresh session has no
         # archive yet.
         daily_path = self._daily_history_path()
-        daily_path.parent.mkdir(parents=True, exist_ok=True)
-        io_path = _daily_archive_io_path(daily_path)
+        io_path = _prepare_daily_archive(daily_path)
         _refuse_a_non_regular_subject(daily_path, io_path=io_path)
         with open(io_path, "a", encoding="utf-8") as f:
             f.write(line)
@@ -1891,8 +1920,7 @@ class Session:
         entry.update({k: v for k, v in record.items() if k != "timestamp"})
         daily_path = self._daily_history_path()
         try:
-            daily_path.parent.mkdir(parents=True, exist_ok=True)
-            io_path = _daily_archive_io_path(daily_path)
+            io_path = _prepare_daily_archive(daily_path)
             _refuse_a_non_regular_subject(daily_path, io_path=io_path)
             with open(io_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry, ensure_ascii=False) + "\n")
@@ -2442,8 +2470,7 @@ class Session:
             marker["before"] = before
         path = self._daily_history_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            io_path = _daily_archive_io_path(path)
+            io_path = _prepare_daily_archive(path)
             _refuse_a_non_regular_subject(path, io_path=io_path)
             with open(io_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(marker, ensure_ascii=False) + "\n")
@@ -2553,7 +2580,7 @@ class Session:
         lines = (json.dumps(record, ensure_ascii=False) + "\n" for record in records)
         with _staged_session_file(path, lines) as staged:
             new["history_revision"] = _history_revision(staged)
-            checkpoint_path = path.with_name(_HISTORY_STATE_FILE)
+            checkpoint_path = _history_checkpoint_io_path(path.with_name(_HISTORY_STATE_FILE))
             revision = _meta_revision(_meta_stat(checkpoint_path))
             with _staged_session_file(checkpoint_path, (json.dumps([old, new]),)) as checkpoint:
                 _publish_session_file(checkpoint, checkpoint_path, revision,
@@ -2701,6 +2728,8 @@ class Session:
         if target.exists():
             if os.name == "nt":
                 _unlink_long_daily_archives(target)
+                checkpoint = target / _HISTORY_STATE_FILE
+                _unlink_extended_history_file(checkpoint, _history_checkpoint_io_path(checkpoint))
             shutil.rmtree(target)
             logger.info("session deleted: %s", session_id)
             # Global index (rant 2026-08-13T16:42:22): drop the deleted session.
