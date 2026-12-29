@@ -244,7 +244,7 @@ Indirect requests require clarification. Private, delegated, scheduled and refle
 turns cannot run it.
 It runs built-in synthetic checks for 24-hour usage, persona history and
 single-target edits, persona revert, legacy reflection, cancellation scope and
-ordinary task replay, plus separate checks for session settings and archived summaries during rewind. The cancellation
+ordinary task replay, session settings, archived summaries during rewind and HTTP stream replay. The cancellation
 and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
@@ -298,6 +298,13 @@ to cover receipt admission, queue delivery and access ceilings.
 `Session.rewind_to` с архивом в памяти для проверки усечения и сохранения сводок.
 Отдельный тест на синтетических файлах проверяет два отката, промежуточную компактацию
 и повторное открытие сеанса. Восстановление метаданных по-прежнему не читает архивы.
+
+`stream_replay` executes the `LlmClient.chat_stream` method with a bounded in-memory
+SSE source and fixture-local backoff and log sinks. A second request after text or a
+tool fragment followed by EOF is a regression. The controls allow a retry after an
+empty EOF and normal completion after `finish_reason`. Unexpected results and fixture
+failures report unavailability. The same check joins the frozen Windows candidate
+behavior suite and stays within the existing one-second diagnostic batch.
 
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
