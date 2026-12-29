@@ -270,9 +270,12 @@ Direct owner proposals for renderer/src TS, TSX and CSS use installed parsers on
 candidate text. Vite checks the candidate entry point and imports in memory with
 installed plugins. It ignores candidate configuration and environment files.
 It does not run the app or test UI behavior.
-Python runtime proposals in `emrg/fork/**` and `emrg/server/**` report startup
-and synthetic behavior separately as `checks.startup` and `checks.behavior`.
+Python runtime proposals in `emrg/fork/**`, `emrg/server/**`, and `emrg/session.py`
+report startup and synthetic behavior separately as `checks.startup` and
+`checks.behavior`.
 The behavior gate exercises the candidate in a disposable Windows AppContainer.
+The pure settings merge check verifies that unrelated updates preserve restricted
+settings and explicit resets remove only the named settings.
 Frozen checks preserve the accepted behavior, and prospective checks exercise
 the intended repair. Failure blocks `checks.ok`. The owner tool reports each
 recorded pass separately. See [candidate behavior checks](behavior-checks.md).
