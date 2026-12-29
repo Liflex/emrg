@@ -2199,15 +2199,18 @@ class EmrgServer:
 
     @staticmethod
     def _cancel_target(explicit_sid, current_sid, events, tasks, local_event, local_task):
-        if explicit_sid:
-            return explicit_sid, events.get(explicit_sid), tasks.get(explicit_sid)
-        sid = current_sid or ""
-        task = tasks.get(sid)
-        if task is not None:
-            return sid, events.get(sid), task
-        return sid, local_event, local_task
+        sid = explicit_sid or current_sid
+        if sid:
+            return sid, events.get(sid), tasks.get(sid)
+        # Connection-local handles are only a fallback without a selected session.
+        return "", local_event, local_task
 
     def _request_turn_cancel(self, task, event, *, explicit=True):
+        if task is None:
+            # A child can register only a cooperative signal, without a turn task.
+            if event is not None:
+                event.set()
+            return
         if task.cancelling():
             return  # A second interrupt could abort terminal delivery and cleanup.
         before_cancel = getattr(self, "_before_cancel", None)
@@ -2286,8 +2289,13 @@ class EmrgServer:
                         data.get("session_id"), last_session_id, self._session_cancel,
                         self._session_turn_task, _cancel_event, _tool_task,
                     )
-                    # An idle target has no turn to cancel and does not change the view.
-                    if cancel_target[2] is None or cancel_target[2].done():
+                    _, event, cancel_task = cancel_target
+                    # A signal-only child can stop cooperatively. With no task to
+                    # interrupt, keep the current view and send no receipt.
+                    if cancel_task is None:
+                        self._request_turn_cancel(None, event)
+                        continue
+                    if cancel_task.done():
                         continue
 
                 # Track session for disconnect-time consolidation

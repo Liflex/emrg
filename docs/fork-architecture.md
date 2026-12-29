@@ -91,8 +91,11 @@ custom local templates, read-only tools and the background model. Changes to the
 fork use the review queue. Remote configuration, relay, automatic publication and
 the original Git worker stay off.
 
-Named cancellation acts only on its matching request. A stale named request
-never falls back to the currently running turn. Ordinary task delivery checks
+Cancellation uses the named chat or the current view when the ID is omitted.
+Connection-local handles are a fallback only when neither ID is available.
+Cancelling an idle chat leaves other turns running. A child registered with only
+an event receives a cooperative signal without moving the view or emitting a task
+cancellation receipt. Ordinary task delivery checks
 the request ID in its canonical chat before binding a provider or running tools.
 A retry cannot execute a second copy of the task. See [turn integrity](turn-integrity.md).
 On Windows, daily history supports paths longer than 259 characters on local
@@ -223,7 +226,7 @@ Its timestamp is formatting metadata. The remaining quote must match the current
 Indirect requests require clarification. Private, delegated, scheduled and reflection
 turns cannot run it.
 It runs built-in synthetic checks for 24-hour usage, persona history and
-single-target edits, persona revert, legacy reflection, named cancellation and
+single-target edits, persona revert, legacy reflection, cancellation scope and
 ordinary task replay, plus a separate session settings check. The cancellation
 and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
@@ -237,8 +240,9 @@ the document unchanged without reading the archive. A direct revert reads the
 archived revision once for the exact approval preview and leaves the document
 unchanged when declined. An engine error or unexpected result yields `unavailable`. The
 background collector receives only the aggregate check and outcome codes.
-Cancellation exercises the resolver. Replay starts with receipt admission on
-in-memory SQLite. For retained inbox rows, trace `_separate_turn` and
+Cancellation exercises the resolver for named and implicit targets, cooperative
+child signalling, and repeated interruption during task cleanup. Replay starts
+with receipt admission on in-memory SQLite. For retained inbox rows, trace `_separate_turn` and
 `_claim_inbox_injection` in `native.py`. A read-only message must stay separate
 from an active writer. An owner downgrade narrows active and waiting ordinary
 requests before acknowledgement. Later upgrades leave their restricted ceilings
