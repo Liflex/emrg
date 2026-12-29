@@ -235,6 +235,17 @@ def test_check_cancel_rejects_reintroduced_connection_fallback(monkeypatch):
     assert not asyncio.run(turn_checks.check_cancel())
 
 
+def test_check_cancel_detects_a_second_interrupt(monkeypatch):
+    assert asyncio.run(turn_checks.check_cancel())
+
+    def interrupt_again(self, task, event):
+        event.set()
+        task.cancel()
+
+    monkeypatch.setattr(EmrgServer, "_request_turn_cancel", interrupt_again)
+    assert not asyncio.run(turn_checks.check_cancel())
+
+
 def test_check_replay_rejects_reintroduced_duplicate_admission(monkeypatch):
     assert asyncio.run(turn_checks.check_replay())
     original = TurnReceipts.outcome
