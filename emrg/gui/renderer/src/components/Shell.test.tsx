@@ -30,6 +30,7 @@ function mockEmrg() {
   const listAgents = vi.fn().mockResolvedValue([{ name: "emrg", path: "/p/emrg" }]);
   // issue #2978：搜索浮层问「全部 agent 的全部会话」——一次请求，无参数
   const listAllSessions = vi.fn().mockResolvedValue({ sessions: [] });
+  const listAgentSessions = vi.fn().mockResolvedValue({ sessions: [] });
   const listTasks = vi.fn().mockResolvedValue([{ name: "evo", type: "evolution", enabled: true, session_id: "evo", agent_path: "/p/emrg" }]);
   const listRants = vi.fn().mockResolvedValue([{ timestamp: "2026-08-26T12:00:00+08:00", agent: "emrg", status: "pending", message: "x" }]);
   const listMemories = vi.fn().mockResolvedValue([]);
@@ -94,6 +95,7 @@ function mockEmrg() {
     compactSession,
     listAgents,
     listAllSessions,
+    listAgentSessions,
     listTasks,
     listRants,
     listMemories,
@@ -132,6 +134,7 @@ function mockEmrg() {
     clearSession,
     listAgents,
     listAllSessions,
+    listAgentSessions,
     listTasks,
     listRants,
     listHistory,
@@ -1621,6 +1624,96 @@ describe("Shell — 会话信息行 + /指令接线（rant 2026-09-01T20:16:55 /
     expect(sent.text).toBe("hello");
     // ② 屏幕上是那句话，不是「请先创建一个对话」——后者正是这条 issue 要拆的墙。
     expect(screen.queryByText("Start a conversation first.")).toBeNull();
+  });
+
+  it("Liflex: restores the saved mode after reloading the renderer on an open connection", async () => {
+    const m = mockEmrg();
+    const chats = [
+      { sid: "s1", title: "Alpha", projectPath: "/p/alpha" },
+      { sid: "s2", title: "Beta", projectPath: "/p/beta" },
+    ];
+    m.init.mockResolvedValue({
+      config_exists: true, api_key_configured: true, sessions_restored: true,
+      activeSid: "s1", open_sessions: chats, sessions: [],
+    });
+    m.listAgentSessions.mockImplementation(async ({ projectPath }) => ({
+      sessions: projectPath === "/p/alpha"
+        ? [{ session_id: "s1", sandbox: "read-only" }]
+        : [{ session_id: "s2", sandbox: "workspace-write" }],
+    }));
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({ status: "offline" }) });
+    try {
+      const original = render(wrapper(<Shell />));
+      await screen.findByRole("button", { name: "/Alpha" });
+      act(() => m.emit({
+        type: "command_result", sid: "s1",
+        data: { type: "resume_result", session_id: "s1", meta: { sandbox: "read-only" } },
+      }));
+      expect(screen.getByTestId("sandbox-read-only")).toHaveAttribute("aria-pressed", "true");
+      original.unmount();
+
+      // The main process keeps both sockets. Neither init nor switching to an
+      // already open chat causes another resume_result.
+      render(wrapper(<Shell />));
+      await userEvent.click(await screen.findByRole("button", { name: "/Alpha" }));
+      await waitFor(() => expect(screen.getByTestId("sandbox-read-only")).toHaveAttribute("aria-pressed", "true"));
+      expect(screen.getByTestId("sandbox-workspace-write")).toHaveAttribute("aria-pressed", "false");
+      expect(m.setSandbox).not.toHaveBeenCalled();
+
+      await typeIntoComposer("synthetic message");
+      await userEvent.click(screen.getByTestId("composer-send"));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "s1", sandbox: "read-only" }),
+      ));
+
+      m.switchSession.mockImplementation(async ({ sessionId }) => {
+        m.emit(openSessionsFrame(chats, sessionId));
+        return { ok: true };
+      });
+      await userEvent.click(screen.getByRole("button", { name: "/Beta" }));
+      await waitFor(() => expect(screen.getByTestId("sandbox-workspace-write")).toHaveAttribute("aria-pressed", "true"));
+      await userEvent.click(screen.getByRole("button", { name: "/Alpha" }));
+      await waitFor(() => expect(screen.getByTestId("sandbox-read-only")).toHaveAttribute("aria-pressed", "true"));
+      expect(m.setSandbox).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Liflex: leaves the tier to the daemon during hydration and ignores an older listing after a manual change", async () => {
+    const m = mockEmrg();
+    const chats = [{ sid: "s1", title: "Alpha", projectPath: "/p/alpha" }];
+    m.init.mockResolvedValue({
+      config_exists: true, api_key_configured: true, sessions_restored: true,
+      activeSid: "s1", open_sessions: chats, sessions: [],
+    });
+    let reply!: (result: { sessions: { session_id: string; sandbox: string }[] }) => void;
+    m.listAgentSessions.mockImplementation(() => new Promise(resolve => { reply = resolve; }));
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({ status: "offline" }) });
+    try {
+      render(wrapper(<Shell />));
+      await waitFor(() => expect(m.listAgentSessions).toHaveBeenCalledWith({ projectPath: "/p/alpha" }));
+      expect(within(screen.getByTestId("sandbox-switcher")).queryAllByRole("button", { pressed: true })).toHaveLength(0);
+      expect(m.setSandbox).not.toHaveBeenCalled();
+
+      await typeIntoComposer("synthetic message while loading");
+      await userEvent.click(screen.getByTestId("composer-send"));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "s1", sandbox: null }),
+      ));
+
+      await userEvent.click(screen.getByTestId("sandbox-read-only"));
+      await waitFor(() => expect(m.setSandbox).toHaveBeenCalledWith({ sessionId: "s1", mode: "read-only" }));
+      await act(async () => m.emit({
+        type: "sandbox_set", sid: "s1", data: { session_id: "s1", mode: "read-only" },
+      }));
+      await act(async () => reply({ sessions: [{ session_id: "s1", sandbox: "workspace-write" }] }));
+      expect(screen.getByTestId("sandbox-read-only")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getByTestId("sandbox-workspace-write")).toHaveAttribute("aria-pressed", "false");
+      expect(m.setSandbox).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("Liflex: applies the empty composer's read-only choice before the first AI TEAM message", async () => {

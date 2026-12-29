@@ -154,6 +154,8 @@ export interface ComposerProps {
    */
   onSandboxChange?: (mode: SandboxTier) => void;
   sandboxStatus?: "pending" | "failed";
+  /** An open session whose saved sandbox has not been reported yet. */
+  sandboxUnknown?: boolean;
   /**
    * The session's extra writable roots, as the daemon last reported them, or
    * null/undefined when it has not said (rant 2026-10-09T09:43:39, GUI half).
@@ -317,6 +319,7 @@ export function Composer({
   onCommand,
   onSandboxChange,
   sandboxStatus,
+  sandboxUnknown = false,
   sandboxRoots = null,
   inputHistory = null,
   onPromptSent,
@@ -375,8 +378,8 @@ export function Composer({
   // daemon 的会话属性，显示读 `sandbox` prop，点击走 onSandboxChange 上报。
   const [localTier, setLocalTier] = useState<SandboxTier>(sanitizeSandbox(sandbox) ?? "workspace-write");
   const parentOwnsTier = typeof onSandboxChange === "function";
-  const tier: SandboxTier = parentOwnsTier
-    ? (sanitizeSandbox(sandbox) ?? "workspace-write")
+  const tier = parentOwnsTier
+    ? (sanitizeSandbox(sandbox) ?? (sandboxUnknown ? null : "workspace-write"))
     : localTier;
   const chooseTier = (next: SandboxTier): void => {
     if (parentOwnsTier) onSandboxChange?.(next);

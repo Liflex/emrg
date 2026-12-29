@@ -13,6 +13,8 @@ export interface OpenSessionEntry {
   title?: string;
   /** 项目名（空 → 归入当前项目） */
   projectName?: string;
+  /** The project of the open connection, as reported by the main process. */
+  projectPath?: string | null;
   /** 进入列表的时刻（ISO）：写一次，此后不变；位置只由它与拖拽决定 */
   openedAt?: string;
   /** 最后一次活动（ISO）：只供上限裁剪挑出最久无活动的一条，不决定顺序 */
