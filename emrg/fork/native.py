@@ -1211,15 +1211,14 @@ class DesktopServer(EmrgServer):
         )
 
     async def _send_ordinary_replay(self, ws, sid, rid, outcome):
+        if outcome == "admission_failed":
+            return await self._send_task_admission_failed(ws, sid, rid)
         frame = dict(session_id=sid, request_id=rid, request_outcome=outcome)
         if outcome == "inbox_write_failed":
             frame.update(type="task_rejected", request_outcome="interrupted",
                          error="Не удалось сохранить запрос в очереди. Отправьте сообщение заново.")
         elif outcome == "interrupted":
             frame.update(type="task_rejected", error="Выполнение запроса прервано. Итог не подтверждён.")
-        elif outcome == "admission_failed":
-            frame.update(type="task_rejected",
-                         error="Не удалось сохранить допуск запроса. Повторите отправку.")
         if outcome == "in_progress":
             await self._send(ws, dict(frame, type="task_replay"))
         else:

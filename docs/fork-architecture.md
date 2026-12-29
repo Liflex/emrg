@@ -285,6 +285,12 @@ in the named chat and preserves any live turn timer. Cleanup removes retained
 legacy rows already rejected or settled without counting them as newly discarded
 work. An I/O or UTF-8 error in the separate prompt recall file leaves the
 connection, delivery and owner binding active and preserves the existing bytes.
+A session metadata I/O error before ordinary admission returns the same
+request-scoped `task_rejected` to the submitting connection. The request creates
+no inbox entry or receipt and can be sent again after storage becomes available.
+Metadata I/O errors while opening the session or saving its sandbox mode return
+`sandbox_set` with a session ID and an error only to the requesting connection.
+The successful change is broadcast only after the new mode is persisted.
 An ordinary request absorbed into an active turn receives its own terminal
 receipt on the originating connection even when the answer streams under the
 root request ID.
