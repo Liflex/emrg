@@ -301,6 +301,7 @@ async def _session_settings_clear_read():
 
     marker = "synthetic metadata unreadable"
     cwd, session_id, epoch = "synthetic-clear", "synthetic", 4
+    connection = object()
 
     class MemoryServer:
         def __init__(self):
@@ -312,8 +313,8 @@ async def _session_settings_clear_read():
             self.opened.append((requested_id, str(requested_cwd)))
             raise SessionMetadataError(marker)
 
-        async def _send(self, _ws, frame):
-            self.frames.append(frame)
+        async def _send(self, ws, frame):
+            self.frames.append((ws, frame))
             return True
 
         def _observe_storage_error(self, operation, observed_epoch):
@@ -325,15 +326,16 @@ async def _session_settings_clear_read():
     try:
         await EmrgServer._process_message(
             server, {"type": "clear_session", "session_id": session_id, "cwd": cwd},
-            None, storage_epoch=epoch,
+            connection, storage_epoch=epoch,
         )
     except SessionMetadataError:
         return _SessionSettingsCase.CLEAR_READ
     if server.opened != [(session_id, cwd)] or len(server.frames) != 1:
         return _SessionSettingsCase.CLEAR_READ
-    result, = server.frames
+    (recipient, result), = server.frames
     error = result.get("error")
-    if (result.get("type") != "clear_result"
+    if (recipient is not connection
+            or result.get("type") != "clear_result"
             or result.get("ok") is not False
             or result.get("session_id") != session_id
             or not isinstance(error, str) or not error.strip()
