@@ -2207,11 +2207,11 @@ class EmrgServer:
             return sid, events.get(sid), task
         return sid, local_event, local_task
 
-    def _request_turn_cancel(self, task, event):
+    def _request_turn_cancel(self, task, event, *, explicit=True):
         if task.cancelling():
             return  # A second interrupt could abort terminal delivery and cleanup.
         before_cancel = getattr(self, "_before_cancel", None)
-        if before_cancel:
+        if explicit and before_cancel:
             before_cancel(task)
         if event is not None:
             event.set()
@@ -2507,7 +2507,7 @@ class EmrgServer:
                     pass
             # Cancel any running tool task on disconnect
             if _tool_task and not _tool_task.done():
-                self._request_turn_cancel(_tool_task, _cancel_event)
+                self._request_turn_cancel(_tool_task, _cancel_event, explicit=False)
                 try:
                     await _tool_task
                 except asyncio.CancelledError:
