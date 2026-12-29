@@ -3,17 +3,21 @@
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 import json
+import sqlite3
 import threading
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from emrg import sessions_index
 from emrg.config import LlmConfig
 from emrg.fork import initiative_runtime, observations
 from emrg.fork.instance import Runtime
 from emrg.fork.native import DesktopServer
 from emrg.fork.routes import LocalClient, Route
+from emrg.server import inbox
+from emrg.session import ClearHistoryError, Session
 from emrg.tools.read_tool import ReadTool
 from tests.test_fork_initiative_runtime import configure
 from tests.test_fork_persona_context import event
@@ -56,6 +60,8 @@ def stand(tmp_path, monkeypatch):
             return client
 
         monkeypatch.setattr(Route, "client", fake_client)
+        assert root.resolve().is_relative_to(tmp_path.resolve())
+        assert sessions_index.sessions_index_path().resolve().is_relative_to(tmp_path.resolve())
         runtime = Runtime(root, 1)
         runtime.profiles.save(dict(id="synthetic", url="https://synthetic.invalid/v1", models=["model"]), "")
         runtime.profiles.select("default", "synthetic", "model")
@@ -99,6 +105,168 @@ def assert_no_raw_contents(runtime):
 
 def unauthorized():
     return httpx.Response(401, json={"error": {"message": _PROVIDER_ERROR}})
+
+
+@pytest.mark.parametrize("mode", ["local", "off", "auto"])
+def test_storage_failures_reach_only_local_observation_counts(stand, monkeypatch, mode):
+    open_controller, chat = stand
+    category_errors = ("history_view", "history_clear", "recall_save", "recall_list", "inbox_write")
+    provider_calls = []
+    events = []
+
+    def failed(*_args, **_kwargs):
+        raise OSError("synthetic-exception", str(chat.cwd))
+
+    async def respond(request):
+        provider_calls.append(request.url.host)
+        return event("synthetic-answer")
+
+    async def exercise():
+        async with open_controller(respond) as desktop, connected(desktop) as ui:
+            runtime = desktop.runtime
+            if mode == "auto":
+                runtime.profiles.select("background", "synthetic", "model")
+                initiative = runtime.initiative_runtime
+                assert initiative.handle(dict(action="configure", mode="auto",
+                                              directions=["defect", "improvement", "capability"],
+                                              routes=["synthetic / model"],
+                                              route_snapshot=initiative.status()["route_snapshot"]))["status"] == "ok"
+            elif mode == "local":
+                set_mode(runtime, mode)
+            desktop._get_or_create_session(chat.session_id, chat.cwd)
+            original_observe = runtime.observe
+
+            def observe(*args, **kwargs):
+                events.append((args, kwargs))
+                return original_observe(*args, **kwargs)
+
+            monkeypatch.setattr(runtime, "observe", observe)
+
+            async def command(kind, result):
+                ui.incoming.put_nowait(dict(type=kind, session_id=chat.session_id, cwd=str(chat.cwd)))
+                return await ui.wait_frame(type=result)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "read_transcript", failed)
+                assert (await command("list_history", "history_list"))["error"]
+            with monkeypatch.context() as patch:
+                def refuse_clear(_session):
+                    raise ClearHistoryError("Synthetic clear refusal")
+
+                patch.setattr(Session, "clear", refuse_clear)
+                assert (await command("clear_session", "clear_result"))["ok"] is False
+            with monkeypatch.context() as patch:
+                patch.setattr(Session, "append_input_history", failed)
+                patch.setattr(Session, "read_input_history", failed)
+                submit(ui, chat, "synthetic-saved", _PROMPT, tools=[])
+                assert (await ui.wait_frame(done=True, request_id="synthetic-saved"))["content"] == "synthetic-answer"
+                await ui.wait_frame(type="turn_end", session_id=_CHAT)
+                assert (await command("list_input_history", "input_history"))["error"]
+            with monkeypatch.context() as patch:
+                patch.setattr(inbox, "append_row", failed)
+                submit(ui, chat, "synthetic-refused", _PROMPT, tools=[])
+                refused = await ui.wait_frame(type="task_rejected", request_id="synthetic-refused")
+                assert refused["done"] and refused["request_outcome"] == "interrupted"
+            submit(ui, chat, "synthetic-refused", _PROMPT, tools=[])
+            assert (await ui.wait_frame(type="task_rejected", request_id="synthetic-refused"))["done"]
+            assert "entries" in await command("list_input_history", "input_history")
+            await asyncio.gather(*getattr(desktop, "_storage_observations", ()))
+
+            if mode == "auto":
+                async def communicate():
+                    return b'{"mode":"auto","pending":false}', b""
+
+                async def collector(*_args, **_kwargs):
+                    return SimpleNamespace(communicate=communicate, returncode=0)
+
+                async def skip_self_checks():
+                    pass
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(asyncio, "create_subprocess_exec", collector)
+                    patch.setattr(initiative, "_collect_self_checks", skip_self_checks)
+                    await initiative._collect()
+
+            status = runtime.initiative_runtime.status()
+            expected = {} if mode == "off" else {("storage", op, "error"): 1 for op in category_errors}
+            actual = {(row["component"], row["operation"], row["outcome"]): row["episodes"]
+                      for row in status["observations"]}
+            assert actual == expected
+            assert not any(status["jobs"].values()) and status["calls"] == 0
+            assert len(events) == len(expected)
+            for args, kwargs in events:
+                assert args in expected and kwargs == {"epoch": runtime.initiative_runtime.observation_epoch}
+            assert_no_raw_contents(runtime)
+            for path in (runtime.root / "local").glob("observations.sqlite3*"):
+                assert b"synthetic-refused" not in path.read_bytes()
+                assert b"synthetic-exception" not in path.read_bytes()
+                assert str(chat.cwd).encode() not in path.read_bytes()
+        async with open_controller(respond) as reopened:
+            assert episode_counts(reopened.runtime) == expected
+
+    asyncio.run(exercise())
+    assert provider_calls == ["synthetic.invalid"]
+
+
+@pytest.mark.parametrize("outcome", ["recorded", "revoked", "unavailable"])
+def test_refused_waiting_task_does_not_wait_for_observation(stand, monkeypatch, outcome):
+    open_controller, chat = stand
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        loop_thread = threading.get_ident()
+        entered, release = asyncio.Event(), threading.Event()
+        active, finish = asyncio.Event(), asyncio.Event()
+        database = observations._database
+        writes = []
+
+        @contextmanager
+        def delayed_database(root, mode="rw", **options):
+            if mode == "rw" and threading.get_ident() != loop_thread:
+                writes.append(mode)
+                loop.call_soon_threadsafe(entered.set)
+                assert release.wait(5)
+                if outcome == "unavailable":
+                    raise sqlite3.OperationalError("Synthetic observation write failure")
+            with database(root, mode, **options) as db:
+                yield db
+
+        async def respond(_request):
+            active.set()
+            await finish.wait()
+            return event("synthetic-answer")
+
+        def refuse(*_args, **_kwargs):
+            raise OSError("Synthetic inbox write failure")
+
+        monkeypatch.setattr(observations, "_database", delayed_database)
+        async with open_controller(respond) as desktop, connected(desktop) as ui:
+            runtime = desktop.runtime
+            set_mode(runtime, "local")
+            submit(ui, chat, "synthetic-active", _PROMPT, tools=[])
+            try:
+                await asyncio.wait_for(active.wait(), 3)
+                with monkeypatch.context() as patch:
+                    patch.setattr(inbox, "append_row", refuse)
+                    submit(ui, chat, "synthetic-refused", _PROMPT, tools=[])
+                    await asyncio.wait_for(entered.wait(), 3)
+                    terminal = await ui.wait_frame(type="task_rejected", request_id="synthetic-refused")
+                    assert terminal["done"] and terminal["request_outcome"] == "interrupted"
+                assert desktop._session_busy.get(_CHAT)
+                if outcome == "revoked":
+                    set_mode(runtime, "off")
+                    set_mode(runtime, "local")
+            finally:
+                release.set()
+                finish.set()
+            assert (await ui.wait_frame(done=True, request_id="synthetic-active"))["content"] == "synthetic-answer"
+            await ui.wait_frame(type="turn_end", session_id=_CHAT)
+            await asyncio.gather(*desktop._storage_observations)
+            assert writes == ["rw"]
+            expected = {("storage", "inbox_write", "error"): 1} if outcome == "recorded" else {}
+            assert episode_counts(runtime) == expected
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize("transition", ["local", "off", "off-local", "local-off-local"])

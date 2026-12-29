@@ -214,3 +214,33 @@ it.each([
     expect(rows[7]).toHaveTextContent(regression)
     expect(rows[7]).not.toHaveTextContent('history_rewind')
 })
+
+it.each([
+  {locale:'ru',title:'Локальные наблюдения',component:'Хранилище чата',error:'Ошибка',labels:[
+    'Просмотр истории чата','Очистка истории чата','Сохранение истории ввода',
+    'Чтение истории ввода','Запись в очередь запросов',
+  ]},
+  {locale:'en',title:'Local observations',component:'Chat storage',error:'Error',labels:[
+    'View chat history','Clear chat history','Save input history','Read input history','Write to the request queue',
+  ]},
+  {locale:'zh',title:'本地观察',component:'聊天存储',error:'错误',labels:[
+    '查看聊天记录','清空聊天记录','保存输入历史','读取输入历史','写入请求队列',
+  ]},
+])('shows localized chat storage errors in $locale',({locale,title,component,error,labels})=>{
+  localStorage.setItem('emrg.locale',locale)
+  const operations=['history_view','history_clear','recall_save','recall_list','inbox_write']
+  const observations:NonNullable<InitiativeStatus['observations']>=operations.map((operation,index)=>({
+    id:String(index),source:'app',component:'storage',operation,outcome:'error',version:'abcdef0',
+    episodes:1,repeats:0,operations:1,gap:false,
+  }))
+  const status:InitiativeStatus={...initiative,mode:'local',observations}
+  render(<Initiatives sid={null} active={false} send={vi.fn()} onChat={vi.fn()} initiative={status}/>)
+  const summary=screen.getByText(title+' · '+observations.length)
+  fireEvent.click(summary)
+  const rows=within(summary.parentElement as HTMLDetailsElement).getAllByRole('listitem')
+  expect(rows).toHaveLength(operations.length)
+  rows.forEach((row,index)=>{
+    expect(row).toHaveTextContent(component+' · '+labels[index]+' · '+error)
+    expect(row).not.toHaveTextContent(operations[index])
+  })
+})

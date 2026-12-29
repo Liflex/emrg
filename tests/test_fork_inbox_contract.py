@@ -18,7 +18,7 @@ from tests.test_fork_turn_integrity import connection, forbid_network, receipt, 
 
 
 @contextmanager
-def deny_windows_replace(path):
+def deny_windows_replace(path, *, share=1):
     if sys.platform != "win32":
         pytest.skip("Windows file sharing semantics")
     from ctypes import wintypes
@@ -34,8 +34,8 @@ def deny_windows_replace(path):
     extended = "\\\\?\\" + str(path.resolve())
     with open(extended, "ab"):
         pass
-    # GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
-    handle = create(extended, 0x80000000, 1, None, 3, 128, None)
+    # GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+    handle = create(extended, 0x80000000, share, None, 3, 128, None)
     if handle == ctypes.c_void_p(-1).value:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
@@ -128,8 +128,7 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
             try:
                 submit(ui, active, "active", "INBOX_ACTIVE", tools=[])
                 await asyncio.wait_for(entered.wait(), 2)
-                if not same_chat:
-                    await watch(observer, active)
+                await watch(observer, active if same_chat else target)
                 before = target.read_input_history()
                 recall_path = target._input_history_path()
                 valid_recall = recall_path.read_bytes()
@@ -139,7 +138,7 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
                 with monkeypatch.context() as patch:
                     if fault == "disk-full":
                         patch.setattr(session_module, "_replace_input_history", saves_no_space)
-                    hold = (deny_windows_replace(target._input_history_path()) if fault == "lock"
+                    hold = (deny_windows_replace(recall_path, share=0) if fault == "lock"
                             else nullcontext())
                     with hold:
                         submit(ui, target, "affected", "INBOX_AFFECTED", tools=[])
@@ -152,17 +151,24 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
                                        for row in desktop._inbox_queue(target))
                         else:
                             assert await completed(ui, target, "affected") == "synthetic answer"
+                        if fault in ("torn-utf8", "lock"):
+                            ui.incoming.put_nowait(dict(type="list_input_history", session_id=target.session_id,
+                                                        cwd=str(target.cwd)))
+                            assert await ui.wait_frame(type="input_history") == {
+                                "type": "input_history", "session_id": target.session_id,
+                                "error": "Could not read input recall",
+                            }
+                            await ping(ui)
+                            await ping(observer)
+                            assert not any(f.get("type") == "input_history" for f in observer.frames)
                 if fault == "torn-utf8":
                     assert recall_path.read_bytes() == broken_recall
-                    ui.incoming.put_nowait(dict(type="list_input_history", session_id=target.session_id,
-                                                cwd=str(target.cwd)))
-                    unavailable = await ui.wait_frame(type="input_history")
-                    assert unavailable["session_id"] == target.session_id
-                    assert unavailable["error"] and "entries" not in unavailable
-                    assert str(recall_path) not in unavailable["error"]
-                    await ping(ui)
                     recall_path.write_bytes(valid_recall)
+                else:
+                    assert recall_path.read_bytes() == valid_recall
                 assert target.read_input_history() == before
+                if not same_chat:
+                    await watch(observer, active)
                 release.set()
                 await completed(ui if same_chat else observer, active, "active")
                 assert desktop._turn_receipts.outcome(scope, "affected") == "completed"

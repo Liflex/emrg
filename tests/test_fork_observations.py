@@ -123,6 +123,9 @@ def test_disabled_period_and_excluded_events(tmp_path):
     assert not obs.emit(tmp_path, event(outcome="no_proposal"))
     assert not obs.emit(tmp_path, event(component=[SECRET]))
     assert not obs.emit(tmp_path, event(version=SECRET))
+    assert not obs.emit(tmp_path, event("storage", SECRET, "error"))
+    assert not obs.emit(tmp_path, event("storage", "inbox_write", "success"))
+    assert not obs.emit(tmp_path, event("storage", "read", "error"))
     assert obs.scenario({"component": "app", "operation": SECRET, "outcome": "success"}) is None
     obs.configure(tmp_path, "off", NOW + 1)
     log.write_bytes(log_line("[gui] window restore failed: excluded", NOW + 2))

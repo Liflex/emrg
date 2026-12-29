@@ -2272,6 +2272,10 @@ class EmrgServer:
                     if not isinstance(data["session_id"], str):
                         continue
 
+                storage_epoch = None
+                if data.get("type") in ("task", "list_history", "clear_session", "list_input_history"):
+                    storage_epoch = self._storage_observation_epoch()
+
                 # A frame naming another machine's conversation is not this machine's to run:
                 # the daemon that owns it is one hop away through the account's relay, and this
                 # one carries the frame there unread (host request, 2026-12-14). The hook is here,
@@ -2287,6 +2291,7 @@ class EmrgServer:
                             raise
                         # Desktop admission may read the archive to recover a pending
                         # review. An incomplete transcript must leave that receipt pending.
+                        self._observe_storage_error("history_view", storage_epoch)
                         await self._send_history_unavailable(ws, data.get("session_id", ""))
                         continue
                 _remote = _relay_split_remote(str(data.get("session_id") or ""))
@@ -2464,10 +2469,13 @@ class EmrgServer:
                     ) as exc:
                         # No turn: the inbox file is the letter's receipt, and a letter
                         # that could not be written is refused in the open.
+                        self._observe_storage_error("inbox_write", storage_epoch)
                         logger.warning("task refused, inbox write failed: %s", exc)
                         await self._send(ws, {"error": f"invalid task: {exc}"})
                         continue
                     if "replay" in offer:
+                        if offer["replay"] == "inbox_write_failed":
+                            self._observe_storage_error("inbox_write", storage_epoch)
                         await self._send_ordinary_replay(ws, session_id, offer["request_id"], offer["replay"])
                         continue
                     if offer.get("appended") and data.get("input_history", True):
@@ -2475,6 +2483,7 @@ class EmrgServer:
                             session.append_input_history(req.prompt)
                         except (OSError, UnicodeError):
                             # Recall is optional once the inbox durably owns the request.
+                            self._observe_storage_error("recall_save", storage_epoch)
                             logger.warning("Could not save input recall for admitted task")
                         self._remember_owner_connection(session, offer["request_id"], ws)
                     if offer["queued"]:
@@ -2512,7 +2521,10 @@ class EmrgServer:
                     task.add_done_callback(_config_tasks.discard)
                     continue
 
-                await self._process_message(data, ws)
+                if storage_epoch is None:
+                    await self._process_message(data, ws)
+                else:
+                    await self._process_message(data, ws, storage_epoch=storage_epoch)
         except Exception:
             logger.warning("client error", exc_info=True)
         finally:
@@ -2813,6 +2825,12 @@ class EmrgServer:
         except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
             logger.warning("inbox: could not remove %s", request_id, exc_info=True)
             return False
+
+    def _storage_observation_epoch(self) -> int | None:
+        return None
+
+    def _observe_storage_error(self, operation: str, epoch: int | None) -> None:
+        """The desktop may record a local categorical failure."""
 
     async def _send_history_unavailable(self, ws, session_id: str) -> None:
         await self._send(ws, {
@@ -3908,7 +3926,7 @@ class EmrgServer:
         return True
 
     async def _process_message(
-        self, msg: dict, ws
+        self, msg: dict, ws, *, storage_epoch: int | None = None
     ) -> None:
         """Process a single message and send responses."""
         msg_type = msg.get("type", "")
@@ -4924,6 +4942,7 @@ class EmrgServer:
             try:
                 session.clear()
             except ClearHistoryError as exc:
+                self._observe_storage_error("history_clear", storage_epoch)
                 await self._send(ws, {
                     "type": "clear_result",
                     "session_id": session_id,
@@ -5008,6 +5027,7 @@ class EmrgServer:
                 session = self._get_or_create_session(session_id, Path(cwd))
                 records = session.read_transcript()
             except (OSError, UnicodeError):
+                self._observe_storage_error("history_view", storage_epoch)
                 await self._send_history_unavailable(ws, session_id)
                 return
             # ── records mode (rant 2026-09-20T18:58:44) ──────────────────
@@ -5198,10 +5218,11 @@ class EmrgServer:
                     "error": "list_input_history requires session_id and cwd",
                 })
                 return
-            session = self._get_or_create_session(session_id, Path(cwd))
             try:
+                session = self._get_or_create_session(session_id, Path(cwd))
                 records = session.read_input_history()
             except (OSError, UnicodeError):
+                self._observe_storage_error("recall_list", storage_epoch)
                 logger.warning("Could not read input recall")
                 await self._send(ws, {
                     "type": "input_history", "session_id": session_id,
