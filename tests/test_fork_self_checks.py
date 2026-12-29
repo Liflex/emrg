@@ -70,8 +70,8 @@ def test_history_rewind_detects_a_summary_covering_a_removed_turn(monkeypatch):
     comparator = session_module._summary_survives_history_drop
     assert self_checks._history_rewind() is True
 
-    def ignore_removed_turn(summary, *, cut, dropped, first_removed):
-        return comparator(summary, cut=cut, dropped=dropped, first_removed=None)
+    def ignore_removed_turn(summary, *, cut, dropped, first_removed, tied_removal=False):
+        return comparator(summary, cut=cut, dropped=dropped, first_removed=None, tied_removal=tied_removal)
 
     monkeypatch.setattr(session_module, "_summary_survives_history_drop", ignore_removed_turn)
     assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == (
@@ -107,6 +107,26 @@ def test_history_rewind_detects_production_filter_mutations(monkeypatch, predica
     failures, cases = asyncio.run(self_checks.SelfChecks().run_with_cases())
     assert failures == {**TURN_CHECKS_UNAVAILABLE, **SETTINGS_UNAVAILABLE, "history_rewind": "regression"}
     assert cases == {"history_rewind": case}
+
+
+@pytest.mark.parametrize(("function", "original", "mutation", "case"), [
+    ("_archive_row", "if _ARCHIVE_DROP_FIELD.search(damaged):", "if False:", "torn_drop_marker"),
+    ("_filter_archive_lines", "if kept_counts[digest]:",
+     "digest = next((key for key, count in kept_counts.items() if count), digest)\n"
+     "        if kept_counts[digest]:", "archive_cut_order"),
+    ("_legacy_dropped_summaries", "unresolved = set().union", "return set()\n    unresolved = set().union",
+     "legacy_drop_source"),
+    ("_summary_may_cover_removal", "covers > removed_at", "covers >= removed_at", "dropped_summary_coverage"),
+])
+def test_history_rewind_detects_archive_boundary_mutations(monkeypatch, function, original, mutation, case):
+    assert self_checks._history_rewind() is True
+    source = inspect.getsource(getattr(session_module, function))
+    assert source.count(original) == 1
+    namespace = vars(session_module).copy()
+    exec(source.replace(original, mutation), namespace)
+    monkeypatch.setattr(session_module, function, namespace[function])
+
+    assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == ("regression", case)
 
 
 @pytest.mark.parametrize(("method", "original", "mutation", "case"), [
