@@ -346,13 +346,23 @@ including after a controller restart. A new scheduled check or revocation clears
 the previous result. The slot is consumed before dispatch and a failed review can
 retry at the next scheduled comparison. Manual checks alone do not send a patch
 to a second provider. Use only a verified ancestor
-range from the original, up to 30 subjects and 192,000 UTF-8 patch bytes, reduced for small contexts. Mark limited
-coverage. Keep local hunks, comments and other sessions out of the model input.
+range from the original, up to 30 subjects and 192,000 UTF-8 patch bytes, reduced for small contexts. Read
+commit subjects and counts from that range. Mark limited coverage. Keep local hunks, comments and other
+sessions out of the model input.
+The conflict total includes all entries on the card. The review receives only paths that exactly match
+the public `git diff --name-only -z --no-renames --no-ext-diff --no-textconv <start> <tip>` for the
+pinned commits. Send at most 20 paths and 4,096 UTF-8 bytes of JSON (less for small contexts).
+Flag list truncation separately from commit and patch coverage. Names are untrusted data.
+Report previous exclusions, overlaps and integration blockers as booleans. Forward only known
+attention flags and boolean check results. Mark a later stage as skipped when a prerequisite
+blocked it. A failed startup leaves the behavioral result unconfirmed. A lone aggregate
+`ok: false` records a blocked review without a stage result.
 The response is advisory plain text on the original card. Compare the card version,
 decisions, watch and model binding again before recording. Never change approval,
 check results or permissions from the answer. Skip completed reports. A failed
 review leaves the comparison intact and may retry on a subsequent due check.
-The review prompt requests one reasoned recommendation and follow-up checks for missing evidence. The report is separate from application and rollback receipts.
+The review prompt requests one reasoned recommendation and concrete manual actions for missing evidence.
+The report is separate from application and rollback receipts.
 Revocation cancels the running review. A database trigger ties clearing the
 background choice to revocation even across rollback. Check authorization before
 each model round and HTTP retry. Retain continuations only after a complete answer. Reject retries after a partial response and empty final rounds. The isolated session audit remains on this installation.
