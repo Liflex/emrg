@@ -19,10 +19,11 @@ from __future__ import annotations
 import json
 import os
 import stat
+from pathlib import Path
 
 import pytest
 
-from emrg.server import inbox as inbox_mod
+from emrg.server import atomic, inbox as inbox_mod
 from emrg.server.inbox import (
     INBOX_FILENAME,
     INBOX_MODE,
@@ -159,7 +160,7 @@ def test_a_failed_write_is_reported_and_leaves_the_file_as_it_was(tmp_path, monk
 # ── what a reader could not parse ─────────────────────────────────────────
 
 
-def test_an_unparseable_line_survives_every_rewrite(tmp_path):
+def test_an_unparseable_line_survives_every_rewrite(tmp_path, caplog):
     """The file is the letter's receipt: a line nobody could read is kept verbatim."""
     path = inbox_path(tmp_path)
     junk = "this line is not json"
@@ -176,6 +177,8 @@ def test_an_unparseable_line_survives_every_rewrite(tmp_path):
     assert junk in text, "a rewrite deleted a line it could not read"
     assert no_id in text, "a line without a request_id is not ours to drop either"
     assert _ids(read_rows(path)) == ["r2"], "the rows that do parse must be untouched"
+    assert junk not in caplog.text
+    assert no_id not in caplog.text
 
 
 # ── marking, dropping, removing ───────────────────────────────────────────
@@ -312,3 +315,127 @@ def test_a_directory_at_the_inbox_path_is_refused_not_read(tmp_path):
         append_row(path, _row("r1"))
     with pytest.raises(InboxNotRegular):
         queue_view(path)
+
+
+_REWRITES = [
+    pytest.param(lambda path: append_row(path, _row("new")), True, id="append"),
+    pytest.param(mark_all_touched, 2, id="mark"),
+    pytest.param(lambda path: remove_row(path, "old"), True, id="remove"),
+    pytest.param(drop_touched, 1, id="drop"),
+]
+
+
+@pytest.mark.parametrize(("mutate", "answer"), _REWRITES)
+def test_replace_failure_is_reported_and_can_be_retried(tmp_path, monkeypatch, mutate, answer):
+    path = inbox_path(tmp_path)
+    append_row(path, _row("old", touched=True))
+    append_row(path, _row("waiting"))
+    before = path.read_bytes()
+    failure = PermissionError("destination is locked")
+    attempts = []
+
+    def deny_replace(source, target):
+        scratch = Path(source)
+        assert scratch.parent == path.parent
+        assert scratch.is_file()
+        assert target == path
+        attempts.append(scratch)
+        raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic.os, "replace", deny_replace)
+        assert append_row(path, _row("old")) is False
+        assert remove_row(path, "missing") is False
+        assert not attempts
+        with pytest.raises(InboxUnwritable) as raised:
+            mutate(path)
+
+    assert raised.value.__cause__ is failure
+    assert len(attempts) == 1
+    assert list(tmp_path.iterdir()) == [path]
+    assert path.read_bytes() == before
+    assert mutate(path) == answer
+    assert path.read_bytes() != before
+
+
+def test_atomic_writer_keeps_its_default_replace_failure_behavior(tmp_path, monkeypatch):
+    path = tmp_path / "data"
+    path.write_text("before", encoding="utf-8")
+
+    def deny_replace(source, target):
+        raise PermissionError("destination is locked")
+
+    monkeypatch.setattr(atomic.os, "replace", deny_replace)
+    atomic.atomic_write_bytes("after", path)
+    assert path.read_text(encoding="utf-8") == "before"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(("mutate", "answer"), [*_REWRITES, pytest.param(clear_rows, 2, id="clear")])
+def test_torn_utf8_refuses_mutation_and_preserves_every_byte(tmp_path, mutate, answer):
+    path = inbox_path(tmp_path)
+    append_row(path, _row("old", touched=True))
+    append_row(path, _row("waiting"))
+    valid = path.read_bytes()
+    torn = valid + b'{"prompt":"\xf0\x9f'
+    path.write_bytes(torn)
+
+    assert read_rows(path) == []
+    with pytest.raises(InboxUnwritable, match="could not read"):
+        mutate(path)
+    assert path.read_bytes() == torn
+    assert list(tmp_path.iterdir()) == [path]
+
+    path.write_bytes(valid)
+    assert mutate(path) == answer
+
+
+@pytest.mark.parametrize("stage", ["stat", "read"])
+def test_unreadable_file_is_not_treated_as_missing(tmp_path, monkeypatch, stage):
+    path = inbox_path(tmp_path)
+    append_row(path, _row("old"))
+    before = path.read_bytes()
+
+    def deny_read(*args, **kwargs):
+        raise PermissionError("access denied")
+
+    with monkeypatch.context() as patch:
+        if stage == "stat":
+            patch.setattr(inbox_mod, "non_regular_kind", deny_read)
+        else:
+            patch.setattr(Path, "read_text", deny_read)
+        assert read_rows(path) == []
+        with pytest.raises(InboxUnwritable, match="could not read"):
+            append_row(path, _row("new"))
+
+    assert path.read_bytes() == before
+    assert append_row(path, _row("new")) is True
+    assert _ids(read_rows(path)) == ["old", "new"]
+
+
+@pytest.mark.parametrize("archive_length", [268, 269])
+@pytest.mark.parametrize("marker", ["", "\U0001f341"], ids=["ascii", "non-bmp"])
+def test_scratch_path_fits_at_long_windows_archive_lengths(
+    tmp_path, monkeypatch, archive_length, marker,
+):
+    def windows_length(path):
+        return len(str(path).encode("utf-16-le")) // 2
+
+    archive_tail = "/history/history_000000.jsonl"
+    padding = archive_length - windows_length(tmp_path) - 1 - windows_length(marker) - len(archive_tail)
+    if padding < 1:
+        pytest.skip("test directory is already too long")
+    session_dir = tmp_path / (marker + "x" * padding)
+    assert windows_length(session_dir / archive_tail.lstrip("/")) == archive_length
+    path = inbox_path(session_dir)
+    replace = atomic.os.replace
+
+    def check_replace(source, target):
+        assert Path(source).parent == session_dir
+        assert windows_length(source) < 260
+        replace(source, target)
+
+    monkeypatch.setattr(atomic.os, "replace", check_replace)
+    assert append_row(path, _row("r1")) is True
+    assert _ids(read_rows(path)) == ["r1"]
+    assert list(session_dir.iterdir()) == [path]

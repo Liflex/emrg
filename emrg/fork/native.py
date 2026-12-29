@@ -659,9 +659,13 @@ class DesktopServer(EmrgServer):
         try:
             result = super()._inbox_offer(session, **kwargs)
         except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
-            if scope is not None:
-                self._turn_receipts.finish(scope, (rid,), "interrupted")
-            raise
+            if scope is None:
+                raise
+            # A row may already exist if the wake write failed. The terminal
+            # receipt must block delivery of that row, including after restart.
+            self._turn_receipts.finish(scope, (rid,), "interrupted")
+            logging.getLogger(__name__).warning("Could not admit ordinary task to the inbox")
+            return {"request_id": rid, "replay": "inbox_write_failed"}
         if result["appended"] and kwargs.get("private_queue"):
             self._private_queue_receipts.reserve(session.dir_path.resolve(), result["request_id"])
         row = result.get("row")
@@ -690,7 +694,8 @@ class DesktopServer(EmrgServer):
         scope = receipt_scope(session.dir_path.resolve())
         try:
             visible = [row for row in super()._inbox_queue(session)
-                       if self._turn_receipts.outcome(scope, row["request_id"]) != "cancelled"]
+                       if self._turn_receipts.outcome(scope, row["request_id"])
+                       not in {"cancelled", "interrupted"}]
         except sqlite3.Error:
             return []
         for position, row in enumerate(visible, start=1):
@@ -1175,7 +1180,12 @@ class DesktopServer(EmrgServer):
 
     async def _send_ordinary_replay(self, ws, sid, rid, outcome):
         frame = dict(session_id=sid, request_id=rid, request_outcome=outcome)
-        if outcome == "admission_failed":
+        if outcome == "inbox_write_failed":
+            frame.update(type="task_rejected", request_outcome="interrupted",
+                         error="Не удалось сохранить запрос в очереди. Отправьте сообщение заново.")
+        elif outcome == "interrupted":
+            frame.update(type="task_rejected", error="Выполнение запроса прервано. Итог не подтверждён.")
+        elif outcome == "admission_failed":
             frame["error"] = "Не удалось сохранить допуск запроса. Повторите отправку."
         if outcome == "in_progress":
             await self._send(ws, dict(frame, type="task_replay"))

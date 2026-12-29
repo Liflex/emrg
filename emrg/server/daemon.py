@@ -2471,7 +2471,11 @@ class EmrgServer:
                         await self._send_ordinary_replay(ws, session_id, offer["request_id"], offer["replay"])
                         continue
                     if offer.get("appended") and data.get("input_history", True):
-                        session.append_input_history(req.prompt)
+                        try:
+                            session.append_input_history(req.prompt)
+                        except OSError:
+                            # Recall is optional once the inbox durably owns the request.
+                            logger.warning("Could not save input recall for admitted task")
                         self._remember_owner_connection(session, offer["request_id"], ws)
                     if offer["queued"]:
                         # Busy: the letter is marked and waits; the whole queue goes out.

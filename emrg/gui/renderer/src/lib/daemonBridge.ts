@@ -1834,12 +1834,24 @@ export function createDaemonBridge(deps: DaemonBridgeDeps): DaemonBridge {
       case "message_delta":
         transcript.handleDelta(data.chunks || [data], sid);
         break;
-      case "done":
-        transcript.handleDone(data as DoneData, sid);
-        releaseOwnStream(sid, (data as DoneData).request_id, Boolean((data as DoneData).timeout));
+      case "done": {
+        const done = data as DoneData;
+        transcript.handleDone(done, sid);
+        if (data.type === "task_rejected") {
+          if (typeof data.error === "string") {
+            transcript.addSystemMessage(tt("app.error", { msg: data.error }), sid);
+          }
+          if (done.request_id && inflightRidBySid.get(KEY(sid)) === done.request_id) {
+            setInflightRid(sid, null);
+            if (!store.get().turnStartBySid[KEY(sid)]) sidBusy(sid, false);
+          }
+          break;
+        }
+        releaseOwnStream(sid, done.request_id, Boolean(done.timeout));
         clearTurnTimer(sid);
-        localizeLiveImages(sid, (data as DoneData).request_id);
+        localizeLiveImages(sid, done.request_id);
         break;
+      }
       case "tool_started":
         transcript.handleToolStart(data as ToolStartData, sid);
         break;

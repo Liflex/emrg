@@ -32,7 +32,7 @@ ROW_FIELDS = (
 
 
 class InboxUnwritable(Exception):
-    """The file exists and could not be written; the caller reports rather than pretends."""
+    """The inbox could not be read for an update or the update could not be written."""
 
 
 class InboxNotRegular(Exception):
@@ -51,22 +51,20 @@ def inbox_path(session_dir: Path) -> Path:
     return Path(session_dir) / INBOX_FILENAME
 
 
-def _read_raw(path: Path) -> list[str]:
-    """The file's lines, or ``[]`` when there is none. Raises for a non-regular path."""
+def _read_raw(path: Path, *, for_update: bool = False) -> list[str]:
+    """Return inbox lines, refusing updates if an existing inbox cannot be read."""
     try:
-        opened_kind = non_regular_kind(path)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return []
-    if opened_kind is not None:
-        raise InboxNotRegular(path, opened_kind)
-    try:
+        try:
+            opened_kind = non_regular_kind(path)
+        except FileNotFoundError:
+            return []
+        if opened_kind is not None:
+            raise InboxNotRegular(path, opened_kind)
         text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
     except (OSError, UnicodeDecodeError):
-        logger.warning("inbox: could not read %s", path, exc_info=True)
+        if for_update:
+            raise InboxUnwritable(f"{path}: could not read inbox") from None
+        logger.warning("inbox: could not read %s", path)
         return []
     return [line for line in text.splitlines() if line.strip()]
 
@@ -82,11 +80,11 @@ def _parse_lines(lines: list[str]) -> list[tuple[Optional[dict], str]]:
         try:
             record = json.loads(line)
         except ValueError:
-            logger.warning("inbox: unparseable line skipped: %.80s", line)
+            logger.warning("inbox: unparseable line skipped")
             out.append((None, line))
             continue
         if not isinstance(record, dict) or not isinstance(record.get("request_id"), str):
-            logger.warning("inbox: row without request_id skipped: %.80s", line)
+            logger.warning("inbox: row without request_id skipped")
             out.append((None, line))
             continue
         out.append((record, line))
@@ -102,7 +100,15 @@ def _write(path: Path, pairs: list[tuple[Optional[dict], str]]) -> None:
         else:
             chunks.append(json.dumps(record, ensure_ascii=False) + "\n")
     try:
-        atomic_write_bytes("".join(chunks), path, mode=INBOX_MODE)
+        # Keep the scratch name shorter than inbox.jsonl near Windows path limits.
+        atomic_write_bytes(
+            "".join(chunks),
+            path,
+            mode=INBOX_MODE,
+            prefix=".",
+            suffix="",
+            raise_on_error=True,
+        )
     except OSError as exc:
         raise InboxUnwritable(f"{path}: {exc}") from exc
 
@@ -114,7 +120,7 @@ def read_rows(path: Path) -> list[dict]:
 
 def append_row(path: Path, row: dict) -> bool:
     """Append one row; ``False`` when a row with that ``request_id`` is already there."""
-    pairs = _parse_lines(_read_raw(path))
+    pairs = _parse_lines(_read_raw(path, for_update=True))
     rid = row.get("request_id")
     if any(record is not None and record.get("request_id") == rid for record, _ in pairs):
         return False
@@ -125,7 +131,7 @@ def append_row(path: Path, row: dict) -> bool:
 
 def mark_all_touched(path: Path) -> int:
     """Set the ``touched`` flag on every row; answers how many rows were there."""
-    pairs = _parse_lines(_read_raw(path))
+    pairs = _parse_lines(_read_raw(path, for_update=True))
     count = 0
     for record, _ in pairs:
         if record is not None:
@@ -138,7 +144,7 @@ def mark_all_touched(path: Path) -> int:
 
 def remove_row(path: Path, request_id: str, *, sender: Optional[str] = None) -> bool:
     """Delete the row named by ``request_id`` (and, when named, written by ``sender``)."""
-    pairs = _parse_lines(_read_raw(path))
+    pairs = _parse_lines(_read_raw(path, for_update=True))
     kept: list[tuple[Optional[dict], str]] = []
     removed = False
     for record, raw in pairs:
@@ -157,7 +163,7 @@ def remove_row(path: Path, request_id: str, *, sender: Optional[str] = None) -> 
 
 def drop_touched(path: Path) -> int:
     """Delete every touched row; answers how many went."""
-    pairs = _parse_lines(_read_raw(path))
+    pairs = _parse_lines(_read_raw(path, for_update=True))
     kept = [(record, raw) for record, raw in pairs if not (record is not None and record.get("touched"))]
     dropped = sum(1 for record, _ in pairs if record is not None and record.get("touched"))
     if dropped:
@@ -168,7 +174,7 @@ def drop_touched(path: Path) -> int:
 def clear_rows(path: Path) -> int:
     """Delete the whole file; answers how many rows it held."""
     try:
-        rows = read_rows(path)
+        pairs = _parse_lines(_read_raw(path, for_update=True))
     except InboxNotRegular:
         return 0
     try:
@@ -177,7 +183,7 @@ def clear_rows(path: Path) -> int:
         return 0
     except OSError as exc:
         raise InboxUnwritable(f"{path}: {exc}") from exc
-    return len(rows)
+    return sum(1 for record, _ in pairs if record is not None)
 
 
 def queue_view(path: Path) -> list[dict[str, Any]]:

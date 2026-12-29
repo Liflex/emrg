@@ -652,6 +652,21 @@ describe("createDaemonBridge", () => {
     expect(entriesText(transcript, "s1")).toContain("s:err:boom");
   });
 
+  it("shows a rejected queued send in its chat and keeps the active turn running", () => {
+    const { emit, bridge, transcript } = setup();
+    const reason = "Не удалось сохранить запрос в очереди. Отправьте сообщение заново.";
+    emit({ type: "turn_start", data: { started_at: 1756785600 }, sid: "s1" });
+    emit({ type: "done", data: { type: "task_rejected", request_id: "queued", error: reason }, sid: "s1" });
+
+    expect(entriesText(transcript, "s1")).toEqual([`s:err:${reason}`]);
+    expect(entriesText(transcript, "s2")).toEqual([]);
+    expect(bridge.store.get().busyBySid["s1"]).toBe(true);
+    expect(bridge.store.get().turnStartBySid["s1"]).toBe(1756785600000);
+
+    emit({ type: "done", data: { request_id: "active" }, sid: "s1" });
+    expect(bridge.store.get().busyBySid["s1"]).toBe(false);
+  });
+
   it("失败轮的裸 {error} 帧 → 原因文本非空地渲染出来（issue #2675）", () => {
     // The daemon announces a failed turn as a bare `{error}` frame, and the reason
     // rides `error` — not `message`. Reading only `message` rendered this template
