@@ -85,11 +85,13 @@ def test_self_checks_flow_through_collector_to_status_without_creating_work(runt
 
     monkeypatch.setattr(self_checks, "_persona_revert", regression)
     monkeypatch.setattr(self_checks, "_usage_24h", unavailable)
+    monkeypatch.setattr(self_checks, "_session_settings", lambda: self_checks._SessionSettingsCase.STALE_COUNT)
     monkeypatch.setattr(DesktopServer, "_maybe_reflect_memory", EmrgServer._maybe_reflect_memory)
     expected = {
         ("self_check", "persona_revert", "regression"),
         ("self_check", "usage_24h", "unavailable"),
         ("self_check", "reflection_off", "regression"),
+        ("self_check", "session_settings", "regression"),
     }
     if find_spec("emrg.fork.turn_checks") is None:
         expected.update(("self_check", code, "unavailable") for code in ("cancel_scope", "task_replay"))
@@ -104,6 +106,7 @@ def test_self_checks_flow_through_collector_to_status_without_creating_work(runt
         state = runtime.snapshot()["initiative"]
         rows = state["observations"]
         assert {(r["component"], r["operation"], r["outcome"]) for r in rows} == expected
+        assert all("case" not in r and "stale_count" not in r.values() for r in rows)
         assert not any(state["jobs"].values())
         layer.collect_after = 0
         await runtime.tick()

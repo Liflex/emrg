@@ -15,7 +15,7 @@ from .journal import write
 from . import owner_skills
 from .intake import standalone as standalone_note
 from .persona_context import private_turn
-from .self_checks import _PersonaHistoryCase
+from .self_checks import _PersonaHistoryCase, _SessionSettingsCase
 from .team_review import ReviewRequest
 from .trees import commit_id, file_at, git
 
@@ -65,21 +65,41 @@ _SELF_CHECK_GUIDE = {
         verify="Compare the resolver's targets for stale, matching and implicit session IDs with two synthetic sessions.",
     ),
     "task_replay": dict(
-        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py", "emrg/session.py"),
+        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py"),
         source="TurnReceipts.reserve", line=40,
         fixture="emrg/fork/turn_checks.py::check_replay",
         expected=("A read-only request stays separate from the active writer. A stale retained inbox row "
-                  "cannot replay. Each request ID allows at most one dispatch in the same chat, including after restart. "
-                  "An unrelated metadata update preserves the read-only tier and restrictions. An explicit reset removes "
-                  "only the named settings."),
+                  "cannot replay. Each request ID allows at most one dispatch in the same chat, including after restart."),
         verify=("Start with TurnReceipts.reserve and check_replay. Compare admission and delivery after "
                 "recreating TurnReceipts. In DesktopServer._separate_turn check sandbox separation, and in "
-                "DesktopServer._claim_inbox_injection check that a stale retained inbox row adds no dispatch. "
-                "Compare Session._save_meta_with_title and _merge_meta_settings with the synthetic preservation and "
-                "explicit reset cases in _check_revoked_settings."),
+                "DesktopServer._claim_inbox_injection check that a stale retained inbox row adds no dispatch."),
+    ),
+    "session_settings": dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py"),
+        source="Session._save_meta_with_title", line=2155,
+        fixture="emrg/fork/self_checks.py::_session_settings",
+        expected=("An unrelated metadata update preserves the read-only tier, revoked paths, explicit empty MCP "
+                  "selection and persisted message count. A reset removes only the named setting."),
+        verify=("Trace the real setters through Session._save_meta_with_title and _merge_meta_settings. "
+                "Compare the preserved settings, explicit resets and stale message count in the memory fixture."),
     ),
 }
 _PERSONA_HISTORY_CASES = {case.value: case for case in _PersonaHistoryCase}
+_SESSION_SETTINGS_FINDINGS = {
+    _SessionSettingsCase.PRESERVE.value: dict(
+        expected="An unrelated depth update preserves read-only, revoked paths and an explicit empty MCP selection.",
+        verify="Compare the saved metadata after Session.set_depth(1) with the fixture's original settings.",
+    ),
+    _SessionSettingsCase.RESET.value: dict(
+        source="_merge_meta_settings", line=676,
+        expected="An explicit reset removes only its own key and preserves the other settings and message count.",
+        verify="Compare the metadata after Session.set_mcp_servers(None) and Session.set_sandbox_withheld([]).",
+    ),
+    _SessionSettingsCase.STALE_COUNT.value: dict(
+        expected="The saved message count remains 9 when a session cached at 0 updates its depth.",
+        verify="Trace Session.set_depth(1) and check where Session._save_meta_with_title reads the persisted count.",
+    ),
+}
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _SELF_CHECK_ACTIONS = ("self_check", "list", "read")
 
@@ -189,7 +209,7 @@ def instructions(rules, chat):
         "\nFor a direct current owner command such as «Проведи самопроверку EMRG» or "
         "«Разбери диагностику EMRG», call emrg_local self_check once with the exact command in quote, "
         "without the displayed timestamp or any other metadata. "
-        "It runs six synthetic checks locally. If unclear, ask the owner for a direct command. "
+        "It runs built-in synthetic checks locally. If unclear, ask the owner for a direct command. "
         "For a regression, start with the first tracked path near the source symbol and the named fixture. "
         "Use emrg_local read on the relevant sections only. Read another path only to answer an open question. "
         "Report the exact failed fixture and case if supplied, its expected outcome, the first unverified step, "
@@ -280,7 +300,7 @@ class OwnerTool:
             "Manage the owner's delegation preferences or prepare EMRG source changes. "
             "note records an explicit deferred owner instruction (quote the whole line). "
             "list filters tracked paths by substring. read uses a path and optional 1-based line. "
-            "self_check runs six synthetic checks once on a direct ordinary owner command "
+            "self_check runs built-in synthetic checks once on a direct ordinary owner command "
             "like «Проведи самопроверку EMRG». Supply only action and the exact command as quote, "
             "without the displayed timestamp or any other metadata. "
             "To investigate a finding, use its named source function. read returns up to 200 lines. "
@@ -357,6 +377,10 @@ class OwnerTool:
         if (failures.get("persona_history") == "regression"
                 and type(case) is str and case in _PERSONA_HISTORY_CASES):
             findings["persona_history"].update(_persona_history_finding(_PERSONA_HISTORY_CASES[case]))
+        case = cases.get("session_settings") if type(cases) is dict else None
+        if (failures.get("session_settings") == "regression"
+                and type(case) is str and case in _SESSION_SETTINGS_FINDINGS):
+            findings["session_settings"].update(_SESSION_SETTINGS_FINDINGS[case], case=case)
         return dict(status="findings" if findings else "ok", findings=findings, edits=False)
 
     async def run(self, chat, args):

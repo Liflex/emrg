@@ -369,17 +369,17 @@
       "text": {
         "ru": {
           "title": "Поведенческие самопроверки",
-          "summary": "На синтетических данных EMRG проверяет учёт за 24 часа, правку и откат Личности, отключение рефлексии, точную отмену и повтор запроса, включая оставшиеся строки очереди и разделение режимов доступа. Чат владельца показывает нарушения, исходники и ожидаемое поведение. При включённых наблюдениях локальная сводка отмечает нарушения и недоступные проверки.",
+          "summary": "На синтетических данных EMRG проверяет учёт за 24 часа, правку и откат Личности, отключение рефлексии, точную отмену и повтор запроса, включая оставшиеся строки очереди и разделение режимов доступа. Сохранение и сброс настроек сеанса проверяются отдельно. Чат владельца показывает нарушения, исходники и ожидаемое поведение. При включённых наблюдениях локальная сводка отмечает нарушения и недоступные проверки.",
           "verify": "Проверьте штатный путь и внесённый дефект на синтетическом стенде. Сверьте результат команды «Проведи самопроверку EMRG» и категорию в разделе «На разбор» при включённых наблюдениях."
         },
         "en": {
           "title": "Behavioral self-checks",
-          "summary": "EMRG uses synthetic inputs to check 24-hour usage, Persona edits and reverts, disabled reflection, targeted cancellation and task replay, including retained inbox rows and sandbox separation. Owner chat shows findings with source paths and expected behavior. With observations enabled, the local summary shows regressions and unavailable checks.",
+          "summary": "EMRG uses synthetic inputs to check 24-hour usage, Persona edits and reverts, disabled reflection, targeted cancellation and task replay, including retained inbox rows and sandbox separation. A separate check verifies that session settings are preserved and reset correctly. Owner chat shows findings with source paths and expected behavior. With observations enabled, the local summary shows regressions and unavailable checks.",
           "verify": "Exercise the normal path and an injected fault in a synthetic setup. Check the result of “Run the EMRG self-check” and the category under For review with observations enabled."
         },
         "zh": {
           "title": "行为自检",
-          "summary": "EMRG 使用合成数据检查 24 小时用量统计、人格文档编辑与恢复、禁用自动记忆反思、指定请求的取消和请求重放，包括残留的队列记录与沙箱隔离。所有者聊天会显示发现的问题、源文件路径及预期行为。启用观察后，本地摘要会显示回归问题及无法完成的检查。",
+          "summary": "EMRG 使用合成数据检查 24 小时用量统计、人格文档编辑与恢复、禁用自动记忆反思、指定请求的取消和请求重放，包括残留的队列记录与沙箱隔离。会话设置的保留与重置会单独检查。所有者聊天会显示发现的问题、源文件路径及预期行为。启用观察后，本地摘要会显示回归问题及无法完成的检查。",
           "verify": "在合成测试环境中验证正常流程和人为注入的故障。启用观察后，核对命令“Run the EMRG self-check”的返回结果及待审查页面中的分类。"
         }
       }

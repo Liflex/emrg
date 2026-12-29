@@ -12,16 +12,20 @@ from emrg.fork.native import DesktopServer
 from emrg.fork.persona_context import private_turn
 from emrg.server import usage_ledger
 from emrg.server.daemon import EmrgServer
+from emrg.session import Session
 
 
 TURN_CHECKS_UNAVAILABLE = (
     {"cancel_scope": "unavailable", "task_replay": "unavailable"}
     if find_spec("emrg.fork.turn_checks") is None else {}
 )
+SETTINGS_UNAVAILABLE = {} if hasattr(Session, "_commit_meta") else {"session_settings": "unavailable"}
 
 
 def check_failures(**expected):
-    assert asyncio.run(self_checks.SelfChecks().run()) == {**TURN_CHECKS_UNAVAILABLE, **expected}
+    assert asyncio.run(self_checks.SelfChecks().run()) == {
+        **TURN_CHECKS_UNAVAILABLE, **SETTINGS_UNAVAILABLE, **expected,
+    }
 
 
 def test_synthetic_probes_pass_without_opening_a_ledger(monkeypatch):
@@ -89,7 +93,7 @@ def test_persona_history_detects_loss_of_second_target_or_withdrawal(monkeypatch
     monkeypatch.setattr(persona_context, guard, re.compile(fault, re.IGNORECASE))
     check_failures(persona_history="regression")
     failures, cases = asyncio.run(self_checks.SelfChecks().run_with_cases())
-    assert failures == {**TURN_CHECKS_UNAVAILABLE, "persona_history": "regression"}
+    assert failures == {**TURN_CHECKS_UNAVAILABLE, **SETTINGS_UNAVAILABLE, "persona_history": "regression"}
     assert cases == {"persona_history": expected}
     assert asyncio.run(self_checks._evaluate("persona_history")) == "regression"
 
@@ -127,27 +131,11 @@ def test_reflection_probe_detects_restored_upstream_hook(monkeypatch):
     check_failures(reflection_off="regression")
 
 
-@pytest.mark.parametrize("fault", ["discard_existing", "ignore_reset"])
-def test_task_replay_detects_lost_session_settings(monkeypatch, fault):
-    from emrg import session
-
-    merge = session._merge_meta_settings
-    check_failures()
-
-    def broken(meta, changes):
-        if fault == "discard_existing":
-            return merge({}, changes)
-        return merge(meta, {key: value for key, value in changes.items() if value is not None})
-
-    monkeypatch.setattr(session, "_merge_meta_settings", broken)
-    check_failures(task_replay="regression")
-
-
-def test_turn_probes_report_missing_module_as_unavailable(monkeypatch):
+def test_missing_turn_checks_do_not_disable_session_settings(monkeypatch):
     monkeypatch.setitem(sys.modules, "emrg.fork.turn_checks", None)
-    assert asyncio.run(self_checks.SelfChecks().run()) == {
-        "cancel_scope": "unavailable", "task_replay": "unavailable",
-    }
+    assert asyncio.run(self_checks.SelfChecks().run_with_cases()) == (
+        {"cancel_scope": "unavailable", "task_replay": "unavailable", **SETTINGS_UNAVAILABLE}, {},
+    )
 
 
 def test_turn_probes_await_the_corresponding_check_and_validate_its_result(monkeypatch):
@@ -162,6 +150,7 @@ def test_turn_probes_await_the_corresponding_check_and_validate_its_result(monke
     ))
     assert asyncio.run(self_checks.SelfChecks().run()) == {
         "cancel_scope": "regression", "task_replay": "unavailable",
+        **SETTINGS_UNAVAILABLE,
     }
 
 
@@ -203,21 +192,30 @@ def test_deadline_drops_late_results_without_starting_another_worker(monkeypatch
     assert not checks.worker.is_alive()
 
 
-def test_timed_out_persona_case_is_not_reused_by_a_later_run(monkeypatch):
+@pytest.mark.parametrize("check", ["persona_history", "session_settings"])
+def test_timed_out_case_is_not_reused_by_a_later_run(monkeypatch, check):
     entered, release = Event(), Event()
     checks = self_checks.SelfChecks()
 
-    async def late_withdrawal():
+    def wait():
         entered.set()
         release.wait(5)
+
+    async def late_withdrawal():
+        wait()
         return self_checks._PersonaHistoryCase.WITHDRAWAL
 
+    def late_settings():
+        wait()
+        return self_checks._SessionSettingsCase.RESET
+
     with monkeypatch.context() as faulty:
-        faulty.setattr(self_checks, "_persona_history", late_withdrawal)
+        reevaluate = late_withdrawal if check == "persona_history" else late_settings
+        faulty.setattr(self_checks, f"_{check}", reevaluate)
         try:
             failures, cases = asyncio.run(checks.run_with_cases(timeout=0.25))
             assert entered.is_set()
-            assert failures["persona_history"] == "unavailable"
+            assert failures[check] == "unavailable"
             assert cases == {}
             assert asyncio.run(checks.run_with_cases()) == (
                 dict.fromkeys(observations.SELF_CHECKS, "unavailable"), {},
@@ -225,11 +223,12 @@ def test_timed_out_persona_case_is_not_reused_by_a_later_run(monkeypatch):
         finally:
             release.set()
             checks.worker.join(2)
-    assert asyncio.run(checks.run_with_cases()) == (TURN_CHECKS_UNAVAILABLE, {})
+    assert asyncio.run(checks.run_with_cases()) == ({**TURN_CHECKS_UNAVAILABLE, **SETTINGS_UNAVAILABLE}, {})
 
 
 def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
-    known = {"reflection_off": "regression", "cancel_scope": "unavailable", "task_replay": "regression"}
+    known = {"reflection_off": "regression", "cancel_scope": "unavailable", "task_replay": "regression",
+             "session_settings": "regression"}
 
     def emit(rows, now=101, generation=1):
         return observations.emit_self_checks(tmp_path, rows, generation=generation, version="abcd123", now=now)
@@ -238,6 +237,7 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     observations.configure(tmp_path, "local", 100)
     assert not emit({"arbitrary": "unavailable"})
     assert not emit({"usage_24h": "raw fixture text"})
+    assert not emit({"session_settings": "stale_count"})
     assert not emit(dict.fromkeys((*observations.SELF_CHECKS, "overflow"), "regression"))
     assert not observations.emit(tmp_path, dict(
         component="self_check", operation="usage_24h", outcome="unavailable", now=101,
@@ -245,7 +245,7 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     assert emit(known)
     assert emit(known, now=102)
     rows = observations.recent(tmp_path)
-    assert len(rows) == 3
+    assert len(rows) == 4
     assert all(row["episodes"] == 1 and row["repeats"] == 0 and not row["scope_id"] for row in rows)
     assert all(observations.scenario(row) is None for row in rows)
     observations.configure(tmp_path, "off", 103)

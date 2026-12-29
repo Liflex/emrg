@@ -9,7 +9,7 @@ import pytest
 
 from emrg.fork.owner import Chat, OwnerTool, private_turn, standalone, turn
 from emrg.fork.self_checks import _PersonaHistoryCase
-from emrg.session import stamped_user_text
+from emrg.session import Session, stamped_user_text
 from tests.test_fork_persona_context import decision, desktop, event, stand
 from tests.test_fork_trees import repository
 
@@ -102,7 +102,7 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
 
     engine.result = {"usage_24h": "regression", "persona_history": "unavailable",
                      "persona_revert": "regression", "reflection_off": "regression",
-                     "cancel_scope": "unavailable", "task_replay": "regression"}
+                     "cancel_scope": "unavailable", "task_replay": "regression", "session_settings": "unavailable"}
     engine.cases = {"persona_history": "withdrawal"}
     fresh = Chat("ordinary", tmp_path, "Разбери диагностику EMRG.", {}, "second")
     result = invoke(tool, fresh)
@@ -118,19 +118,34 @@ def test_fresh_checks_in_ordinary_chat_without_runtime_or_approval(tmp_path, eng
     replay = findings["task_replay"]
     assert replay["paths"] == [
         "emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py",
-        "emrg/session.py",
     ]
     assert "read-only" in replay["expected"] and "active writer" in replay["expected"]
     assert "retained inbox" in replay["expected"] and "at most one" in replay["expected"]
     assert "_separate_turn" in replay["verify"] and "_claim_inbox_injection" in replay["verify"]
-    assert "preserves the read-only tier and restrictions" in replay["expected"]
-    assert "removes only the named settings" in replay["expected"]
-    assert "Session._save_meta_with_title and _merge_meta_settings" in replay["verify"]
-    assert "preservation and explicit reset cases in _check_revoked_settings" in replay["verify"]
+    settings = findings["session_settings"]
+    assert settings["paths"] == ["emrg/session.py", "emrg/fork/self_checks.py"]
+    assert "revoked paths" in settings["expected"] and "persisted message count" in settings["expected"]
+    assert "Session._save_meta_with_title and _merge_meta_settings" in settings["verify"]
     assert all(set(fields) == {"status", "paths", "source", "line", "fixture", "expected", "verify"}
                and fields["source"] and "::" in fields["fixture"]
                and fields["expected"] and fields["verify"] for fields in findings.values())
     assert engine.calls == 2
+
+
+@pytest.mark.parametrize("case", ["preserve", "reset", "stale_count"])
+def test_session_settings_finding_is_separate_from_replay(tmp_path, engine, case):
+    engine.result = {"session_settings": "regression"}
+    engine.cases = {"session_settings": case}
+    tool = OwnerTool(None, None)
+    result = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "current"))
+    assert result["status"] == "findings" and result["edits"] is False
+    assert set(result["findings"]) == {"session_settings"}
+    assert result["findings"]["session_settings"]["case"] == case
+    assert result["findings"]["session_settings"]["paths"][0] == "emrg/session.py"
+
+    engine.result = {"session_settings": "unavailable"}
+    later = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "later"))
+    assert "case" not in later["findings"]["session_settings"]
 
 
 @pytest.mark.parametrize("case", list(_PersonaHistoryCase))
@@ -149,13 +164,14 @@ def test_every_trusted_persona_case_is_reported(tmp_path, engine, case):
         assert "no edit" in finding["expected"]
 
 
-def test_unknown_diagnostic_case_text_does_not_leave_the_tool(tmp_path, engine):
-    engine.result = {"persona_history": "regression"}
-    engine.cases = {"persona_history": "synthetic arbitrary details"}
+@pytest.mark.parametrize("check", ["persona_history", "session_settings"])
+def test_unknown_diagnostic_case_text_does_not_leave_the_tool(tmp_path, engine, check):
+    engine.result = {check: "regression"}
+    engine.cases = {check: "synthetic arbitrary details"}
     chat = Chat("ordinary", tmp_path, COMMAND, {}, "current")
     result = invoke(OwnerTool(None, None), chat)
-    assert result["findings"]["persona_history"]["status"] == "regression"
-    assert "case" not in result["findings"]["persona_history"]
+    assert result["findings"][check]["status"] == "regression"
+    assert "case" not in result["findings"][check]
     assert "synthetic arbitrary details" not in json.dumps(result)
 
 
@@ -234,12 +250,14 @@ def test_diagnostic_turn_is_read_only_through_the_native_loop(desktop, tmp_path,
         await run(prompt=fix, rid="explicit-fix")
 
     asyncio.run(exercise())
-    missing_turn_checks = find_spec("emrg.fork.turn_checks") is None
-    expected_status = "findings" if missing_turn_checks else "ok"
+    unavailable = {}
+    if find_spec("emrg.fork.turn_checks") is None:
+        unavailable.update(cancel_scope="unavailable", task_replay="unavailable")
+    if not hasattr(Session, "_commit_meta"):
+        unavailable["session_settings"] = "unavailable"
+    expected_status = "findings" if unavailable else "ok"
     assert [row["status"] for row in tool_results[:4]] == ["denied", expected_status, "already_run", "denied"]
-    assert {key: fields["status"] for key, fields in tool_results[1]["findings"].items()} == (
-        {"cancel_scope": "unavailable", "task_replay": "unavailable"} if missing_turn_checks else {}
-    )
+    assert {key: fields["status"] for key, fields in tool_results[1]["findings"].items()} == unavailable
     assert tool_results[4]["paths"] == ["owned.py"]
     assert tool_results[5]["content"] == "original"
     card, = runtime.cards.all()
