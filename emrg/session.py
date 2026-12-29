@@ -651,9 +651,8 @@ def _filter_archive_lines(
             survivors.append(line)
             continue
         if kind == "summary":
-            # Old archives can reuse a compaction ID or timestamp. Only the exact
-            # summary kept by the rewind can stand in for the surviving conversation.
-            if parsed in standing:
+            # Compare the full records, including JSON types (true is not 1).
+            if any(parsed == row and _record_digest(parsed) == _record_digest(row) for row in standing):
                 survivors.append(line)
             continue
         if (cut and str(parsed.get("timestamp", "")) < cut) or _record_digest(parsed) in dropped:
@@ -1870,6 +1869,8 @@ class Session:
                 if dropped_at
                 and (covers := str(s.get("covers_before") or ""))
                 and covers <= dropped_at
+                and (not cut or str(s.get("timestamp") or "") >= cut)
+                and (not dropped or _record_digest(s) not in dropped)
             ]
             summary = (
                 max(candidates, key=lambda s: str(s.get("covers_before") or ""))
@@ -1887,11 +1888,28 @@ class Session:
                     if str(r.get("timestamp", "")) >= covers_before
                 ]
 
+        archive_summary = None
+        shortened_to_archive = None
+        if summary is not None:
+            archive_summary = self._summary_for_archive(summary, summaries)
+            if archive_summary is not summary and (
+                (cut and str(archive_summary.get("timestamp") or "") < cut)
+                or _record_digest(archive_summary) in dropped
+            ):
+                archive_summary = summary
+            if archive_summary is summary and summary.get("truncated") is True:
+                digest = _record_digest(summary)
+                if not any(row == summary and _record_digest(row) == digest for row in summaries):
+                    shortened_to_archive = summary
+
         previous = self._history_meta_for_rewrite()
-        left = self._trim_daily_archives(
-            new_history, kept, dropped=dropped, cut=cut,
-        )
+        standing = [archive_summary] if archive_summary is not None else []
+        left = self._trim_daily_archives(standing, kept, dropped=dropped, cut=cut)
         changes = self._replace_history(new_history, previous)
+        if shortened_to_archive is not None:
+            # Without a verified original, archive the same bounded context that
+            # survived the cut. A later rewind must not resurrect possible sources.
+            self._append_archive_record(shortened_to_archive)
         self._save_history_meta(changes)
         logger.info(
             "session %s: rewound to %d — history.jsonl holds %d record(s), "
@@ -1907,9 +1925,56 @@ class Session:
             for i, r in enumerate(shown) if i >= index
         ]
 
+    def _summary_for_archive(self, summary: dict, archived: list[dict]) -> dict:
+        """Resolve a shortened live summary to its one verifiable archive source."""
+        content = summary.get("content")
+        if summary.get("truncated") is not True or not isinstance(content, str):
+            return summary
+
+        digest = _record_digest(summary)
+        source_digest = summary.get("untrimmed_summary_digest")
+        budget = None
+        if "untrimmed_summary_digest" in summary:
+            if not isinstance(source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", source_digest):
+                return summary
+        else:
+            # Legacy rows can be replayed only when the cut left some source text
+            # and the compaction metadata is present. The whole replay must match.
+            if not all(isinstance(summary.get(key), str) and summary[key]
+                       for key in ("timestamp", "covers_before")):
+                return summary
+            prefix, _, notice = content.rpartition("\n\n[truncated on compaction: ")
+            budget_match = re.search(r"may hold at most ([0-9]{1,19});", notice)
+            if not prefix or budget_match is None:
+                return summary
+            budget = int(budget_match[1])
+
+        original = None
+        for candidate in archived:
+            if candidate == summary and _record_digest(candidate) == digest:
+                # This bounded copy was already archived after an unresolved cut.
+                return summary
+            full = candidate.get("content")
+            if candidate.get("truncated") or not isinstance(full, str):
+                continue
+            projected = {**candidate, "content": content, "truncated": True}
+            if source_digest is not None:
+                projected["untrimmed_summary_digest"] = source_digest
+            if projected != summary or _record_digest(projected) != digest:
+                continue
+            if budget is not None:
+                if len(full) <= budget or _record_digest(self._trim_record(candidate, budget)) != digest:
+                    continue
+            elif _record_digest(candidate) != source_digest:
+                continue
+            if original is not None:
+                return summary
+            original = candidate
+        return original if original is not None else summary
+
     def _trim_daily_archives(
         self,
-        new_history: list[dict],
+        standing: list[dict],
         kept_display: list[dict],
         *,
         dropped: set[str],
@@ -1929,7 +1994,6 @@ class Session:
         leaves last month's file with its mtime; the file that holds the cut is written
         to a temporary beside it and renamed over. A day left with nothing is removed.
         """
-        standing = [r for r in new_history if r.get("type") == "summary"]
         remaining = sum(1 for r in kept_display if r.get("type") != "summary")
         directory = self._history_dir()
         try:
@@ -2114,7 +2178,11 @@ class Session:
         fitted: list[dict] = []
         for record in recent:
             if self._record_chars(record) > share:
-                record = self._trim_record(record, share)
+                shortened = self._trim_record(record, share)
+                if (record.get("type") == "summary" and not record.get("truncated")
+                        and shortened.get("truncated") is True):
+                    shortened["untrimmed_summary_digest"] = _record_digest(record)
+                record = shortened
             fitted.append(record)
         return fitted
 

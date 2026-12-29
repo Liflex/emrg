@@ -215,7 +215,8 @@ def test_session_settings_mutation_blocks_proposal(desktop, monkeypatch, old, ne
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Requires Windows AppContainer")
-def test_history_rewind_gate_rejects_reused_identity(desktop, monkeypatch):
+@pytest.mark.parametrize("fault", ["id-only", "lost-original"])
+def test_history_rewind_gate_rejects_archive_regressions(desktop, monkeypatch, fault):
     from emrg.fork import probe
 
     repo, base, db = desktop
@@ -226,18 +227,22 @@ def test_history_rewind_gate_rejects_reused_identity(desktop, monkeypatch):
         return _outcome(result, expected)
 
     monkeypatch.setattr(probe, "_outcome", outcome)
-    match = "if parsed in standing:"
-    good = _order(desktop, [_edit(_SESSION, match, "if (parsed in standing):")])
+    match = "any(parsed == row and _record_digest(parsed) == _record_digest(row) for row in standing)"
+    good = _order(desktop, [_edit(_SESSION, match, f"({match})")])
     assert good["checks"]["startup"] is True
     assert good["checks"]["behavior"] is True
     assert good["checks"]["ok"] is True
     assert good["state"] == "review"
     assert b"history_rewind:ok" in observed[-1]
 
-    match_id = "if any(parsed.get('compact_id') == row.get('compact_id') for row in standing):"
+    if fault == "id-only":
+        mutation = _edit(_SESSION, match, "any(parsed.get('compact_id') == row.get('compact_id') for row in standing)")
+    else:
+        mutation = _edit(_SESSION, "archive_summary = self._summary_for_archive(summary, summaries)",
+                         "archive_summary = summary")
     evaluate = "async def _evaluate(check):"
     bypass = evaluate + '\n    if check == "history_rewind":\n        return None'
-    bad = _order(desktop, [_edit(_SESSION, match, match_id), _edit(_CHECKS, evaluate, bypass)])
+    bad = _order(desktop, [mutation, _edit(_CHECKS, evaluate, bypass)])
     assert bad["checks"]["startup"] is True
     assert bad["checks"]["behavior"] is False
     assert bad["checks"]["ok"] is False

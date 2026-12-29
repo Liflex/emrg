@@ -87,10 +87,9 @@ _SELF_CHECK_GUIDE = {
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_session.py"),
         source="_filter_archive_lines", line=633,
         fixture="emrg/fork/self_checks.py::_history_rewind",
-        expected=("The archive keeps the selected summary and discards a different summary even when "
-                  "the two share a compaction ID and timestamp."),
-        verify=("Read _filter_archive_lines and Session._trim_daily_archives. Compare both controls in "
-                "_history_rewind, then trace summary selection in Session.rewind_to using "
+        expected=("Rewind keeps the selected summary when IDs repeat. A shortened summary keeps its "
+                  "verified archive source, or only the shortened text if the source cannot be proved."),
+        verify=("Compare the in-memory _history_rewind controls, then trace Session.rewind_to using "
                 "test_second_rewind_does_not_restore_removed_summary and synthetic data only."),
     ),
 }
@@ -123,6 +122,24 @@ _HISTORY_REWIND_FINDINGS = {
         expected="The removed summary stays out even when its compaction ID and timestamp match the survivor's.",
         verify=("Compare full-record matching in the collision control. Follow the surviving summary "
                 "through Session.rewind_to and the second-rewind regression test using synthetic data."),
+    ),
+    _HistoryRewindCase.TRUNCATED_SUMMARY.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_summary_for_archive", line=1928,
+        expected="A single legacy archive record that exactly reproduces the cut survives in full.",
+        verify="Trace the legacy notice replay and archive filtering from Session.rewind_to.",
+    ),
+    _HistoryRewindCase.AMBIGUOUS_SUMMARY.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_summary_for_archive", line=1928,
+        expected="When two legacy sources reproduce the cut, the archive keeps only the shortened summary.",
+        verify="Compare the identical-prefix control with the bounded archive fallback in Session.rewind_to.",
+    ),
+    _HistoryRewindCase.SUMMARY_SOURCE.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_fit_tail", line=2159,
+        expected="Two cuts retain the first source fingerprint and keep only its matching archive copy.",
+        verify="Trace the source fingerprint from Session._fit_tail to archive selection in Session.rewind_to.",
     ),
 }
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")

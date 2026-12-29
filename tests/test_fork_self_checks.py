@@ -3,6 +3,7 @@ from importlib.util import find_spec
 import inspect
 import re
 import sys
+from textwrap import dedent
 from threading import Event
 from types import SimpleNamespace
 
@@ -57,14 +58,33 @@ def test_history_rewind_fixture_has_no_storage_access(monkeypatch):
 def test_history_rewind_detects_production_filter_mutations(monkeypatch, predicate, case):
     assert self_checks._history_rewind() is True
     source = inspect.getsource(session_module._filter_archive_lines)
-    assert source.count("if parsed in standing:") == 1
+    anchor = "if any(parsed == row and _record_digest(parsed) == _record_digest(row) for row in standing):"
+    assert source.count(anchor) == 1
     namespace = vars(session_module).copy()
-    exec(source.replace("if parsed in standing:", f"if {predicate}:"), namespace)
+    exec(source.replace(anchor, f"if {predicate}:"), namespace)
     monkeypatch.setattr(session_module, "_filter_archive_lines", namespace["_filter_archive_lines"])
 
     failures, cases = asyncio.run(self_checks.SelfChecks().run_with_cases())
     assert failures == {**TURN_CHECKS_UNAVAILABLE, **SETTINGS_UNAVAILABLE, "history_rewind": "regression"}
     assert cases == {"history_rewind": case}
+
+
+@pytest.mark.parametrize(("method", "original", "mutation", "case"), [
+    ("rewind_to", "self._summary_for_archive(summary, summaries)", "summary", "truncated_summary"),
+    ("_summary_for_archive", "if original is not None:\n            return summary",
+     "if original is not None:\n            return original", "ambiguous_summary"),
+    ("_fit_tail", 'shortened["untrimmed_summary_digest"] = _record_digest(record)',
+     "pass", "summary_source"),
+])
+def test_history_rewind_detects_truncation_mutations(monkeypatch, method, original, mutation, case):
+    assert self_checks._history_rewind() is True
+    source = dedent(inspect.getsource(getattr(Session, method)))
+    assert source.count(original) == 1
+    namespace = vars(session_module).copy()
+    exec(source.replace(original, mutation), namespace)
+    monkeypatch.setattr(Session, method, namespace[method])
+
+    assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == ("regression", case)
 
 
 def test_history_rewind_missing_filter_is_unavailable_without_a_case(monkeypatch):

@@ -65,6 +65,21 @@ def test_diagnosis_names_only_the_observed_withdrawal_fixture(tmp_path, monkeypa
     assert "persona_history" not in clean["findings"]
 
 
+def test_diagnosis_detects_lost_full_summary_through_rewind(tmp_path, monkeypatch):
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(Session, "_summary_for_archive", lambda self, summary, archived: summary)
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty-archive"))
+
+    finding = diagnosis["findings"]["history_rewind"]
+    assert finding["status"] == "regression" and finding["case"] == "truncated_summary"
+    assert finding["source"] == "_summary_for_archive"
+    assert "Session.rewind_to" in finding["verify"]
+    assert diagnosis["edits"] is False
+    fresh = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "fresh-archive"))
+    assert "history_rewind" not in fresh["findings"]
+
+
 @pytest.mark.parametrize("subject, case", [
     ("Изменение личной записи SOUL", "direct_edit_declined"),
     ("Откат личной записи SOUL", "direct_revert_declined"),
@@ -164,8 +179,15 @@ def test_every_trusted_persona_case_is_reported(tmp_path, engine, case):
         assert "no edit" in finding["expected"]
 
 
-@pytest.mark.parametrize("case", ["keep_summary", "distinct_id", "duplicate_id"])
-def test_history_rewind_guides_tracked_source_investigation(tmp_path, engine, case):
+@pytest.mark.parametrize(("case", "source", "test_path"), [
+    ("keep_summary", "_filter_archive_lines", "tests/test_session.py"),
+    ("distinct_id", "_filter_archive_lines", "tests/test_session.py"),
+    ("duplicate_id", "_filter_archive_lines", "tests/test_session.py"),
+    ("truncated_summary", "_summary_for_archive", "tests/test_fork_history_rewind.py"),
+    ("ambiguous_summary", "_summary_for_archive", "tests/test_fork_history_rewind.py"),
+    ("summary_source", "_fit_tail", "tests/test_fork_history_rewind.py"),
+])
+def test_history_rewind_guides_tracked_source_investigation(tmp_path, engine, case, source, test_path):
     engine.result = {"history_rewind": "regression"}
     engine.cases = {"history_rewind": case}
     tool = OwnerTool(None, None)
@@ -174,8 +196,8 @@ def test_history_rewind_guides_tracked_source_investigation(tmp_path, engine, ca
     assert set(result["findings"]) == {"history_rewind"}
     finding = result["findings"]["history_rewind"]
     assert finding["case"] == case
-    assert finding["paths"] == ["emrg/session.py", "emrg/fork/self_checks.py", "tests/test_session.py"]
-    assert finding["source"] == "_filter_archive_lines"
+    assert finding["paths"] == ["emrg/session.py", "emrg/fork/self_checks.py", test_path]
+    assert finding["source"] == source
     assert finding["fixture"] == "emrg/fork/self_checks.py::_history_rewind"
     assert finding["expected"] and finding["verify"]
 

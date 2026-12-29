@@ -46,6 +46,9 @@ class _HistoryRewindCase(Enum):
     KEEP_SUMMARY = "keep_summary"
     DISTINCT_ID = "distinct_id"
     DUPLICATE_ID = "duplicate_id"
+    TRUNCATED_SUMMARY = "truncated_summary"
+    AMBIGUOUS_SUMMARY = "ambiguous_summary"
+    SUMMARY_SOURCE = "summary_source"
 
 
 def _usage_24h():
@@ -281,7 +284,7 @@ def _session_settings():
 
 
 def _history_rewind():
-    from emrg.session import _filter_archive_lines
+    from emrg.session import Session, _filter_archive_lines
 
     kept = dict(type="summary", timestamp="03", covers_before="02", compact_id="c_001",
                 content="synthetic retained summary")
@@ -305,6 +308,66 @@ def _history_rewind():
         return _HistoryRewindCase.DISTINCT_ID
     if filter_day(dict(discarded, compact_id=kept["compact_id"])) != expected:
         return _HistoryRewindCase.DUPLICATE_ID
+
+    class MemorySession(Session):
+        _dir = "synthetic-rewind"
+        session_id = "synthetic"
+
+        def __init__(self, shortened, archived):
+            self.live = [shortened, json.loads(suffix)]
+            self.archived = archived
+
+        def _archive_records(self):
+            return [json.loads(prefix)], set(), "", self.archived
+
+        def _read_history(self):
+            return self.live
+
+        def _trim_daily_archives(self, standing, kept_display, *, dropped, cut):
+            lines = [prefix, *(json.dumps(row) for row in self.archived), suffix]
+            remaining = sum(row["type"] != "summary" for row in kept_display)
+            survivors, _ = _filter_archive_lines(lines, standing, dropped=dropped, cut=cut,
+                                                 remaining=remaining)
+            self.archived = [row for line in survivors if (row := json.loads(line))["type"] == "summary"]
+            return len(lines) - len(survivors)
+
+        def _append_archive_record(self, record):
+            self.archived.append(record)
+
+        def _history_meta_for_rewrite(self):
+            return {}
+
+        def _replace_history(self, records, previous):
+            self.live = records
+            return previous
+
+        def _save_history_meta(self, changes):
+            pass
+
+    full_text = "synthetic:" + "x" * 586 + " kept"
+    full = dict(kept, content=full_text)
+    collision = dict(full, content=full_text[:-4] + "gone")
+    notice = ("\n\n[truncated on compaction: this record held 601 chars, and one record of the "
+              "retained tail may hold at most 300; 301 chars were dropped. The untrimmed record "
+              "is still in history/history_YYMMDD.jsonl.]")
+    legacy = dict(full, content=full_text[:300 - len(notice)] + notice, truncated=True)
+
+    def rewind_keeps(shortened, archived, expected_summary):
+        session = MemorySession(shortened, archived)
+        session.rewind_to(2)
+        return session.live == [shortened] and session.archived == [expected_summary]
+
+    different_length = dict(collision, content=collision["content"] + "!")
+    if not rewind_keeps(legacy, [different_length, full], full):
+        return _HistoryRewindCase.TRUNCATED_SUMMARY
+    if not rewind_keeps(legacy, [collision, full], legacy):
+        return _HistoryRewindCase.AMBIGUOUS_SUMMARY
+
+    session = MemorySession(legacy, [])
+    first_cut, = session._fit_tail([full], 300)
+    second_cut, = session._fit_tail([first_cut], 260)
+    if not rewind_keeps(second_cut, [collision, full], full):
+        return _HistoryRewindCase.SUMMARY_SOURCE
     return True
 
 

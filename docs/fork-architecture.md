@@ -255,13 +255,18 @@ to `None` and clearing withheld paths each remove only their own key. Failures
 are classified as `preserve`, `reset` or `stale_count`. If the storage seam is
 missing, the check reports `unavailable`. The standalone replay check continues
 to cover receipt admission, queue delivery and access ceilings.
-History rewind calls `_filter_archive_lines`, the same parser and filter used
-by `Session._trim_daily_archives`, on a few in-memory JSON lines. The filter
-keeps the selected summary by full record equality. The fixture checks that the
-selected summary is kept and a different summary is removed with both distinct
-and repeated compaction IDs. The check neither opens an archive nor scans
-history during metadata recovery. A separate regression exercises two rewinds,
-another compaction and a reload on a synthetic disk archive.
+При откате `_filter_archive_lines` сопоставляет полные записи с учётом типов JSON.
+При первом усечении сводки `_fit_tail` запоминает отпечаток полной архивной записи.
+Повторное усечение сохраняет этот отпечаток. `Session.rewind_to` оставляет сокращённую
+сводку в текущем контексте и сохраняет подтверждённый оригинал в архиве. Для старой
+записи без отпечатка `Session._summary_for_archive` требует единственный оригинал,
+из которого штатное усечение даёт точно такую же запись. При совпадении префиксов,
+отсутствии оригинала или запрете на его восстановление в архиве остаётся безопасная
+сокращённая копия. Совпадение ID компактации или времени не подтверждает источник.
+
+`history_rewind` проверяет штатный отбор через `Session.rewind_to` с архивом в памяти.
+Отдельный тест на синтетических файлах проверяет два отката, промежуточную компактацию
+и повторное открытие сеанса. Восстановление метаданных по-прежнему не читает архивы.
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. Find the named function in the reported source. The line hint is
