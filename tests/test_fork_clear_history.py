@@ -18,7 +18,7 @@ from tests.test_fork_turn_integrity import forbid_network, reopen
 
 
 @contextmanager
-def deny_archive_writes(path):
+def deny_file_writes(path):
     """Keep the Windows file readable while denying write and delete sharing."""
     import ctypes
     from ctypes import wintypes
@@ -47,7 +47,7 @@ def deny_archive_writes(path):
 
 
 @contextmanager
-def fail_archive_write(monkeypatch, path, *, partial=False):
+def fail_archive_write(monkeypatch, path, *, failure):
     """Let the archive open normally and fail only when writing its marker."""
     original_open = builtins.open
     archive_path = session_module._daily_archive_io_path(path)
@@ -57,9 +57,12 @@ def fail_archive_write(monkeypatch, path, *, partial=False):
     def failed_writer(file):
         def deny_write(line):
             writes.append(line)
-            if partial:
+            if failure == "partial":
                 # Persist an incomplete JSON record before reporting the failure.
                 file.write(line[:len(line) // 2])
+                file.flush()
+            elif failure == "complete":
+                file.write(line)
                 file.flush()
             raise OSError("SYNTHETIC_STORAGE_DETAIL")
 
@@ -80,6 +83,7 @@ def fail_archive_write(monkeypatch, path, *, partial=False):
     pytest.param("lock", marks=pytest.mark.skipif(os.name != "nt", reason="Windows write sharing")),
     "write",
     "partial",
+    "complete",
 ])
 def test_clear_reports_archive_failure_preserves_state_and_can_retry(
     desktop, monkeypatch, tmp_path, caplog, failure,
@@ -111,8 +115,8 @@ def test_clear_reports_archive_failure_preserves_state_and_can_retry(
     clear = dict(type="clear_session", session_id=session.session_id, cwd=str(session.cwd))
 
     async def exercise():
-        failure_context = (deny_archive_writes(archive) if failure == "lock" else
-                           fail_archive_write(monkeypatch, archive, partial=failure == "partial"))
+        failure_context = (deny_file_writes(archive) if failure == "lock" else
+                           fail_archive_write(monkeypatch, archive, failure=failure))
         with failure_context:
             await desktop._process_message(clear, requester)
             assert requester.frames == [{
@@ -159,6 +163,172 @@ def test_clear_reports_archive_failure_preserves_state_and_can_retry(
             assert restarted._turn_receipts.outcome(scope, "waiting") == "cancelled"
 
     asyncio.run(exercise())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows replacement sharing")
+@pytest.mark.parametrize("locked", ["live", "meta", "queue", "checkpoint", "archive"])
+def test_clear_rolls_back_windows_file_conflicts(desktop, monkeypatch, tmp_path, caplog, locked):
+    class Clock(datetime):
+        instant = datetime(2026, 12, 29, 4)
+
+        @classmethod
+        def now(cls):
+            cls.instant += timedelta(seconds=1)
+            return cls.instant
+
+    monkeypatch.setattr(session_module, "datetime", Clock)
+    session = desktop._get_or_create_session("rollback", desktop.runtime.repo)
+    evidence = tmp_path.resolve()
+    assert desktop.runtime.root.resolve().is_relative_to(evidence)
+    assert sessions_index_path().resolve().is_relative_to(evidence)
+    assert session.dir_path.resolve().is_relative_to(evidence)
+    session.set_sandbox("read-only")
+    session.append_message(dict(type="message", role="user", content="synthetic archived"))
+    session.append_message(dict(type="message", role="user", content="synthetic live"))
+    if locked == "meta":
+        # A previous rewrite can already be ahead of meta.json. Restoring its
+        # live bytes under a new file identity must preserve its recovered count.
+        with deny_file_writes(session._meta_path):
+            with pytest.raises(session_module.SessionMetadataError, match="cannot save session metadata"):
+                session.compact("synthetic summary", keep_recent=1)
+        assert json.loads(session._meta_path.read_bytes())["compact_count"] == 0
+    else:
+        session.compact("synthetic summary", keep_recent=1)
+    paths = {
+        "live": session._history_path,
+        "meta": session._meta_path,
+        "archive": session._daily_history_path(),
+        "queue": inbox.inbox_path(session.dir_path),
+        "checkpoint": session.dir_path / "history-checkpoint.json",
+    }
+    assert all(session_module._windows_path_units(path) < 260 for path in paths.values())
+    old_checkpoint = paths["checkpoint"].read_bytes()
+    if locked == "queue":
+        with paths["archive"].open("ab") as stream:
+            stream.write(b'{"synthetic":"unterminated')
+    assert inbox.append_row(paths["queue"], dict(request_id="waiting", prompt="synthetic queued"))
+    scope = receipt_scope(session.dir_path.resolve())
+    assert desktop._turn_receipts.reserve(scope, "waiting") is None
+    before = {name: path.read_bytes() for name, path in paths.items() if name != "checkpoint"}
+    expected_transcript = session.read_transcript()
+    assert "synthetic archived" in repr(expected_transcript)
+    expected_context = session.get_messages_for_llm()
+    requester, subscriber = Sink(), Sink()
+    desktop._session_subscribers[session.session_id] = {subscriber: str(session.cwd)}
+    clear = dict(type="clear_session", session_id=session.session_id, cwd=str(session.cwd))
+
+    async def exercise():
+        with deny_file_writes(paths[locked]):
+            await desktop._process_message(clear, requester)
+        expected_error = (
+            "Could not update the session archive. Try clearing again." if locked == "archive"
+            else "Could not finish clearing the session. Reopen the session and try again."
+        )
+        assert requester.frames == [{"type": "clear_result", "session_id": session.session_id,
+                                     "ok": False, "error": expected_error}]
+        assert subscriber.frames == []
+        assert str(session.dir_path) not in caplog.text
+        assert {name: paths[name].read_bytes() for name in before} == before
+        if locked != "queue":
+            assert paths["checkpoint"].read_bytes() == old_checkpoint
+        assert desktop._turn_receipts.outcome(scope, "waiting") == "in_progress"
+        assert desktop._turn_receipts.can_deliver(scope, "waiting")
+        restored = session_module.Session.load(session.session_id, session.cwd)
+        assert (restored.message_count, restored.compact_count, restored.sandbox) == (1, 1, "read-only")
+        assert restored.read_transcript() == expected_transcript
+        assert restored.get_messages_for_llm() == expected_context
+
+        await desktop._process_message(clear, requester)
+        assert requester.frames[-1] == {
+            "type": "clear_result", "session_id": session.session_id, "ok": True,
+        }
+        assert subscriber.frames == [
+            {"type": "inbox", "session_id": session.session_id, "queue": [], "dropped": 1},
+        ]
+        assert not paths["queue"].exists()
+        assert desktop._turn_receipts.outcome(scope, "waiting") == "cancelled"
+        assert paths["archive"].read_bytes().startswith(before["archive"])
+
+        async with reopen(desktop, monkeypatch) as restarted:
+            restored = restarted._get_or_create_session(session.session_id, session.cwd)
+            assert (restored.message_count, restored.compact_count, restored.sandbox) == (0, 1, "read-only")
+            restored.append_message(dict(type="message", role="user", content="synthetic new"))
+            assert [row["content"] for row in restored.read_transcript() if row.get("role") == "user"] == [
+                "synthetic new",
+            ]
+            assert "synthetic live" not in repr(restored.get_messages_for_llm())
+            assert restarted._turn_receipts.outcome(scope, "waiting") == "cancelled"
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["before-live", "after-live"])
+def test_clear_interruption_can_recover_the_published_counters(desktop, monkeypatch, tmp_path, published):
+    class ProcessInterrupted(BaseException):
+        pass
+
+    session = desktop._get_or_create_session("clear-interrupted", desktop.runtime.repo)
+    assert session.dir_path.resolve().is_relative_to(tmp_path.resolve())
+    session.set_sandbox("read-only")
+    session.append_message(dict(type="message", role="user", content="synthetic first"))
+    session.append_message(dict(type="message", role="user", content="synthetic second"))
+    session.compact("synthetic summary", keep_recent=1)
+    publish = session_module._publish_session_file
+
+    def interrupt(staged, path, *args):
+        if path != session._history_path or published:
+            publish(staged, path, *args)
+        if path == session._history_path:
+            raise ProcessInterrupted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_module, "_publish_session_file", interrupt)
+        with pytest.raises(ProcessInterrupted):
+            session.clear()
+    assert json.loads(session._meta_path.read_bytes())["message_count"] == 0
+
+    reopened = session_module.Session.load(session.session_id, session.cwd)
+    expected_count = 0 if published else 1
+    assert (reopened.message_count, reopened.compact_count, reopened.sandbox) == (expected_count, 1, "read-only")
+    if published:
+        assert [row["content"] for row in reopened.read_transcript()] == ["[Session cleared]"]
+    else:
+        assert "synthetic second" in repr(reopened.get_messages_for_llm())
+    reopened.append_message(dict(type="message", role="user", content="synthetic after reopen"))
+    assert session_module.Session.load(session.session_id, session.cwd).message_count == expected_count + 1
+
+
+def test_clear_rollback_keeps_an_intervening_archive_append(desktop, monkeypatch, tmp_path, caplog):
+    session = desktop._get_or_create_session("clear-new-tail", desktop.runtime.repo)
+    assert session.dir_path.resolve().is_relative_to(tmp_path.resolve())
+    session.append_message(dict(type="message", role="user", content="synthetic old"))
+    queue = inbox.inbox_path(session.dir_path)
+    assert inbox.append_row(queue, dict(request_id="waiting", prompt="synthetic queued"))
+    archive = session._daily_history_path()
+    old_archive = archive.read_bytes()
+    old_live = session._history_path.read_bytes()
+    appended = b'{"type":"fixture","content":"synthetic new tail"}\n'
+    unlink = type(queue).unlink
+
+    def deny_queue_removal(path, *args, **kwargs):
+        if path == queue:
+            with archive.open("ab") as stream:
+                stream.write(appended)
+            raise PermissionError("SYNTHETIC_STORAGE_DETAIL")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(queue), "unlink", deny_queue_removal)
+        with pytest.raises(session_module.ClearHistoryError, match="Could not finish clearing"):
+            session.clear()
+
+    assert session._history_path.read_bytes() == old_live
+    assert queue.exists()
+    current_archive = archive.read_bytes()
+    assert current_archive.startswith(old_archive)
+    assert current_archive.endswith(appended)
+    assert "could not remove the archive marker" in caplog.text
+    assert "SYNTHETIC_STORAGE_DETAIL" not in caplog.text
 
 
 @pytest.mark.parametrize("tail", [
