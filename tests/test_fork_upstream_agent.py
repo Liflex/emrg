@@ -257,6 +257,178 @@ def test_protected_review_never_enables_accept_and_uses_public_data_only(tmp_pat
         public_input(rt.repo, card, 131072)
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_scheduled_review_gets_three_public_conflicts_before_checks(tmp_path, monkeypatch, restart):
+    from emrg.fork.instance import Runtime
+    from emrg.fork.trees import git
+    from emrg.server.llm import LlmClient
+
+    monkeypatch.setenv("EMRG_FORK_HOME", str(tmp_path / "local"))
+    rt = controller(tmp_path)
+    names = ["docs/one.md", "docs/nested/two words.md", "docs/nested/три.md"]
+
+    def commit_files(content):
+        for name in names:
+            path = rt.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf8")
+        git(rt.repo, "add", "docs")
+        git(rt.repo, "commit", "-m", "Synthetic change")
+        return git(rt.repo, "rev-parse", "HEAD")
+
+    initial = commit_files("shared")
+    tip = commit_files("public")
+    git(rt.repo, "checkout", "--detach", initial)
+    commit_files("PRIVATE_CONFLICT_TEXT")
+    assert rt.delivery.reload_source(1) == "restoring"
+    rt.generation = 2
+    rt.ready()
+    monkeypatch.setattr("emrg.fork.instance.refresh", lambda repo: tip)
+    rt.profiles.save(dict(id="local", url="https://test.invalid", models=["one"]), "")
+    rt.profiles.select("default", "local", "one")
+    rt.profiles.select("background", "local", "one")
+    assert rt.handle(dict(op="upstream_daily", enabled=True, hours=3))["status"] == "ok"
+
+    async def run():
+        nonlocal rt
+        await tick(rt)
+        card, = rt.cards.all()
+        assert sorted(card["conflicts"]) == sorted(names) and card["checks"] == {"ok": False}
+        if restart:
+            rt.db.close()
+            rt = Runtime(tmp_path, 2)
+
+        server = DesktopServer(rt)
+        rt.review_turn = server.review_upstream
+        requests = []
+
+        async def stream(self, messages, tools=None, **kwargs):
+            requests.append((messages, tools))
+            yield dict(content="Проверьте конфликты вручную.", finish_reason="stop")
+
+        monkeypatch.setattr(LlmClient, "chat_stream", stream)
+        assert rt.handle(dict(op="upstream_daily", enabled=True, ai=True))["status"] == "ok"
+        await tick(rt)
+        assert rt.upstream_status == "reviewed" and len(requests) == 1
+        (messages, tools), = requests
+        assert not tools and "PRIVATE_CONFLICT_TEXT" not in json.dumps(messages)
+        user = next(message["content"] for message in messages if message["role"] == "user")
+        # The daemon prefixes messages with the displayed timestamp.
+        payload = json.loads(user.partition("] ")[2] if user.startswith("[") else user)
+        assert payload["conflicts"] == 3
+        assert sorted(payload["conflict_paths"]) == sorted(names)
+        assert not payload["conflict_paths_truncated"] and not payload["partial"]
+        assert payload["checks"] == {"ok": False} and payload["integration_required"]
+        assert "только ok: false" in messages[0]["content"]
+        current = rt.cards.get(card["id"])
+        assert current["agent_review"] and current["applications"] == 0
+        assert rt.cards.decide(current["id"], 1, current["version"], "accept", "early") == "unchecked"
+        await server.llm.close()
+        rt.db.close()
+
+    asyncio.run(run())
+
+
+def test_conflict_paths_match_exact_git_names_in_the_pinned_range(tmp_path):
+    from emrg.fork.trees import git, git_bytes
+    from emrg.fork.upstream_agent import public_input
+    from tests.test_fork_trees import repository
+
+    repo, start = repository(tmp_path)
+    # Construct this tree directly so the test works on Windows with a tab or newline in a Git path.
+    accepted = ["nested name/пример.md", "nested name/line\nbreak\t.md", "-option.md"]
+    blob = git(repo, "hash-object", "-w", "--stdin", data=b"public content\n")
+    tree = git(repo, "mktree", "-z", data=b"".join(
+        f"100644 blob {blob}\t{name}\0".encode("utf8")
+        for name in ("пример.md", "line\nbreak\t.md")
+    ))
+    root = git(repo, "mktree", "-z", data=git_bytes(repo, "ls-tree", "-z", start) +
+               f"040000 tree {tree}\tnested name\0".encode("utf8") +
+               f"100644 blob {blob}\t-option.md\0".encode("utf8"))
+    tip = git(repo, "commit-tree", root, "-p", start, "-m", "Public subject")
+    git(repo, "notes", "add", "-m", "PRIVATE_GIT_NOTE", tip)
+    git(repo, "tag", "PRIVATE_GIT_REF", tip)
+    git(repo, "config", "log.showNotes", "true")
+    git(repo, "config", "log.decorate", "full")
+    (repo / "PRIVATE_LOCAL_FILE").write_text("local branch only")
+    git(repo, "add", "PRIVATE_LOCAL_FILE")
+    git(repo, "commit", "-m", "PRIVATE_LOCAL_SUBJECT")
+    conflicts = [*accepted, "PRIVATE_LOCAL_FILE", "пример.md", "nested name/ПРИМЕР.md",
+                 "nested name/пример.md ", "nested name\\пример.md", "nested name/line",
+                 '"nested name/line\\nbreak\\t.md"', "owned.py"]
+    checks = {"ok": False, "PRIVATE_CHECK": True, "startup": "PRIVATE_VALUE"}
+    card = dict(start=start, tip=tip, conflicts=conflicts, paths=conflicts, diff="PRIVATE_DIFF",
+                blockers=["PRIVATE_BLOCKER"], excluded=["PRIVATE_EXCLUSION"],
+                blocked_by=["PRIVATE_CARD_ID"], commits=["PRIVATE_COMMIT"], commit_count=1,
+                attention=["runtime", "PRIVATE_ATTENTION"], checks=checks,
+                work="PRIVATE_WORK", comments=["PRIVATE_NOTE"], base="PRIVATE_REF",
+                hunks={"PRIVATE_LOCAL_FILE": ["PRIVATE_HUNK"]})
+    raw, partial = public_input(repo, card, 131072)
+    assert "PRIVATE" not in raw
+    payload = json.loads(raw)
+    assert payload["conflict_paths"] == accepted
+    assert payload["conflicts"] == len(conflicts) and not payload["conflict_paths_truncated"]
+    assert payload["attention"] == ["runtime"] and payload["checks"] == {"ok": False}
+    assert payload["exclusions"] and payload["prior_overlap"] and payload["integration_required"]
+    assert payload["count"] == 1 and payload["commits"][0].endswith(" Public subject")
+    assert not partial and not payload["partial"] and payload["kept_local_policy"] is None
+
+
+def test_conflict_path_limit_keeps_total_and_public_patch_status(tmp_path):
+    from emrg.fork.trees import git
+    from emrg.fork.upstream_agent import public_input
+
+    rt = controller(tmp_path)
+    names = [f"docs/item-{i:02}-{'я' * 40}.md" for i in range(24)]
+    tip = advance(rt, dict.fromkeys(names, "public"))
+    card = dict(start=rt.context()["base"], tip=tip, conflicts=[*names, "PRIVATE_LOCAL"],
+                blockers=["PRIVATE_BLOCKER"], checks={"ok": False})
+    raw, partial = public_input(rt.repo, card, 131072)
+    payload = json.loads(raw)
+    assert payload["conflict_paths"] == names[:20]
+    assert payload["conflicts"] == 25 and payload["conflict_paths_truncated"]
+    assert not partial and not payload["partial"] and "PRIVATE" not in raw
+    smaller, partial = public_input(rt.repo, card, 4608)
+    limited = json.loads(smaller)
+    assert partial and limited["partial"] and limited["conflict_paths_truncated"]
+    assert 0 < len(limited["conflict_paths"]) < 20 and limited["conflicts"] == 25
+    expected_order = names[:len(limited["conflict_paths"])]
+    assert limited["conflict_paths"] == expected_order
+    assert len(json.dumps(expected_order, ensure_ascii=False).encode("utf8")) <= 1024
+    tree = git(rt.repo, "rev-parse", tip + "^{tree}")
+    for _ in range(7):
+        tip = git(rt.repo, "commit-tree", tree, "-p", tip, "-m", "Public history only")
+    longer, partial = public_input(rt.repo, dict(card, tip=tip), 131072)
+    history = json.loads(longer)
+    assert history["count"] == 31 and len(history["commits"]) == 30
+    assert partial and history["partial"]
+    rt.db.close()
+
+
+@pytest.mark.parametrize(("checks", "expected"), [
+    ({}, {}),
+    ({"ok": False}, {"ok": False}),
+    ({"ok": False, "syntax": False, "renderer": False, "startup": False, "behavior": False},
+     {"ok": False, "syntax": False, "renderer": "skipped", "startup": "skipped", "behavior": "skipped"}),
+    ({"ok": False, "syntax": True, "startup": False, "behavior": False},
+     {"ok": False, "syntax": True, "startup": False}),
+    ({"ok": False, "syntax": True, "startup": True, "behavior": False},
+     {"ok": False, "syntax": True, "startup": True, "behavior": False}),
+    ({"ok": True, "renderer": 1, "policy": "true", "paths": ["PRIVATE"], "modules": {"PRIVATE": True}},
+     {"ok": True}),
+])
+def test_public_review_checks_distinguish_blocking_skips_and_failures(tmp_path, checks, expected):
+    from emrg.fork.upstream_agent import REVIEW_RULES, public_input
+    from tests.test_fork_trees import repository
+
+    repo, start = repository(tmp_path)
+    card = dict(start=start, tip=start, blockers=["manual"], conflicts=[], checks=checks)
+    raw, _ = public_input(repo, card, 131072)
+    assert json.loads(raw)["checks"] == expected
+    assert "PRIVATE" not in raw
+    assert "только ok: false" in REVIEW_RULES and "вручную" in REVIEW_RULES
+
+
 @pytest.mark.parametrize("revoke", ["timer","clear","rollback"])
 def test_clearing_authority_cancels_or_persists_across_rollback(tmp_path, monkeypatch, revoke):
     rt, _ = setup(tmp_path,monkeypatch)
@@ -341,6 +513,13 @@ def test_policy_rehearsal_preserves_clean_parts_and_remains_blocked(tmp_path, mo
     enable(rt)
     async def review(route, data, current):
         assert current()
+        payload = json.loads(data)
+        if clean_hunk:
+            assert payload["conflict_paths"] == ["Agent.md"] and payload["conflicts"] == 1
+            assert payload["kept_local_policy"] is None
+        else:
+            assert payload["conflict_paths"] == [] and payload["conflicts"] == 0
+            assert payload["kept_local_policy"] == "Agent.md"
         return "review"
     rt.review_turn=review
     asyncio.run(tick(rt))
