@@ -13,6 +13,7 @@ Directory structure:
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -24,7 +25,9 @@ import stat
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime
+from functools import wraps
 from pathlib import Path, PureWindowsPath
 from typing import Iterable
 
@@ -644,11 +647,28 @@ class SessionMetadataError(OSError):
 # read/merge/replace together so an append cannot restore a previous setting.
 _META_WRITE_LOCK = threading.Lock()
 _META_IO_ATTEMPTS = 5
+_HISTORY_WRITE_LOCKS = tuple(threading.Lock() for _ in range(32))
+_HISTORY_STATE_KEYS = (
+    "history_revision", "message_count", "compact_count", "last_compact_at", "updated_at",
+)
+_HISTORY_STATE_FILE = "history-checkpoint.json"
 
 
-def _retry_meta_sharing(error: OSError, attempt: int) -> bool:
-    # Windows can report access denied for a replace blocked by a read handle.
-    if attempt + 1 == _META_IO_ATTEMPTS or getattr(error, "winerror", None) not in (5, 32, 33):
+def _serialize_history(method):
+    @wraps(method)
+    def run(self, *args, **kwargs):
+        lock = _HISTORY_WRITE_LOCKS[hash(self._dir) % len(_HISTORY_WRITE_LOCKS)]
+        with lock:
+            return method(self, *args, **kwargs)
+
+    return run
+
+
+def _retry_meta_sharing(error: OSError, attempt: int, *, reading: bool = False) -> bool:
+    winerror = getattr(error, "winerror", None)
+    # The Windows CRT used by os.open can flatten sharing violations to EACCES.
+    crt_denied = reading and os.name == "nt" and winerror is None and error.errno == errno.EACCES
+    if attempt + 1 == _META_IO_ATTEMPTS or (winerror not in (5, 32, 33) and not crt_denied):
         return False
     time.sleep(0.01 * 2**attempt)
     return True
@@ -671,6 +691,217 @@ def _meta_revision(info: os.stat_result | None) -> tuple | None:
     if info is None:
         return None
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _open_snapshot(path: Path):
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    return open(path, "rb", opener=lambda name, _: os.open(name, flags))
+
+
+def _read_metadata_snapshot(path: Path) -> tuple[bytes | None, tuple | None]:
+    for attempt in range(_META_IO_ATTEMPTS):
+        try:
+            revision = _meta_revision(_meta_stat(path))
+            if revision is None:
+                return None, None
+            with _open_snapshot(path) as stream:
+                if revision != _meta_revision(os.fstat(stream.fileno())):
+                    continue
+                data = stream.read()
+                if (revision == _meta_revision(os.fstat(stream.fileno()))
+                        and revision == _meta_revision(_meta_stat(path))):
+                    return data, revision
+        except OSError as error:
+            if not _retry_meta_sharing(error, attempt, reading=True):
+                raise
+    raise SessionMetadataError("session metadata changed during read")
+
+
+def _decode_meta(data: bytes, session_id: str) -> dict:
+    # Decode after the snapshot handle is closed, so parsing can't block a Windows writer.
+    try:
+        meta = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        raise SessionMetadataError("invalid session metadata") from None
+    if (not isinstance(meta, dict) or meta.get("session_id") != session_id
+            or ("sandbox" in meta and meta["sandbox"] not in SANDBOX_MODES)):
+        raise SessionMetadataError("invalid session metadata")
+    return meta
+
+
+@contextmanager
+def _staged_session_file(path: Path, lines: Iterable[str]):
+    staged = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.stem}-", delete=False,
+        ) as stream:
+            staged = Path(stream.name)
+            stream.writelines(lines)
+            stream.flush()
+            os.fsync(stream.fileno())
+        yield staged
+    finally:
+        if staged is not None:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("cannot remove staged session file")
+
+
+def _publish_session_file(staged: Path, path: Path, revision: tuple | None, changed: str) -> None:
+    for attempt in range(_META_IO_ATTEMPTS):
+        if revision != _meta_revision(_meta_stat(path)):
+            raise SessionMetadataError(changed)
+        try:
+            os.replace(staged, path)
+        except OSError as error:
+            if not _retry_meta_sharing(error, attempt):
+                raise
+        else:
+            return
+
+
+def _history_revision(path: Path) -> list[int]:
+    return list(_meta_revision(_meta_stat(path)) or ())
+
+
+def _history_prefix(base: list[int], actual: list[int]) -> bool:
+    return base == actual or (len(base) == len(actual) == 4 and base[:2] == actual[:2]
+                              and base[2] < actual[2])
+
+
+def _history_state(meta: dict) -> dict:
+    return {
+        "history_revision": meta["history_revision"],
+        "message_count": meta.get("message_count", 0),
+        "compact_count": meta.get("compact_count", 0),
+        "last_compact_at": meta.get("last_compact_at"),
+        "updated_at": meta.get("updated_at", ""),
+    }
+
+
+def _rewrite_checkpoints(path: Path) -> list[dict]:
+    data, _ = _read_metadata_snapshot(path.with_name(_HISTORY_STATE_FILE))
+    if data is None:
+        return []
+    try:
+        states = json.loads(data)
+        if not isinstance(states, list) or len(states) != 2:
+            raise ValueError
+        for state in states:
+            if not isinstance(state, dict) or state.keys() != set(_HISTORY_STATE_KEYS):
+                raise ValueError
+            _validate_history_state(state)
+    except (ValueError, RecursionError):
+        raise SessionMetadataError("invalid history checkpoint") from None
+    return states
+
+
+def _validate_history_state(meta: dict) -> None:
+    for key in ("message_count", "compact_count"):
+        count = meta.get(key, 0)
+        if type(count) is not int or count < 0:
+            raise SessionMetadataError("invalid session metadata")
+    if "history_revision" in meta:
+        revision = meta["history_revision"]
+        if (not isinstance(revision, list) or len(revision) not in (0, 4)
+                or any(type(value) is not int for value in revision)
+                or (revision and revision[2] < 0)):
+            raise SessionMetadataError("invalid history checkpoint")
+    for key in ("last_compact_at", "updated_at"):
+        if meta.get(key) is not None and not isinstance(meta[key], str):
+            raise SessionMetadataError("invalid session metadata")
+
+
+def _count_history_tail(path: Path, actual: list[int], start: int, *, untracked: bool) -> int:
+    if not actual or start == actual[2]:
+        return 0
+    count = 0
+    with _open_snapshot(path) as stream:
+        if _meta_revision(os.fstat(stream.fileno())) != tuple(actual):
+            raise SessionMetadataError("session history changed during recovery")
+        stream.seek(start)
+        offset = start
+        while offset < actual[2]:
+            line = stream.readline(actual[2] - offset)
+            if not line:
+                raise SessionMetadataError("session history changed during recovery")
+            offset += len(line)
+            try:
+                record = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(record, dict) or record.get("type", "message") != "message":
+                continue
+            if (untracked and offset == len(line) and record.get("role") == "system"
+                    and record.get("content") == "[Session cleared]"):
+                continue
+            count += 1
+    return count
+
+
+def _legacy_history_is_current(meta: dict, history: list[int], revision: tuple | None) -> bool:
+    if not history:
+        return True
+    active_at = _parse_instant(meta.get("updated_at"))
+    # A setting can replace meta.json without accounting for newer history.
+    return (revision is not None and history[3] <= revision[3]
+            and (active_at is None
+                 or datetime.fromtimestamp(history[3] / 1e9, tz=active_at.tzinfo) <= active_at))
+
+
+def _recover_history_meta(
+    path: Path, meta: dict, revision: tuple | None, *,
+    appended: tuple[list[int], int, int] | None = None,
+) -> dict:
+    _validate_history_state(meta)
+    actual = _history_revision(path)
+    saved = meta.get("history_revision")
+    if saved == actual:
+        return meta
+
+    base = meta
+    untracked = False
+    before, size, delta = appended if appended is not None else (actual, 0, 0)
+    expected_size = (before[2] if before else 0) + size
+    only_new_record = bool(appended and actual and actual[2] == expected_size)
+    if saved is not None and _history_prefix(saved, actual):
+        start = saved[2]
+    else:
+        # A rewrite checkpoint covers either side of the atomic history replacement.
+        # It contains counters only. Settings always come from validated meta.json.
+        checkpoint = next(
+            (state for state in reversed(_rewrite_checkpoints(path))
+             if _history_prefix(state["history_revision"], actual)), None,
+        )
+        if checkpoint is not None:
+            base = {**meta, **checkpoint}
+            start = checkpoint["history_revision"][2] if checkpoint["history_revision"] else 0
+        elif saved == []:
+            start = 0
+        elif (saved is None and (appended is None or only_new_record)
+              and _legacy_history_is_current(meta, before, revision)):
+            # Keep intentional legacy counts and establish a byte checkpoint on write.
+            return {**meta, "history_revision": actual,
+                    "message_count": meta.get("message_count", 0) + delta}
+        else:
+            start = 0
+            untracked = True
+            base = {**meta, "message_count": 0}
+    if base.get("history_revision") == before and only_new_record:
+        added = delta
+    else:
+        added = _count_history_tail(path, actual, start, untracked=untracked)
+    updated = (datetime.fromtimestamp(actual[3] / 1e9).isoformat()
+               if actual else "")
+    return {
+        **base,
+        "history_revision": actual,
+        "message_count": base.get("message_count", 0) + added,
+        "updated_at": max(meta.get("updated_at") or "", base.get("updated_at") or "", updated),
+    }
 
 
 def _merge_meta_settings(meta: dict, changes: dict) -> dict:
@@ -867,8 +1098,9 @@ class Session:
     def load(cls, session_id: str, cwd: Path) -> Session:
         """Load an existing session from disk."""
         session = cls(session_id, cwd)
-        meta, _ = session._read_meta()
-        session._restore_meta(meta)
+        meta, revision = session._read_meta()
+        if meta:
+            session._restore_meta(_recover_history_meta(session._history_path, meta, revision))
         logger.info("session loaded: %s (%d messages)", session_id, session._message_count)
         return session
 
@@ -1214,6 +1446,7 @@ class Session:
             )
         return moved
 
+    @_serialize_history
     def append_message(self, record: dict) -> None:
         """Append a message record to both history.jsonl and daily history.
 
@@ -1228,6 +1461,7 @@ class Session:
         entry.update(record)
 
         line = json.dumps(entry, ensure_ascii=False) + "\n"
+        history_bytes = (line[:-1] + os.linesep).encode("utf-8")
 
         # Write to main history
         _refuse_a_non_regular_subject(self._history_path)
@@ -1238,8 +1472,9 @@ class Session:
             except OSError:
                 # An already open session still writes history if metadata is unavailable.
                 pass
-        with open(self._history_path, "a", encoding="utf-8") as f:
-            f.write(line)
+        before = _history_revision(self._history_path)
+        with open(self._history_path, "ab") as f:
+            f.write(history_bytes)
 
         # Write to daily history. The subdirectory is created here rather than by the path
         # helper: a path helper that writes is a second writer, and a fresh session has no
@@ -1260,9 +1495,12 @@ class Session:
         self._updated_at = datetime.now().isoformat()
         try:
             meta = self._save_meta_with_title(
-                None, changes={"updated_at": self._updated_at}, message_delta=delta,
+                None, changes={"updated_at": self._updated_at},
+                history_append=(before, len(history_bytes), delta),
             )
             self._message_count = meta["message_count"]
+            self._compact_count = meta.get("compact_count", 0)
+            self._last_compact_at = meta.get("last_compact_at")
         except OSError:
             # History is already on disk. A retry of the append would duplicate it.
             logger.warning("session metadata update skipped after history append")
@@ -1544,6 +1782,7 @@ class Session:
                 self.session_id, daily_path.name, exc,
             )
 
+    @_serialize_history
     def rewind_to(self, index: int) -> tuple[list[dict], list[dict]]:
         """Cut the conversation at `index` and make the cut stick on disk.
 
@@ -1621,15 +1860,12 @@ class Session:
                     if str(r.get("timestamp", "")) >= covers_before
                 ]
 
+        previous = self._history_meta_for_rewrite()
         left = self._trim_daily_archives(
             new_history, kept, dropped=dropped, cut=cut,
         )
-        self._write_history(new_history)
-        self._message_count = sum(
-            1 for r in new_history if r.get("type", "message") == "message"
-        )
-        self._updated_at = datetime.now().isoformat()
-        self._save_history_meta()
+        changes = self._replace_history(new_history, previous)
+        self._save_history_meta(changes)
         logger.info(
             "session %s: rewound to %d — history.jsonl holds %d record(s), "
             "%d record(s) left the archives",
@@ -1900,6 +2136,7 @@ class Session:
         record["truncated"] = True
         return record
 
+    @_serialize_history
     def compact(
         self,
         summary: str,
@@ -1938,11 +2175,14 @@ class Session:
             if max_tail_chars is not None:
                 recent = self._fit_tail(recent, max_tail_chars)
 
+        previous = self._history_meta_for_rewrite()
+        compact_count = previous.get("compact_count", 0) + 1
+        compacted_at = datetime.now().isoformat()
         summary_record = {
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": compacted_at,
             "type": "summary",
             "content": summary,
-            "compact_id": f"c_{self._compact_count + 1:03d}",
+            "compact_id": f"c_{compact_count:03d}",
             "compacted_message_count": len(compacted),
             # The instant the records this summary stands in for end. Position cannot
             # say it: the summary is written after those records, and the retained tail
@@ -1954,25 +2194,13 @@ class Session:
         }
 
         new_history = [summary_record] + recent
-        self._write_history(new_history)
+        changes = self._replace_history(new_history, previous, compacted_at=compacted_at)
         # The summary belongs in the per-day archive like every other record: a later
         # rewind builds the model's context back out of one, and this write is the only
         # one that bypasses `append_message`, which is what puts records there.
         self._append_archive_record(summary_record)
 
-        # Recompute message_count from the surviving records — compact replaces
-        # the compacted messages with one summary, so the count must shrink with
-        # them (rant 2026-08-31T14:18:14: previously the count was never
-        # decremented, inflating the TUI/GUI "msgs" display). Same semantics as
-        # the rewind handler (daemon.py): count message-type records only.
-        self._message_count = sum(
-            1 for r in new_history if r.get("type", "message") == "message"
-        )
-
-        self._compact_count += 1
-        self._last_compact_at = datetime.now().isoformat()
-        self._updated_at = self._last_compact_at
-        self._save_history_meta(compacted=True)
+        self._save_history_meta(changes)
 
         # `len(compacted)` is still the honest count: a record trimmed to fit the
         # tail budget is *retained* (it keeps its place in the history), so it is
@@ -2035,6 +2263,7 @@ class Session:
                 self.session_id, len(digests), path.name, exc,
             )
 
+    @_serialize_history
     def drop_history_records(self, positions: Iterable[int]) -> int:
         """Remove records at the given positions from the conversation.
 
@@ -2069,17 +2298,20 @@ class Session:
         doomed = {_record_digest(r) for r in taken}
         records = self._read_history()
         kept = [r for r in records if _record_digest(r) not in doomed]
+        previous = self._history_meta_for_rewrite()
         # The archive keeps every record it ever received, so the removal has to say
         # which ones it took out — otherwise the transcript read hands them back.
         self._note_dropped_records(taken)
-        if len(kept) != len(records):
-            self._write_history(kept)
         removed = len(taken)
-        self._message_count = sum(
-            1 for r in kept if r.get("type", "message") == "message"
-        )
-        self._updated_at = datetime.now().isoformat()
-        self._save_history_meta()
+        if len(kept) != len(records):
+            changes = self._replace_history(kept, previous)
+        else:
+            changes = {
+                **_history_state(previous),
+                "message_count": sum(record.get("type", "message") == "message" for record in kept),
+                "updated_at": datetime.now().isoformat(),
+            }
+        self._save_history_meta(changes)
         logger.warning(
             "history: dropped %d record(s) at %s (%d left, %d message(s))",
             removed, sorted(doomed), len(kept), self._message_count,
@@ -2095,10 +2327,48 @@ class Session:
 
     # ── Meta persistence ──────────────────────────────────────
 
-    def _save_history_meta(self, *, compacted: bool = False) -> None:
-        changes = {"message_count": self._message_count, "updated_at": self._updated_at}
-        if compacted:
-            changes.update(compact_count=self._compact_count, last_compact_at=self._last_compact_at)
+    def _history_meta_for_rewrite(self) -> dict:
+        meta, revision = self._read_meta()
+        if revision is None:
+            meta = self._save_meta_with_title(None, create_only=True)
+        return _recover_history_meta(self._history_path, meta, revision)
+
+    def _replace_history(
+        self, records: list[dict], previous: dict, *, cleared: bool = False,
+        compacted_at: str | None = None,
+    ) -> dict:
+        """Publish both possible counter states before replacing the live history."""
+        old = _history_state(previous)
+        new = {
+            **old,
+            "message_count": 0 if cleared else sum(
+                record.get("type", "message") == "message" for record in records
+            ),
+            "updated_at": compacted_at or datetime.now().isoformat(),
+        }
+        if compacted_at is not None:
+            new.update(compact_count=old["compact_count"] + 1, last_compact_at=compacted_at)
+
+        path = self._history_path
+        lines = (json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+        with _staged_session_file(path, lines) as staged:
+            new["history_revision"] = _history_revision(staged)
+            checkpoint_path = path.with_name(_HISTORY_STATE_FILE)
+            revision = _meta_revision(_meta_stat(checkpoint_path))
+            with _staged_session_file(checkpoint_path, (json.dumps([old, new]),)) as checkpoint:
+                _publish_session_file(checkpoint, checkpoint_path, revision,
+                                      "history checkpoint changed before save")
+            _publish_session_file(staged, path, tuple(old["history_revision"]) or None,
+                                  "session history changed before rewrite")
+        return new
+
+    def _save_history_meta(self, changes: dict) -> None:
+        self._message_count = changes["message_count"]
+        self._compact_count = changes["compact_count"]
+        self._last_compact_at = changes["last_compact_at"]
+        self._updated_at = changes["updated_at"]
+        if self._last_compact_at is None:
+            changes = {key: value for key, value in changes.items() if key != "last_compact_at"}
         self._save_meta_with_title(None, changes=changes)
 
     def _has_history(self) -> bool:
@@ -2111,53 +2381,24 @@ class Session:
         return any(_DAILY_ARCHIVE_NAME.fullmatch(path.name) for path in self._dir.iterdir())
 
     def _read_meta(self) -> tuple[dict, tuple | None]:
-        path = self._meta_path
         try:
-            data, revision = self._read_meta_snapshot(path)
+            data, revision = _read_metadata_snapshot(self._meta_path)
             if data is None:
+                if self._has_meta or self._has_history():
+                    raise SessionMetadataError("session metadata is missing")
                 return {}, None
-            # Parsing may take arbitrarily longer than the read. On Windows the
-            # open handle would prevent replacement for that entire time.
-            meta = json.loads(data.decode("utf-8"))
         except (NotARegularFile, SessionMetadataError):
             raise
         except OSError:
             raise SessionMetadataError("cannot read session metadata") from None
-        except (ValueError, RecursionError):
-            raise SessionMetadataError("invalid session metadata") from None
-        if (not isinstance(meta, dict) or meta.get("session_id") != self.session_id
-                or ("sandbox" in meta and meta["sandbox"] not in SANDBOX_MODES)):
-            raise SessionMetadataError("invalid session metadata")
+        meta = _decode_meta(data, self.session_id)
         self._has_meta = True
         return meta, revision
 
-    def _read_meta_snapshot(self, path: Path) -> tuple[bytes | None, tuple | None]:
-        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-                 | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        for attempt in range(_META_IO_ATTEMPTS):
-            try:
-                revision = _meta_revision(_meta_stat(path))
-                if revision is None:
-                    if self._has_meta or self._has_history():
-                        raise SessionMetadataError("session metadata is missing")
-                    return None, None
-                with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
-                    if revision != _meta_revision(os.fstat(stream.fileno())):
-                        continue
-                    data = stream.read()
-                    if (revision == _meta_revision(os.fstat(stream.fileno()))
-                            and revision == _meta_revision(_meta_stat(path))):
-                        return data, revision
-            except OSError as error:
-                if not _retry_meta_sharing(error, attempt):
-                    raise
-        raise SessionMetadataError("session metadata changed during read")
-
     def _save_meta_with_title(
         self, title: str | None, *, sandbox: str | None = None, changes: dict | None = None,
-        create_only: bool = False, message_delta: int | None = None,
+        create_only: bool = False, history_append: tuple[list[int], int, int] | None = None,
     ) -> dict:
-        path = self._meta_path
         with _META_WRITE_LOCK:
             meta, revision = self._read_meta()
             if revision is None:
@@ -2169,61 +2410,44 @@ class Session:
                     message_count=0,
                     compact_count=0,
                     last_compact_at=None,
+                    history_revision=[],
                 )
             elif create_only:
-                return meta
+                return _recover_history_meta(self._history_path, meta, revision)
 
             updates = dict(changes or {})
             if sandbox is not None:
                 updates["sandbox"] = sandbox
             if title is not None:
                 updates["title"] = title
-            if message_delta is not None:
-                count = meta.get("message_count", 0)
-                if type(count) is not int or count < 0:
-                    raise SessionMetadataError("invalid session metadata")
-                updates["message_count"] = count + message_delta
+            if history_append is not None:
+                meta = _recover_history_meta(
+                    self._history_path, meta, revision, appended=history_append,
+                )
             meta = _merge_meta_settings(meta, updates)
+            self._commit_meta(meta, revision)
+        return meta
 
-            staged = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=path.parent, prefix=".meta-", delete=False,
-                ) as stream:
-                    staged = Path(stream.name)
-                    json.dump(meta, stream, indent=2, ensure_ascii=False)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                for attempt in range(_META_IO_ATTEMPTS):
-                    if revision != _meta_revision(_meta_stat(path)):
-                        raise SessionMetadataError("session metadata changed before save")
-                    try:
-                        os.replace(staged, path)
-                    except OSError as error:
-                        if not _retry_meta_sharing(error, attempt):
-                            raise
-                    else:
-                        break
-                self._has_meta = True
-            except (NotARegularFile, SessionMetadataError):
-                raise
-            except (OSError, ValueError, RecursionError):
-                raise SessionMetadataError("cannot save session metadata") from None
-            finally:
-                if staged is not None:
-                    try:
-                        staged.unlink(missing_ok=True)
-                    except OSError:
-                        logger.warning("cannot remove staged session metadata")
+    def _commit_meta(self, meta: dict, revision: tuple | None) -> None:
+        path = self._meta_path
+        try:
+            data = json.dumps(meta, indent=2, ensure_ascii=False)
+            with _staged_session_file(path, (data,)) as staged:
+                _publish_session_file(staged, path, revision, "session metadata changed before save")
+            self._has_meta = True
+        except (NotARegularFile, SessionMetadataError):
+            raise
+        except (OSError, ValueError, RecursionError):
+            raise SessionMetadataError("cannot save session metadata") from None
         # Global cross-agent index (rant 2026-08-13T16:42:22): record this
         # session so other agents can locate it. Idempotent (no-op when the
         # path is unchanged) and never raises — a failed index write must not
         # break session creation or message persistence.
         upsert_session_index(self.session_id, self._dir)
-        return meta
 
     # ── Clear ──────────────────────────────────────────────────
 
+    @_serialize_history
     def clear(self) -> None:
         """Clear the session's message history, keeping metadata intact.
 
@@ -2231,8 +2455,7 @@ class Session:
         and creates a system note about the reset.
         """
         now = datetime.now().isoformat()
-        if not self._has_meta:
-            self._save_meta_with_title(None, create_only=True)
+        previous = self._history_meta_for_rewrite()
         reset_record = {
             "timestamp": now,
             "type": "message",
@@ -2245,16 +2468,14 @@ class Session:
         # the cleared conversation again from the archive, which is the opposite of what
         # clearing means.
         self._note_dropped_records(before=now)
-        self._write_history([reset_record])
+        changes = self._replace_history([reset_record], previous, cleared=True)
         # The inbox goes with the history: clearing makes the letters still waiting
         # void, and leaving the file behind would deliver them into the fresh start.
         try:
             (self._dir / "inbox.jsonl").unlink()
         except FileNotFoundError:
             pass
-        self._message_count = 0
-        self._updated_at = now
-        self._save_history_meta()
+        self._save_history_meta(changes)
         logger.info("session cleared: %s", self.session_id)
 
     # ── Static: delete session ────────────────────────────────
@@ -2310,14 +2531,16 @@ class Session:
             if not entry.is_dir():
                 continue
             meta_path = entry / "meta.json"
-            if not meta_path.exists():
-                continue
             try:
-                _refuse_a_non_regular_subject(meta_path)
-                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                data, revision = _read_metadata_snapshot(meta_path)
+                if data is None:
+                    continue
+                meta = _decode_meta(data, entry.name)
+                meta = _recover_history_meta(entry / "history.jsonl", meta, revision).copy()
+                meta.pop("history_revision", None)
                 results.append(meta)
-            except (json.JSONDecodeError, OSError):
-                logger.warning("corrupt meta.json in %s, skipping", entry.name)
+            except OSError:
+                logger.warning("cannot read session metadata, skipping session")
 
         # Rant 2026-09-30T10:27:20：按「最后活动」排序。仅看 created_at 时，一个天天在用的
         # 会话会随着新会话不断创建而沉到列表底部——顺序必须跟着它变的是哪一种「新」。
