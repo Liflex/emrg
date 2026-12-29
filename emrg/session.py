@@ -356,8 +356,8 @@ def _archive_lines(path: Path) -> list[bytes]:
 
     Bytes, not text: an archive is JSON lines this module wrote, but a run interrupted
     mid-write can leave a line that is not valid UTF-8. Reading it with ``errors="replace"``
-    would rewrite those bytes as U+FFFD and lose what they were, so a merge never decodes
-    the file it merges.
+    would rewrite those bytes as U+FFFD and lose what they were. A merge copies the
+    original bytes even when it inspects a line for clear markers.
 
     A last line without a newline is given one, because the lines appended after it would
     otherwise be glued to it — two records becoming one record that is neither.
@@ -380,19 +380,14 @@ def _merge_archive(io_source: Path, destination: Path, io_destination: Path) -> 
     previous file whole rather than half-written; only then is the source removed.
     """
     kept = _archive_lines(io_destination)
-    seen = set(kept)
-    for line in _archive_lines(io_source):
-        if line in seen:
-            continue
-        seen.add(line)
-        kept.append(line)
+    tail = _merged_archive_tail(kept, _archive_lines(io_source))
     staging = destination.with_name(destination.name + ".merging")
     # The write asks its subject's kind for the reason the read does — a staging path is
     # still a path inside the agent's workspace, and writing to a FIFO blocks as an open
     # does.
     io_staging = _daily_archive_io_path(staging)
     _refuse_a_non_regular_subject(staging, io_path=io_staging)
-    io_staging.write_bytes(b"".join(kept))
+    io_staging.write_bytes(b"".join(kept + tail))
     io_staging.replace(io_destination)
     io_source.unlink()
 
@@ -689,21 +684,124 @@ def _record_digest(record: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _archive_row(line: bytes) -> dict:
+    try:
+        row = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    return row if isinstance(row, dict) else {}
+
+
+def _archive_clears(rows: list[dict]) -> list[tuple[int, dict]]:
+    return [(i, row) for i, row in enumerate(rows)
+            if row.get("type") == _HISTORY_DROP_TYPE and row.get("before")]
+
+
+def _latest_clear_time(clears: list[tuple[int, dict]]) -> str | None:
+    times = [row["before"] for _, row in clears]
+    return max(times) if times and all(_is_local_history_time(at) for at in times) else None
+
+
+def _post_clear_summary_digests(rows: list[dict], cutoff: str) -> set[str]:
+    """Prove that a separate archive segment and its coverage follow a clear."""
+    anchors: dict[str, int | None] = {}
+    for i, row in enumerate(rows):
+        if not row:
+            return set()
+        if row.get("type") in ("summary", _HISTORY_DROP_TYPE):
+            continue
+        at = row.get("timestamp")
+        if not _is_local_history_time(at) or at <= cutoff:
+            return set()  # The segment spans the clear, or its side is unknown.
+        anchors[at] = None if at in anchors else i
+    return {
+        _record_digest(row) for i, row in enumerate(rows)
+        if row.get("type") == "summary"
+        and isinstance(covers := row.get("covers_before"), str)
+        and (anchor := anchors.get(covers)) is not None and anchor < i
+        and _is_local_history_time(written := row.get("timestamp")) and covers <= written
+    }
+
+
+def _merged_archive_tail(destination: list[bytes], source: list[bytes]) -> list[bytes]:
+    """Keep both byte streams in order and retain the meaning of their clear markers."""
+    seen = set(destination)
+    added = [line for line in dict.fromkeys(source) if line not in seen]
+    source_rows = [_archive_row(line) for line in source if line.strip()]
+    source_clears = _archive_clears(source_rows)
+    dest_rows = [_archive_row(line) for line in destination if line.strip()]
+    dest_clears = _archive_clears(dest_rows)
+    if not source_clears and not dest_clears:
+        return added
+
+    source_start = source_clears[-1][0] + 1 if source_clears else 0
+    retired = {_record_digest(row) for row in source_rows[:source_start] if row.get("type") == "summary"}
+    dest_time = _latest_clear_time(dest_clears)
+    if dest_clears:
+        latest_source = source_clears[-1][1] if source_clears else {}
+        after_dest = dest_time is not None and _is_local_history_time(latest_source.get("before")) and (
+            latest_source["before"] > dest_time
+            or _record_digest(latest_source) == _record_digest(dest_clears[-1][1])
+        )
+        if not after_dest:
+            source_tail = source_rows[source_start:]
+            proved = _post_clear_summary_digests(source_tail, dest_time) if dest_time else set()
+            retired.update(_record_digest(row) for row in source_tail
+                           if row.get("type") == "summary" and _record_digest(row) not in proved)
+
+    source_time = _latest_clear_time(source_clears)
+    dest_start = dest_clears[-1][0] + 1 if dest_clears else 0
+    preserved = sorted(_post_clear_summary_digests(dest_rows[dest_start:], source_time)) if source_time else []
+    tail = []
+    for line in added:
+        row = _archive_row(line) if preserved else {}
+        if row.get("type") == _HISTORY_DROP_TYPE and row.get("before"):
+            # Only the immediately following, exact migrated clear can use this proof.
+            tail.append(json.dumps({
+                "type": _HISTORY_DROP_TYPE, "merged_clear": _record_digest(row),
+                "preserve_summaries": preserved,
+            }).encode("utf-8") + b"\n")
+        tail.append(line)
+
+    if retired:
+        # A deduplicated clear can precede rows it originally followed. Retire
+        # those summaries even if their timestamps look newer than the clear.
+        already_dropped = {
+            str(digest) for row in (*dest_rows, *source_rows) if row.get("type") == _HISTORY_DROP_TYPE
+            and isinstance(row.get("digests"), list) for digest in row["digests"]
+        }
+        if pending := retired - already_dropped:
+            tail.append(json.dumps({
+                "type": _HISTORY_DROP_TYPE, "digests": sorted(pending),
+            }).encode("utf-8") + b"\n")
+    return tail
+
+
 def _collect_archive_history(rows: Iterable[dict]) -> tuple[list[dict], set[str], str, list[dict]]:
     """Keep archive order and separate ordinary turns, deletion markers and summaries."""
     records: list[dict] = []
     dropped: set[str] = set()
     summaries: list[dict] = []
     cut = ""
+    previous_marker: dict = {}
     for row in rows:
+        merge, previous_marker = previous_marker, {}
         kind = row.get("type")
         if kind == _HISTORY_DROP_TYPE:
             dropped.update(str(digest) for digest in row.get("digests") or ())
             before = str(row.get("before") or "")
             if before:
                 # The archive position matters even if a stale summary carries a later time.
-                summaries.clear()
+                preserve = merge.get("preserve_summaries")
+                if (merge.get("merged_clear") == _record_digest(row)
+                        and isinstance(preserve, list) and all(isinstance(item, str) for item in preserve)):
+                    allowed = set(preserve)
+                    summaries = [summary for summary in summaries if _record_digest(summary) in allowed]
+                else:
+                    summaries.clear()
                 cut = max(cut, before)
+            elif "merged_clear" in row:
+                previous_marker = row
         elif kind == "summary":
             summaries.append(row)
         else:
@@ -714,6 +812,18 @@ def _collect_archive_history(rows: Iterable[dict]) -> tuple[list[dict], set[str]
 def _is_local_history_time(value: object) -> bool:
     instant = _parse_instant(value)
     return instant is not None and instant.tzinfo is None and instant.isoformat() == value
+
+
+def _summary_source_digest(row: dict) -> str | None:
+    source = row.get("untrimmed_summary_digest")
+    return source if isinstance(source, str) and re.fullmatch(r"[0-9a-f]{64}", source) else None
+
+
+def _possible_summary_sources(summary: dict, archived: list[dict]) -> Iterator[dict]:
+    """Find archive records that share a shortened summary's surviving identity."""
+    identity = {key: summary[key] for key in ("compact_id", "timestamp", "covers_before")
+                if isinstance(summary.get(key), str) and summary[key]}
+    return (row for row in archived if all(row.get(key) == value for key, value in identity.items()))
 
 
 def _first_removed_turn(archived: list[dict], dropped: set[str], cut: str) -> str | None:
@@ -775,7 +885,7 @@ def _filter_archive_lines(
             if any(parsed == row and _record_digest(parsed) == _record_digest(row) for row in standing):
                 survivors.append(line)
             continue
-        if (cut and str(parsed.get("timestamp", "")) < cut) or _record_digest(parsed) in dropped:
+        if (cut and str(parsed.get("timestamp", "")) <= cut) or _record_digest(parsed) in dropped:
             # Already out of the view; the marker that hides it stays.
             survivors.append(line)
             continue
@@ -1786,12 +1896,12 @@ class Session:
 
         A marker names what it took out in one of two ways. `digests` is the
         content-removal spelling: a handful of records, named one by one. `before` is the
-        clearing spelling: an instant, and everything written earlier is gone. The second
+        clearing spelling: an instant, and records at or before it are hidden. The second
         exists because a cleared session can hold thousands of records, and a digest list
         for them would be a longer line than the conversation it describes.
 
-        Files are read in name order, and `history_YYMMDD` sorts chronologically, so the
-        result is the order the records were written in.
+        Files are read in name order and rows in their stored order. Migration can
+        append older rows with notes that keep their clear boundaries intact.
         """
         return _collect_archive_history(self._iter_archive_rows())
 
@@ -1899,7 +2009,8 @@ class Session:
             r for r in archived
             if boundary
             and str(r.get("timestamp", "")) < boundary
-            and not (cut and str(r.get("timestamp", "")) < cut)
+            # A row tied with the clear cannot be proved to have survived it.
+            and not (cut and str(r.get("timestamp", "")) <= cut)
         ] if archived else []
         transcript = prefix + live
         if not dropped:
@@ -1986,6 +2097,10 @@ class Session:
                 continue
             archive_summary = self._summary_for_archive(summary, summaries)
             if not survives(archive_summary):
+                continue
+            if (dropped and archive_summary is summary and summary.get("truncated") is True
+                    and _summary_source_digest(summary) is None
+                    and any(_record_digest(row) in dropped for row in _possible_summary_sources(summary, summaries))):
                 continue
             if cut:
                 digest = _record_digest(archive_summary)
@@ -2077,23 +2192,32 @@ class Session:
             return
 
         digest = _record_digest(summary)
-        source_digest = summary.get("untrimmed_summary_digest")
+        source_digest = _summary_source_digest(summary)
         budget = None
         if "untrimmed_summary_digest" in summary:
-            if not isinstance(source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", source_digest):
+            if source_digest is None:
                 return
         else:
-            # Legacy rows can be replayed only when the cut left some source text
-            # and the compaction metadata is present. The whole replay must match.
+            # Legacy rows need a retained source prefix and compaction metadata.
+            # The replay must match the complete row, including its last notice.
             if not all(isinstance(summary.get(key), str) and summary[key]
                        for key in ("timestamp", "covers_before")):
                 return
-            prefix, _, notice = content.rpartition("\n\n[truncated on compaction: ")
-            budget_match = re.search(r"may hold at most ([0-9]{1,19});", notice)
-            if not prefix or budget_match is None:
+            notice_start = "\n\n[truncated on compaction: "
+            prefix, _, notice = content.rpartition(notice_start)
+            match = re.match(
+                r"this record held ([0-9]{1,19}) chars, and one "
+                r"record of the retained tail may hold at most ([0-9]{1,19});", notice,
+            )
+            if not prefix or notice_start.startswith(prefix) or match is None:
                 return
-            budget = int(budget_match[1])
+            total, budget = map(int, match.groups())
+            if not 0 < budget < total:
+                return
 
+        exact = []
+        repeated = []
+        overlaps_notice = False
         for candidate in archived:
             full = candidate.get("content")
             if candidate.get("truncated") or not isinstance(full, str):
@@ -2104,11 +2228,32 @@ class Session:
             if projected != summary or _record_digest(projected) != digest:
                 continue
             if budget is not None:
-                if len(full) <= budget or _record_digest(self._trim_record(candidate, budget)) != digest:
+                if len(full) < total:
+                    continue
+                if len(full) > total:
+                    # The last notice gives the preceding length. If the surviving
+                    # prefix fits inside a direct trim to that length, it also fits
+                    # through earlier larger cuts that retained source text.
+                    previous = self._trim_record(candidate, total)
+                    prior_prefix = previous["content"].rpartition(notice_start)[0]
+                    if len(prior_prefix) < len(prefix):
+                        if prefix.startswith(prior_prefix):
+                            overlaps_notice = True
+                        continue
+                    if _record_digest(self._trim_record(previous, budget)) == digest:
+                        repeated.append(candidate)
+                    continue
+                if _record_digest(self._trim_record(candidate, budget)) != digest:
                     continue
             elif _record_digest(candidate) != source_digest:
                 continue
-            yield candidate
+            exact.append(candidate)
+        if exact:
+            # Keep the older exact replay contract. A repeated replay is an
+            # inference used only when there is no direct match for the notice.
+            yield from exact
+        elif not overlaps_notice:
+            yield from repeated
 
     def _trim_daily_archives(
         self,
@@ -2436,9 +2581,8 @@ class Session:
         The per-day archive is append-only, so it cannot forget a record, and
         `read_transcript` joins it back onto `history.jsonl`. A removal therefore has to
         leave its mark where that read looks: a `history_drop` line naming what it took
-        out, which the read subtracts. `records` names them one digest each, which is what
-        a removal of a few records wants. `before` names an instant instead, and everything
-        written earlier is gone — what `clear` wants, since a cleared conversation can hold
+        out, which the read subtracts. `records` names them one digest each. `before`
+        hides records at or before an instant, since a cleared conversation can hold
         thousands of records and a digest list for them would be the longer line.
 
         Written *before* the removal rewrites `history.jsonl`, because the two orders fail
@@ -2454,9 +2598,7 @@ class Session:
         digests = set()
         for record in records:
             digests.add(_record_digest(record))
-            source = record.get("untrimmed_summary_digest")
-            if (record.get("type") == "summary" and isinstance(source, str)
-                    and re.fullmatch(r"[0-9a-f]{64}", source)):
+            if record.get("type") == "summary" and (source := _summary_source_digest(record)):
                 digests.add(source)
         if not digests and before is None:
             return
@@ -2521,12 +2663,13 @@ class Session:
         records = self._read_history()
         kept = [r for r in records if _record_digest(r) not in doomed]
         previous = self._history_meta_for_rewrite()
-        # The archive keeps every record it ever received, so the removal has to say
-        # which ones it took out — otherwise the transcript read hands them back.
+        # A shortened row can share its surviving identity with several archived
+        # copies. Retire them as well as an explicit digest, including when a
+        # legacy direct replay was preferred over a possible repeated replay.
         originals = [
             source for row in taken
-            if row.get("type") == "summary" and "untrimmed_summary_digest" not in row
-            for source in self._original_summaries(row, summaries)
+            if row.get("type") == "summary" and row.get("truncated") is True
+            for source in _possible_summary_sources(row, summaries)
         ]
         self._note_dropped_records(taken + originals)
         removed = len(taken)
