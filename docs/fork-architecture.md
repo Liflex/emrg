@@ -227,13 +227,13 @@ Indirect requests require clarification. Private, delegated, scheduled and refle
 turns cannot run it.
 It runs built-in synthetic checks for 24-hour usage, persona history and
 single-target edits, persona revert, legacy reflection, cancellation scope and
-ordinary task replay, plus a separate session settings check. The cancellation
+ordinary task replay, plus separate checks for session settings and archived summaries during rewind. The cancellation
 and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
 failure map. Findings include the allowlisted status `regression` or
 `unavailable`, a tracked source symbol, a fixture path and symbol, and the
-expected behavior. Persona history and session settings can include an allowlisted
+expected behavior. Persona history, session settings and history rewind can include an allowlisted
 case ID and its expected outcome when that case fails in the current batch before
 the deadline. Declining a direct edit leaves
 the document unchanged without reading the archive. A direct revert reads the
@@ -259,6 +259,28 @@ to `None` and clearing withheld paths each remove only their own key. Failures
 are classified as `preserve`, `reset` or `stale_count`. If the storage seam is
 missing, the check reports `unavailable`. The standalone replay check continues
 to cover receipt admission, queue delivery and access ceilings.
+При откате `_filter_archive_lines` сопоставляет полные записи с учётом типов JSON.
+При первом усечении сводки `_fit_tail` запоминает отпечаток полной архивной записи.
+Повторное усечение сохраняет этот отпечаток. При обновлении формата `_fit_tail` проверяет
+источник старой сводки до замены пометки о первом усечении. `Session.rewind_to` оставляет сокращённую
+сводку в текущем контексте и сохраняет подтверждённый оригинал в архиве. Для старой
+записи без отпечатка `Session._summary_for_archive` требует единственный оригинал,
+из которого штатное усечение даёт точно такую же запись. Если проверка находит
+несколько источников или ни одного, в архиве остаётся допустимая сокращённая копия.
+Совпадение ID компактации или времени не подтверждает источник.
+
+При чтении суточных архивов отметка очистки сбрасывает накопленные сводки.
+После неё `Session.rewind_to` проверяет время и границу охвата сводки из архива
+или текущей истории. Обе границы должны достоверно относиться к периоду после
+последней очистки. Удаление исключает помеченную сводку, её усечённый вариант с
+подтверждённым источником и сводки, охватывающие удалённый архивный ход. При удалении
+усечённой сводки фиксируются также отпечатки её подтверждённого источника или
+всех совпавших источников старого формата.
+
+`history_rewind` проверяет отбор на двух сторонах границы очистки и вызывает
+`Session.rewind_to` с архивом в памяти для проверки усечения и сохранения сводок.
+Отдельный тест на синтетических файлах проверяет два отката, промежуточную компактацию
+и повторное открытие сеанса. Восстановление метаданных по-прежнему не читает архивы.
 Each turn can start one run. A new explicit command requests a fresh run.
 The entire diagnostic turn allows only `self_check`, `list` and `read` through
 `emrg_local`. Find the named function in the reported source. The line hint is
@@ -442,7 +464,7 @@ Owners can append, prioritize, defer, suppress, cancel or delete through the aut
 
 **Согласие в обычном чате.** При старте хода `DesktopServer` запоминает номер текущего периода наблюдений (`observation_epoch`) для чтений проекта и ошибок провайдера. `Runtime.turn` фиксирует его перед обращением к провайдеру. `Runtime.observe` повторно проверяет согласие после начала транзакции записи SQLite. Переключение через `off` делает старый номер недействительным даже в ту же секунду и для записей, уже ожидающих базы. В SQLite попадают разрешённые категории и служебные поля для подсчёта. Синтетическая проверка `tests/test_fork_observation_consent.py` сравнивает отозванный и действующий допуск, включая повторное открытие контроллера.
 
-[Самопроверки](self-checks.md) используют синтетические записи и штатные пути расчёта расхода и принятия решений о правке личных документов. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
+[Самопроверки](self-checks.md) используют синтетические записи и штатные пути расчёта расхода, правки личных документов и фильтрации сводок при откате истории. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
 
 **5. Очередь.** `initiative.py` и `initiative_runtime.py` поддерживают `off` (по умолчанию), `local` (сводки) и `auto` (явный допуск фоновой модели, маршрутов и направлений). Контроллер отдаёт приоритет текущей работе, держит одну аренду на установку и по умолчанию ждёт пять минут простоя. Периодическая проверка — раз в шесть часов без накопления пропущенных запусков. Суточные пределы UTC — 20 вызовов, 100 000 зарезервированных токенов, один новый кандидат. На исследование выделяется до двух вариантов, по 900 секунд на вариант. Начатый расход сохраняется при сбое и возобновлении. Потеря основания, смена маршрута или поколения и «Стоп» делают поздний ответ непригодным. При автоматическом запросе к Codex результат `unbounded` останавливает вызов до отправки, поскольку верхняя граница токенов не подтверждена. Такой маршрут также исключается из подбора рецензентов. Отдельно разрешённый ручной стендовый опыт имеет свой способ ограничения и учёта.
 

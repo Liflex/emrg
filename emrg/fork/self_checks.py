@@ -42,6 +42,20 @@ class _SessionSettingsCase(Enum):
     STALE_COUNT = "stale_count"
 
 
+class _HistoryRewindCase(Enum):
+    ARCHIVE_CLEAR_ORDER = "archive_clear_order"
+    PRE_CLEAR_SUMMARY = "pre_clear_summary"
+    POST_CLEAR_SUMMARY = "post_clear_summary"
+    DROPPED_SUMMARY_COVERAGE = "dropped_summary_coverage"
+    KEEP_SUMMARY = "keep_summary"
+    DISTINCT_ID = "distinct_id"
+    DUPLICATE_ID = "duplicate_id"
+    TRUNCATED_SUMMARY = "truncated_summary"
+    AMBIGUOUS_SUMMARY = "ambiguous_summary"
+    SUMMARY_SOURCE = "summary_source"
+    LEGACY_SUMMARY_SOURCE = "legacy_summary_source"
+
+
 def _usage_24h():
     from emrg.server.usage_ledger import UsageLedger
 
@@ -274,6 +288,128 @@ def _session_settings():
     return True if session.saved == expected else _SessionSettingsCase.RESET
 
 
+def _history_rewind():
+    from emrg.session import (
+        Session, _collect_archive_history, _filter_archive_lines, _summary_survives_history_drop,
+    )
+
+    cut = "2026-04-02T10:00:00"
+    post_clear = dict(type="summary", timestamp="2026-04-02T10:00:03",
+                      covers_before="2026-04-02T10:00:02", content="synthetic post-clear control")
+    poison = dict(post_clear, content="synthetic pre-clear poison")
+    pre_clear = "2026-04-01T10:00:00"
+    _, _, observed_cut, summaries = _collect_archive_history([
+        dict(type="history_drop", before=pre_clear), poison,
+        dict(type="history_drop", before=cut), post_clear,
+    ])
+    if observed_cut != cut or summaries != [post_clear]:
+        return _HistoryRewindCase.ARCHIVE_CLEAR_ORDER
+    unsafe = (
+        dict(poison, timestamp=pre_clear, covers_before=pre_clear),
+        dict(poison, covers_before=pre_clear),
+        dict(poison, timestamp=cut, covers_before=cut),
+        dict(poison, timestamp=None),
+        dict(poison, covers_before=None),
+    )
+    if any(_summary_survives_history_drop(row, cut=cut, dropped=set(), first_removed=None)
+           for row in unsafe):
+        return _HistoryRewindCase.PRE_CLEAR_SUMMARY
+    if not _summary_survives_history_drop(post_clear, cut=cut, dropped=set(), first_removed=None):
+        return _HistoryRewindCase.POST_CLEAR_SUMMARY
+    if _summary_survives_history_drop(post_clear, cut=cut, dropped=set(),
+                                     first_removed="2026-04-02T10:00:01"):
+        return _HistoryRewindCase.DROPPED_SUMMARY_COVERAGE
+
+    kept = dict(type="summary", timestamp="03", covers_before="02", compact_id="c_001",
+                content="synthetic retained summary")
+    discarded = dict(kept, content="synthetic discarded summary", compact_id="c_002")
+    prefix = json.dumps(dict(type="message", timestamp="01", content="synthetic retained turn"))
+    suffix = json.dumps(dict(type="message", timestamp="02", content="synthetic discarded turn"))
+    # Different field order and spacing are allowed on disk.
+    selected = json.dumps(dict(reversed(list(kept.items()))), separators=(",", ":"))
+
+    def filter_day(other):
+        return _filter_archive_lines(
+            [prefix, selected, suffix, json.dumps(other)], [kept],
+            dropped=set(), cut="", remaining=1,
+        )
+
+    expected = ([prefix, selected], 0)
+    control = filter_day(discarded)
+    if selected not in control[0]:
+        return _HistoryRewindCase.KEEP_SUMMARY
+    if control != expected:
+        return _HistoryRewindCase.DISTINCT_ID
+    if filter_day(dict(discarded, compact_id=kept["compact_id"])) != expected:
+        return _HistoryRewindCase.DUPLICATE_ID
+
+    class MemorySession(Session):
+        _dir = "synthetic-rewind"
+        session_id = "synthetic"
+
+        def __init__(self, shortened, archived):
+            self.live = [shortened, json.loads(suffix)]
+            self.archived = archived
+
+        def _archive_records(self):
+            return [json.loads(prefix)], set(), "", self.archived
+
+        def _read_history(self):
+            return self.live
+
+        def _trim_daily_archives(self, standing, kept_display, *, dropped, cut):
+            lines = [prefix, *(json.dumps(row) for row in self.archived), suffix]
+            remaining = sum(row["type"] != "summary" for row in kept_display)
+            survivors, _ = _filter_archive_lines(lines, standing, dropped=dropped, cut=cut,
+                                                 remaining=remaining)
+            self.archived = [row for line in survivors if (row := json.loads(line))["type"] == "summary"]
+            return len(lines) - len(survivors)
+
+        def _append_archive_record(self, record):
+            self.archived.append(record)
+
+        def _history_meta_for_rewrite(self):
+            return {}
+
+        def _replace_history(self, records, previous):
+            self.live = records
+            return previous
+
+        def _save_history_meta(self, changes):
+            pass
+
+    full_text = "synthetic:" + "x" * 586 + " kept"
+    full = dict(kept, content=full_text)
+    collision = dict(full, content=full_text[:-4] + "gone")
+    notice = ("\n\n[truncated on compaction: this record held 601 chars, and one record of the "
+              "retained tail may hold at most 300; 301 chars were dropped. The untrimmed record "
+              "is still in history/history_YYMMDD.jsonl.]")
+    legacy = dict(full, content=full_text[:300 - len(notice)] + notice, truncated=True)
+
+    def rewind_keeps(shortened, archived, expected_summary):
+        session = MemorySession(shortened, archived)
+        session.rewind_to(2)
+        return session.live == [shortened] and session.archived == [expected_summary]
+
+    different_length = dict(collision, content=collision["content"] + "!")
+    if not rewind_keeps(legacy, [different_length, full], full):
+        return _HistoryRewindCase.TRUNCATED_SUMMARY
+    if not rewind_keeps(legacy, [collision, full], legacy):
+        return _HistoryRewindCase.AMBIGUOUS_SUMMARY
+
+    session = MemorySession(legacy, [])
+    first_cut, = session._fit_tail([full], 300)
+    second_cut, = session._fit_tail([first_cut], 260)
+    if not rewind_keeps(second_cut, [collision, full], full):
+        return _HistoryRewindCase.SUMMARY_SOURCE
+
+    legacy_session = MemorySession(legacy, [different_length, full])
+    upgraded_cut, = legacy_session._fit_tail([legacy], 260)
+    if not rewind_keeps(upgraded_cut, [different_length, full], full):
+        return _HistoryRewindCase.LEGACY_SUMMARY_SOURCE
+    return True
+
+
 async def _evaluate(check):
     outcome, _ = await _evaluate_with_case(check)
     return outcome
@@ -294,12 +430,15 @@ async def _evaluate_with_case(check):
             result = await (check_cancel() if check == "cancel_scope" else check_replay())
         elif check == "session_settings":
             result = _session_settings()
+        elif check == "history_rewind":
+            result = _history_rewind()
         else:
             return "unavailable", None
     except Exception:
         return "unavailable", None
     if ((check == "persona_history" and type(result) is _PersonaHistoryCase)
-            or (check == "session_settings" and type(result) is _SessionSettingsCase)):
+            or (check == "session_settings" and type(result) is _SessionSettingsCase)
+            or (check == "history_rewind" and type(result) is _HistoryRewindCase)):
         return "regression", result.value
     if type(result) is not bool:
         return "unavailable", None

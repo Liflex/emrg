@@ -65,6 +65,40 @@ def test_diagnosis_names_only_the_observed_withdrawal_fixture(tmp_path, monkeypa
     assert "persona_history" not in clean["findings"]
 
 
+def test_diagnosis_detects_lost_full_summary_through_rewind(tmp_path, monkeypatch):
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(Session, "_summary_for_archive", lambda self, summary, archived: summary)
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty-archive"))
+
+    finding = diagnosis["findings"]["history_rewind"]
+    assert finding["status"] == "regression" and finding["case"] == "truncated_summary"
+    assert finding["source"] == "_summary_for_archive"
+    assert "Session.rewind_to" in finding["verify"]
+    assert diagnosis["edits"] is False
+    fresh = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "fresh-archive"))
+    assert "history_rewind" not in fresh["findings"]
+
+
+def test_diagnosis_reports_pre_clear_summary_and_only_a_fixed_case(tmp_path, monkeypatch):
+    from emrg import session as session_module
+
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(session_module, "_summary_survives_history_drop", lambda *_args, **_kwargs: True)
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty-clear"))
+
+    finding, = diagnosis["findings"].values()
+    assert diagnosis["edits"] is False
+    assert finding["status"] == "regression" and finding["case"] == "pre_clear_summary"
+    assert finding["source"] == "_summary_survives_history_drop"
+    assert finding["fixture"] == "emrg/fork/self_checks.py::_history_rewind"
+    assert "_archive_records" in finding["verify"] and "Session.rewind_to" in finding["verify"]
+    assert "synthetic pre-clear poison" not in json.dumps(diagnosis)
+    fresh = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "healthy-clear"))
+    assert "history_rewind" not in fresh["findings"]
+
+
 @pytest.mark.parametrize("fault", ["implicit_fallback", "missing_child_signal"])
 def test_diagnosis_reports_cancel_scope_regressions(tmp_path, monkeypatch, fault):
     from emrg.server.daemon import EmrgServer
@@ -200,7 +234,34 @@ def test_every_trusted_persona_case_is_reported(tmp_path, engine, case):
         assert "no edit" in finding["expected"]
 
 
-@pytest.mark.parametrize("check", ["persona_history", "session_settings"])
+@pytest.mark.parametrize(("case", "source", "test_path"), [
+    ("keep_summary", "_filter_archive_lines", "tests/test_session.py"),
+    ("distinct_id", "_filter_archive_lines", "tests/test_session.py"),
+    ("duplicate_id", "_filter_archive_lines", "tests/test_session.py"),
+    ("truncated_summary", "_summary_for_archive", "tests/test_fork_history_rewind.py"),
+    ("ambiguous_summary", "_summary_for_archive", "tests/test_fork_history_rewind.py"),
+    ("summary_source", "_fit_tail", "tests/test_fork_history_rewind.py"),
+])
+def test_history_rewind_guides_tracked_source_investigation(tmp_path, engine, case, source, test_path):
+    engine.result = {"history_rewind": "regression"}
+    engine.cases = {"history_rewind": case}
+    tool = OwnerTool(None, None)
+    result = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "current"))
+    assert result["status"] == "findings" and result["edits"] is False
+    assert set(result["findings"]) == {"history_rewind"}
+    finding = result["findings"]["history_rewind"]
+    assert finding["case"] == case
+    assert finding["paths"] == ["emrg/session.py", "emrg/fork/self_checks.py", test_path]
+    assert finding["source"] == source
+    assert finding["fixture"] == "emrg/fork/self_checks.py::_history_rewind"
+    assert finding["expected"] and finding["verify"]
+
+    engine.result = {"history_rewind": "unavailable"}
+    later = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "later"))
+    assert "case" not in later["findings"]["history_rewind"]
+
+
+@pytest.mark.parametrize("check", ["persona_history", "session_settings", "history_rewind"])
 def test_unknown_diagnostic_case_text_does_not_leave_the_tool(tmp_path, engine, check):
     engine.result = {check: "regression"}
     engine.cases = {check: "synthetic arbitrary details"}
