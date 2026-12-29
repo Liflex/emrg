@@ -729,15 +729,24 @@ class DesktopServer(EmrgServer):
 
     def _drop_touched(self, session):
         scope = receipt_scope(session.dir_path.resolve())
-        # Commit the logical drop before attempting to rewrite the inbox.
-        outcome, receipts = self._turn_receipts.cancel_waiting(scope)
-        if receipts:
-            asyncio.create_task(self._notify_ordinary(session.session_id, receipts, outcome))
+        receipts = {}
         try:
+            # A normal end can leave untouched rows waiting for a later wake.
+            marked = {row["request_id"] for row in self._touched_inbox_rows(session)}
+            receipts = self._cancel_waiting_ordinary(scope, session.session_id, marked)
             return super()._drop_touched(session)
         except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
-            logging.getLogger(__name__).warning("Could not remove discarded inbox rows")
+            self._warn_inbox_drop_failure()
             return len(receipts)
+
+    def _warn_inbox_drop_failure(self):
+        logging.getLogger(__name__).warning("Could not remove discarded inbox rows")
+
+    def _cancel_waiting_ordinary(self, scope, sid, request_ids=None):
+        outcome, receipts = self._turn_receipts.cancel_waiting(scope, request_ids)
+        if receipts:
+            asyncio.create_task(self._notify_ordinary(sid, receipts, outcome))
+        return receipts
 
     async def _after_inbox_withdraw(self, session, request_id):
         scope = receipt_scope(session.dir_path.resolve())
@@ -924,12 +933,15 @@ class DesktopServer(EmrgServer):
             try:
                 if self._ordinary_turns.get(scope) is batch:
                     self._ordinary_turns.pop(scope)
-                # A task cancelled before its first step never enters the daemon's finally.
+                # Cancellation may overtake wrapper startup or terminal delivery.
                 sid = session.session_id
                 if task.cancelled() and self._session_turn_task.get(sid) is task:
                     self._session_cancel.pop(sid, None)
                     self._session_turn_task.pop(sid, None)
                     self._session_busy.pop(sid, None)
+                    self._session_turn_started.pop(sid, None)
+                    self._session_terminal_frame.pop(sid, None)
+                    self._session_task_cwds.pop(sid, None)
                     self.sync_activity()
                 outcome = "cancelled" if task.cancelled() else "interrupted"
                 outcome, receipts = self._turn_receipts.finish(batch.scope, batch.request_ids, outcome)
@@ -1082,6 +1094,11 @@ class DesktopServer(EmrgServer):
             self._team_live.pop(address, None)
 
     def _before_cancel(self, task):
+        for batch in self._ordinary_turns.values():
+            if self._session_turn_task.get(batch.sid) is task:
+                # Save the cancellation before the task can await a terminal send.
+                self._cancel_waiting_ordinary(batch.scope, batch.sid)
+                break
         for active in self._team_live.values():
             if task is active.task:
                 self._team_journal.settle(*active.key, "cancel_pending")

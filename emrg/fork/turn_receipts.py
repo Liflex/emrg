@@ -74,9 +74,10 @@ class TurnReceipts:
             active.started = True
         return True
 
-    def cancel_waiting(self, scope):
+    def cancel_waiting(self, scope, request_ids=None):
         waiting = [rid for (owner, rid), active in self.live.items()
-                   if owner == scope and not active.started]
+                   if owner == scope and not active.started
+                   and (request_ids is None or rid in request_ids)]
         return self.finish(scope, waiting, "cancelled")
 
     def finish(self, scope, request_ids, outcome):

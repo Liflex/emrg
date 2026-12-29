@@ -19,13 +19,46 @@ async def check_cancel() -> bool:
     resolve = EmrgServer._cancel_target
     events = {"active": event, "other": other_event}
     tasks = {"active": task, "other": other_task}
-    return (
+    if not (
         resolve("idle", "active", events, tasks, event, task) == ("idle", None, None)
         and resolve("other", "active", events, tasks, event, task)
         == ("other", other_event, other_task)
         and resolve(None, "active", events, tasks, event, task) == ("active", event, task)
         and resolve(None, "", {}, {}, event, task) == ("", event, task)
-    )
+    ):
+        return False
+
+    entered, finalizing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    finished = False
+
+    async def active_turn():
+        nonlocal finished
+        entered.set()
+        try:
+            await asyncio.Future()
+        finally:
+            finalizing.set()
+            await release.wait()
+            finished = True
+
+    active = asyncio.create_task(active_turn())
+    request_cancel = EmrgServer._request_turn_cancel
+    daemon = SimpleNamespace()
+    try:
+        await entered.wait()
+        request_cancel(daemon, active, event)
+        if not active.cancelling():
+            return False
+        await finalizing.wait()
+        request_cancel(daemon, active, event)
+        release.set()
+        await asyncio.gather(active, return_exceptions=True)
+        return event.is_set() and active.cancelled() and finished
+    finally:
+        release.set()
+        if not active.done():
+            active.cancel()
+            await asyncio.gather(active, return_exceptions=True)
 
 
 async def _check_queue_delivery(receipts):
@@ -131,6 +164,12 @@ async def _check_revoked_queue(receipts):
 
         async def _notify_ordinary(self, sid, settled, outcome):
             notifications.append((sid, tuple(settled), outcome))
+
+        def _touched_inbox_rows(self, current):
+            return [{"request_id": "waiting"}]
+
+        def _warn_inbox_drop_failure(self):
+            pass  # The lock is deliberate in this fixture.
 
     inbox = LockedInbox()
     inbox._set_session_sandbox(settings, "read-only")
