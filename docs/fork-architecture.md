@@ -268,6 +268,13 @@ check also forces an inbox deletion failure and verifies that the cancelled
 receipt blocks dispatch after reopening the receipt store. Each request in the
 same chat may dispatch at most once. Transport and the full request loop require
 separate tests. See [turn integrity](turn-integrity.md).
+Ordinary chat admission uses the inbox and the scoped SQLite receipt. The prompt
+recall file is a separate convenience store. An I/O error saving recall after
+inbox admission leaves the connection, delivery and owner binding active. An
+inbox admission failure returns one terminal `task_rejected` to the submitting
+connection. A row retained after a failed wake write is hidden and cannot run,
+including after the controller reopens the receipt store. The desktop displays
+the rejection in the named chat and preserves any live turn timer.
 Session settings exercises the real setters with a stale in-memory session and
 a current metadata snapshot. The fixture overrides `_read_meta` and `_commit_meta`
 and supplies no usable path. An unrelated update preserves read-only mode, revoked
