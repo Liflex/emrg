@@ -2435,13 +2435,18 @@ class EmrgServer:
                     except Exception as e:
                         await self._send(ws, {"error": f"invalid task: {e}"})
                         continue
+                    try:
+                        session = self._get_or_create_session(session_id, Path(cwd))
+                    except OSError:
+                        # Metadata is unavailable before inbox or receipt admission.
+                        await self._send_task_admission_failed(ws, session_id, req.id)
+                        continue
                     # The prompt becomes recallable input history **here**, where the
                     # daemon accepts it, and not in a client (issue #2349): a list held by
                     # the client is per process, per client and lost on exit, and the two
                     # clients would need two stores that can disagree. Recorded before the
                     # busy check so a prompt queued behind a running turn is recallable
                     # too — the host typed it, whether or not it ran yet.
-                    session = self._get_or_create_session(session_id, Path(cwd))
                     # A `task` frame is the host typing: the letter is theirs, it enters
                     # the session's inbox with the account's own sender address, and it
                     # wakes the session. A scheduled task takes the same door and says
@@ -2831,6 +2836,19 @@ class EmrgServer:
 
     def _observe_storage_error(self, operation: str, epoch: int | None) -> None:
         """The desktop may record a local categorical failure."""
+
+    async def _send_task_admission_failed(self, ws, session_id: str, request_id: str) -> None:
+        await self._send(ws, {
+            "type": "task_rejected",
+            "session_id": session_id,
+            "request_id": request_id,
+            "request_outcome": "admission_failed",
+            "error": "Не удалось сохранить допуск запроса. Повторите отправку.",
+            "content": "",
+            "done": True,
+            "delta": False,
+            "cancelled": False,
+        })
 
     async def _send_history_unavailable(self, ws, session_id: str) -> None:
         await self._send(ws, {
@@ -9456,10 +9474,8 @@ class EmrgServer:
         result, which is the whole mechanism behind "set it on one client and
         every client sees it at once".
 
-        Two refusals, and both are reported rather than silently ignored: a
-        request missing the session identity cannot be persisted anywhere, and a
-        mode outside ``SANDBOX_MODES`` is refused **before** the write, so a typo
-        never becomes a stored tier that every later turn inherits.
+        Validate identity and mode before opening the session. A storage failure
+        is reported to the requester without broadcasting a change.
         """
         if not session_id or not cwd:
             await self._send(ws, {
@@ -9477,8 +9493,16 @@ class EmrgServer:
                 ),
             })
             return
-        session = self._get_or_create_session(session_id, Path(cwd))
-        self._set_session_sandbox(session, mode)
+        try:
+            session = self._get_or_create_session(session_id, Path(cwd))
+            self._set_session_sandbox(session, mode)
+        except OSError:
+            await self._send(ws, {
+                "type": "sandbox_set",
+                "session_id": session_id,
+                "error": "Не удалось сохранить режим доступа. Повторите попытку.",
+            })
+            return
         frame = {"type": "sandbox_set", "session_id": session_id, "mode": mode}
         await self._send(ws, frame)
         # Same shape as the model switch above: the requester got its own reply,
