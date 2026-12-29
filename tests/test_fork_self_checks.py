@@ -377,7 +377,9 @@ def test_session_settings_clear_read_answers_the_failure():
     assert asyncio.run(self_checks._evaluate_with_case("session_settings")) == (None, None)
 
 
-@pytest.mark.parametrize("fault", ["escaped_metadata", "missing_result", "non_string_error", "unrelated_error"])
+@pytest.mark.parametrize("fault", [
+    "escaped_metadata", "missing_result", "non_string_error", "wrong_socket", "unrelated_error",
+])
 def test_session_settings_clear_read_diagnoses_handler_faults(monkeypatch, fault):
     process_message = EmrgServer._process_message
 
@@ -398,6 +400,8 @@ def test_session_settings_clear_read_diagnoses_handler_faults(monkeypatch, fault
                 return True
             if fault == "non_string_error":
                 frame = dict(frame, error=["synthetic error"])
+            if fault == "wrong_socket":
+                connection = object()
             return await send(connection, frame)
 
         self._send = send_faulty_result
