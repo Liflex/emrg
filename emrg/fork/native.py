@@ -51,6 +51,13 @@ _wire_logger = logging.getLogger(__name__ + ".wire")
 _wire_logger.setLevel(logging.INFO)  # Protocol debug logs contain complete frame bodies.
 
 
+@dataclass(frozen=True)
+class _ReadEpisode:
+    id: str
+    epoch: int
+    reads: dict = field(default_factory=dict)
+
+
 @dataclass
 class LiveReview:
     key: tuple[str, str]
@@ -220,15 +227,14 @@ class ProjectTool:
         result = await self.tool.execute(dict(arguments, file_path=str(path), workspace=str(root)))
         episode = _read_episode.get()
         if name == "read" and not attached and episode and turn.get():
-            episode_id, reads = episode
             start = arguments.get("start_line", arguments.get("offset", 1))
             limit = arguments.get("line_limit", arguments.get("limit"))
             byte_offset = arguments.get("start_line_byte_offset", 0)
             read = (path, str(start), str(limit), str(byte_offset))
-            operation_id = reads.setdefault(read, uuid4().hex)
+            operation_id = episode.reads.setdefault(read, uuid4().hex)
             await asyncio.to_thread(self.runtime.observe, "app", "read",
                                     "error" if result.error else "success",
-                                    episode_id=episode_id, operation_id=operation_id)
+                                    epoch=episode.epoch, episode_id=episode.id, operation_id=operation_id)
         return result
 
 
@@ -468,7 +474,8 @@ class DesktopServer(EmrgServer):
         error = data.get("error")
         if (episode and isinstance(error, str) and error.startswith("LLM error:")
                 and CONTENT_FILTER_ERROR not in error):
-            await asyncio.to_thread(self.runtime.observe, "provider", "request", "error", episode_id=episode[0])
+            await asyncio.to_thread(self.runtime.observe, "provider", "request", "error",
+                                    epoch=episode.epoch, episode_id=episode.id)
         batch = _ordinary_batch.get()
         receipts = {}
         if batch and batch.sid == session_id:
@@ -898,8 +905,9 @@ class DesktopServer(EmrgServer):
                     client = ReviewTurnClient(client, run_team, key)
                     _binding.set((route, client))
                     req.tools = []
-                if getattr(getattr(self.runtime, "initiative_runtime", None), "observing", False):
-                    _read_episode.set((uuid4().hex, {}))
+                initiative = getattr(self.runtime, "initiative_runtime", None)
+                if initiative is not None and initiative.observing:
+                    _read_episode.set(_ReadEpisode(uuid4().hex, initiative.observation_epoch))
                 if req.tools is None:
                     req.tools = [*default_tool_names(), "emrg_local"]
             elif req.tools is not None:

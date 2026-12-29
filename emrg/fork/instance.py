@@ -121,11 +121,17 @@ class Runtime:
         with guard:
             self.delivery.ready(self.generation)
 
-    def observe(self, component, operation, outcome, **metrics):
-        if not self.initiative_runtime.observing:
+    def observe(self, component, operation, outcome, *, epoch: int, **metrics):
+        initiative = self.initiative_runtime
+
+        def current():
+            return initiative.observing and initiative.observation_epoch == epoch
+
+        if not current():
             return False
-        return observations.emit(self.root, dict(component=component, operation=operation,
-                                                  outcome=outcome, version=self.observation_revision, **metrics))
+        event = dict(component=component, operation=operation, outcome=outcome,
+                     version=self.observation_revision, **metrics)
+        return observations.emit(self.root, event, allowed=current)
 
     def history(self):
         rows = self.db.execute("SELECT rid,sid,body,state,result FROM messages LEFT JOIN jobs "
@@ -151,6 +157,8 @@ class Runtime:
     async def turn(self,rid,sid,body):
         if not self.journal.start(rid,self.generation):
             return
+        initiative = self.initiative_runtime
+        epoch = initiative.observation_epoch if initiative.observing else None
         try:
             route = resolve(self.profiles,"chat/"+sid)
             messages = [{"role":"system","content":
@@ -173,9 +181,10 @@ class Runtime:
             finally:
                 await client.close()
         except Exception as exc:
-            if not isinstance(exc, ValueError):
-                self.observe("provider", "request", "timeout" if isinstance(exc, TimeoutError) else "error")
             self.journal.finish(rid,self.generation,type(exc).__name__,"failed")
+            if epoch is not None and not isinstance(exc, ValueError):
+                outcome = "timeout" if isinstance(exc, TimeoutError) else "error"
+                await asyncio.to_thread(self.observe, "provider", "request", outcome, epoch=epoch)
         finally:
             self.partial.pop(rid,None)
 
@@ -665,7 +674,7 @@ async def serve(root,generation):
 
     try:
         runtime.ready()
-        runtime.observe("launcher", "start", "success")
+        runtime.observe("launcher", "start", "success", epoch=runtime.initiative_runtime.observation_epoch)
         threading.Thread(target=listen,daemon=True).start()
         while not runtime.quit:
             try:
@@ -680,7 +689,8 @@ async def serve(root,generation):
                             reply = await reply
                     except Exception as exc:
                         if not isinstance(exc, (ValueError, KeyError, TypeError)):
-                            runtime.observe("controller", "request", "error")
+                            runtime.observe("controller", "request", "error",
+                                            epoch=runtime.initiative_runtime.observation_epoch)
                         reply = dict(status="error",error=type(exc).__name__)
                     try:
                         conn.send_bytes(json.dumps(reply,ensure_ascii=False).encode())

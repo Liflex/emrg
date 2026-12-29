@@ -1,6 +1,7 @@
 """Opt-in local observations, with a one-shot collector for the GUI log."""
 
 import argparse
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import datetime
 from hashlib import sha256
@@ -236,7 +237,7 @@ def _insert(db, group, event_id, episode, operation, now, steps=None, duration=N
     return True
 
 
-def emit(root: Path, event: dict) -> bool:
+def emit(root: Path, event: dict, *, allowed: Callable[[], bool] | None = None) -> bool:
     """Persist one allowlisted structured observation; callers can supply a stable retry ID."""
     categories = _categories(event)
     if categories is None:
@@ -259,6 +260,9 @@ def emit(root: Path, event: dict) -> bool:
         if not _local_path(root, "observations.sqlite3").is_file():
             return False
         with _database(root) as db:
+            # A worker may have waited while the controller changed consent.
+            if allowed is not None and not allowed():
+                return False
             mode, enabled = _settings(db)
             if mode == "off" or now < enabled:
                 return False
