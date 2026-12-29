@@ -63,6 +63,15 @@ restart the controller. On turnover the client rereads the endpoint and restores
 each open session. The session index points to private storage. Its metadata records
 the actual working directory. File attachments use the same path resolver as Python.
 
+Session metadata is staged in the same directory and atomically replaced after
+checking the existing file. Ordinary saves preserve persisted settings, including
+the sandbox tier, even when the caller holds an older session object. Invalid,
+unreadable or linked metadata blocks settings changes and can block reopening a
+session. An already open session still appends history and logs a generic warning
+if its metadata update fails. No repair is attempted. The write lock covers one
+process. The file checks assume a stable session directory and do not provide
+cross-process locking or power-loss recovery.
+
 A task-local binding holds the provider, model, capabilities and HTTP client until
 the turn finishes. All personal desktop profiles, including HTTP, suppress the
 upstream post-answer memory reflection hook. The original daemon retains its

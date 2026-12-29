@@ -21,6 +21,8 @@ import os
 import re
 import secrets
 import stat
+import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path, PureWindowsPath
@@ -32,7 +34,7 @@ from emrg.sandbox.grants import GRANT_REGISTRY, RootGrant
 from emrg.sandbox.policy import SANDBOX_MODES
 from emrg.sandbox.roots import canonical_path, canonical_target
 from emrg.sessions_index import remove_session_index, upsert_session_index
-from emrg.tools.base import non_regular_kind
+from emrg.tools.base import non_regular_kind, special_file_kind
 
 logger = logging.getLogger(__name__)
 
@@ -634,6 +636,34 @@ def _summary_key(record: dict) -> str:
     return str(record.get("compact_id") or record.get("timestamp") or "")
 
 
+class SessionMetadataError(OSError):
+    """The session metadata could not be safely read or committed."""
+
+
+# Two Session objects in this process can refer to the same file. Keep the
+# read/merge/replace together so an append cannot restore a previous setting.
+_META_WRITE_LOCK = threading.Lock()
+
+
+def _meta_stat(path: Path) -> os.stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    kind = special_file_kind(info.st_mode)
+    if kind or (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise NotARegularFile(f"session metadata is {kind or 'a reparse point'}")
+    if info.st_nlink != 1:
+        raise NotARegularFile("session metadata has multiple links")
+    return info
+
+
+def _meta_revision(info: os.stat_result | None) -> tuple | None:
+    if info is None:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 class Session:
     """Manages a single conversation session on disk.
 
@@ -660,6 +690,7 @@ class Session:
         self.images_dir.mkdir(parents=True, exist_ok=True)
 
         self._meta_path = self._dir / "meta.json"
+        self._has_meta = False
         self._history_path = self._dir / "history.jsonl"
         self._llm_path = self._dir / "llm.jsonl"
 
@@ -817,9 +848,8 @@ class Session:
     def load(cls, session_id: str, cwd: Path) -> Session:
         """Load an existing session from disk."""
         session = cls(session_id, cwd)
-        if session._meta_path.exists():
-            _refuse_a_non_regular_subject(session._meta_path)
-            meta = json.loads(session._meta_path.read_text(encoding="utf-8"))
+        meta, _ = session._read_meta()
+        if meta:
             session._message_count = meta.get("message_count", 0)
             session._compact_count = meta.get("compact_count", 0)
             session._created_at = meta.get("created_at", "")
@@ -894,23 +924,17 @@ class Session:
     @property
     def title(self) -> str:
         """Return the session title (custom title or fallback to session ID)."""
-        meta = {}
-        if self._meta_path.exists():
-            try:
-                # Inside the `try`, because an unreadable meta already falls back to
-                # the session id here — a directory at this path does exactly that
-                # today (`IsADirectoryError` is an `OSError`), and a named pipe must
-                # not answer differently from the kind one over.
-                _refuse_a_non_regular_subject(self._meta_path)
-                meta = json.loads(self._meta_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                pass
+        try:
+            meta, _ = self._read_meta()
+        except OSError:
+            return self.session_id
         return meta.get("title", self.session_id)
 
     def rename(self, title: str) -> None:
         """Set a custom title for this session."""
-        self._updated_at = datetime.now().isoformat()
-        self._save_meta_with_title(title)
+        updated_at = datetime.now().isoformat()
+        self._save_meta_with_title(title, changes={"updated_at": updated_at})
+        self._updated_at = updated_at
         logger.info("session renamed: %s -> %s", self.session_id, title)
 
     # ── Delegation depth ──────────────────────────────────────
@@ -927,8 +951,9 @@ class Session:
         was never delegated to keeps the meta shape it has always had — the same
         reason the sandbox tier is written only when one was declared.
         """
-        self._depth = int(depth)
-        self._save_meta()
+        depth = int(depth)
+        self._save_meta_with_title(None, changes={"depth": depth or None})
+        self._depth = depth
         logger.info("session delegation depth set: %s -> %d", self.session_id, self._depth)
 
     # ── Model choice ──────────────────────────────────────────
@@ -947,8 +972,8 @@ class Session:
         current global one: the two would part the moment the global model moves.
         """
         cleaned = (name or "").strip() or None
+        self._save_meta_with_title(None, changes={"model": cleaned})
         self._model = cleaned
-        self._save_meta()
         logger.info(
             "session model set: %s -> %s",
             self.session_id, cleaned or "global",
@@ -978,8 +1003,8 @@ class Session:
                 name = entry.strip()
                 if name and name not in cleaned:
                     cleaned.append(name)
+        self._save_meta_with_title(None, changes={"mcp_servers": cleaned})
         self._mcp_servers = cleaned
-        self._save_meta()
         logger.info(
             "session mcp servers set: %s -> %s",
             self.session_id,
@@ -1061,10 +1086,17 @@ class Session:
         trusting the caller, so a symlink handed in here is stored as the path the
         enforcement layer will actually compare against.
         """
-        self._sandbox_grants = [
+        cleaned = [
             grant._replace(target=canonical_target(grant)) for grant in grants
         ]
-        self._save_meta()
+        self._save_meta_with_title(None, changes={
+            "sandbox_grants": [grant.as_wire() for grant in cleaned] or None,
+            "sandbox_roots": (
+                [grant.target for grant in cleaned if grant.kind != GRANT_REGISTRY]
+                if cleaned else None
+            ),
+        })
+        self._sandbox_grants = cleaned
         logger.info(
             "session sandbox grants set: %s -> %d grant(s)",
             self.session_id, len(self._sandbox_grants),
@@ -1084,8 +1116,9 @@ class Session:
 
     def set_sandbox_withheld(self, targets: "list[str] | tuple[str, ...]") -> None:
         """Replace the default-manifest targets this session withdraws."""
-        self._sandbox_withheld = [str(target) for target in targets]
-        self._save_meta()
+        cleaned = [str(target) for target in targets]
+        self._save_meta_with_title(None, changes={"sandbox_withheld": cleaned or None})
+        self._sandbox_withheld = cleaned
         logger.info(
             "session sandbox withheld set: %s -> %d target(s)",
             self.session_id, len(self._sandbox_withheld),
@@ -1196,7 +1229,11 @@ class Session:
         if record.get("type", "message") == "message":
             self._message_count += 1
         self._updated_at = datetime.now().isoformat()
-        self._save_meta()
+        try:
+            self._save_meta()
+        except OSError:
+            # History is already on disk. A retry of the append would duplicate it.
+            logger.warning("session metadata update skipped after history append")
 
     def append_llm(self, record: dict) -> None:
         """Append an LLM request/response record to llm.jsonl.
@@ -2029,52 +2066,83 @@ class Session:
     def _save_meta(self) -> None:
         self._save_meta_with_title(None)
 
-    def _save_meta_with_title(self, title: str | None, *, sandbox: str | None = None) -> None:
-        _refuse_a_non_regular_subject(self._meta_path)
+    def _read_meta(self) -> tuple[dict, tuple | None]:
+        path = self._meta_path
         try:
-            old = json.loads(self._meta_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            old = {}
-        meta = {
-            "session_id": self.session_id,
-            "created_at": self._created_at,
-            "updated_at": self._updated_at,
-            "cwd": str(self.cwd),
-            "message_count": self._message_count,
-            "compact_count": self._compact_count,
-            "last_compact_at": self._last_compact_at,
-        }
-        # A turn and the owner's settings handler can hold different Session
-        # instances. Only the explicit setter may replace the stored tier.
-        if sandbox is not None:
-            meta["sandbox"] = sandbox
-        elif "sandbox" in old:
-            meta["sandbox"] = old["sandbox"]
-        if self._sandbox_grants:
-            meta["sandbox_grants"] = [grant.as_wire() for grant in self._sandbox_grants]
-            # The path projection is written beside the typed list because the
-            # GUI's resume path reads `meta.sandbox_roots` (its live source is the
-            # `sandbox_roots` frame). One producer — `sandbox_roots` is computed
-            # from the grants — so the two keys cannot disagree.
-            meta["sandbox_roots"] = self.sandbox_roots
-        if self._sandbox_withheld:
-            meta["sandbox_withheld"] = list(self._sandbox_withheld)
-        # Same rule as `sandbox`: a session nobody delegated to must not gain a
-        # key saying it is zero deep.
-        if self._depth:
-            meta["depth"] = self._depth
-        # And the same rule again: a session that follows the global model carries
-        # no key, so "never chose" and "chose the global model back" stay one state.
-        if self._model:
-            meta["model"] = self._model
-        if self._mcp_servers is not None:
-            meta["mcp_servers"] = list(self._mcp_servers)
-        if title is not None:
-            meta["title"] = title
-        elif "title" in old:
-            meta["title"] = old["title"]
-        _refuse_a_non_regular_subject(self._meta_path)
-        self._meta_path.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+            revision = _meta_revision(_meta_stat(path))
+            if revision is None:
+                if self._has_meta:
+                    raise SessionMetadataError("session metadata is missing")
+                return {}, None
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with open(path, "r", encoding="utf-8", opener=lambda name, _: os.open(name, flags)) as stream:
+                if (revision != _meta_revision(os.fstat(stream.fileno()))
+                        or revision != _meta_revision(_meta_stat(path))):
+                    raise SessionMetadataError("session metadata changed during read")
+                meta = json.load(stream)
+            if revision != _meta_revision(_meta_stat(path)):
+                raise SessionMetadataError("session metadata changed during read")
+        except (NotARegularFile, SessionMetadataError):
+            raise
+        except OSError:
+            raise SessionMetadataError("cannot read session metadata") from None
+        except (ValueError, RecursionError):
+            raise SessionMetadataError("invalid session metadata") from None
+        if (not isinstance(meta, dict) or meta.get("session_id") != self.session_id
+                or ("sandbox" in meta and meta["sandbox"] not in SANDBOX_MODES)):
+            raise SessionMetadataError("invalid session metadata")
+        self._has_meta = True
+        return meta, revision
+
+    def _save_meta_with_title(
+        self, title: str | None, *, sandbox: str | None = None, changes: dict | None = None,
+    ) -> None:
+        path = self._meta_path
+        with _META_WRITE_LOCK:
+            meta, revision = self._read_meta()
+            meta.update(
+                session_id=self.session_id,
+                created_at=self._created_at,
+                updated_at=self._updated_at,
+                cwd=str(self.cwd),
+                message_count=self._message_count,
+                compact_count=self._compact_count,
+                last_compact_at=self._last_compact_at,
+            )
+            # Only explicit setters can replace settings from the current file.
+            if sandbox is not None:
+                meta["sandbox"] = sandbox
+            if title is not None:
+                meta["title"] = title
+            for key, value in (changes or {}).items():
+                if value is None:
+                    meta.pop(key, None)
+                else:
+                    meta[key] = value
+
+            staged = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=path.parent, prefix=".meta-", delete=False,
+                ) as stream:
+                    staged = Path(stream.name)
+                    json.dump(meta, stream, indent=2, ensure_ascii=False)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if revision != _meta_revision(_meta_stat(path)):
+                    raise SessionMetadataError("session metadata changed before save")
+                os.replace(staged, path)
+                self._has_meta = True
+            except (NotARegularFile, SessionMetadataError):
+                raise
+            except (OSError, ValueError, RecursionError):
+                raise SessionMetadataError("cannot save session metadata") from None
+            finally:
+                if staged is not None:
+                    try:
+                        staged.unlink(missing_ok=True)
+                    except OSError:
+                        logger.warning("cannot remove staged session metadata")
         # Global cross-agent index (rant 2026-08-13T16:42:22): record this
         # session so other agents can locate it. Idempotent (no-op when the
         # path is unchanged) and never raises — a failed index write must not
