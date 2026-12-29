@@ -652,11 +652,15 @@ describe("createDaemonBridge", () => {
     expect(entriesText(transcript, "s1")).toContain("s:err:boom");
   });
 
-  it("shows a rejected queued send in its chat and keeps the active turn running", () => {
+  it.each([
+    ["interrupted", "Не удалось сохранить запрос в очереди. Отправьте сообщение заново."],
+    ["admission_failed", "Не удалось сохранить допуск запроса. Повторите отправку."],
+  ])("shows %s for the rejected send and keeps the active turn running", (outcome, reason) => {
     const { emit, bridge, transcript } = setup();
-    const reason = "Не удалось сохранить запрос в очереди. Отправьте сообщение заново.";
     emit({ type: "turn_start", data: { started_at: 1756785600 }, sid: "s1" });
-    emit({ type: "done", data: { type: "task_rejected", request_id: "queued", error: reason }, sid: "s1" });
+    emit({ type: "done", data: {
+      type: "task_rejected", request_id: "queued", request_outcome: outcome, error: reason,
+    }, sid: "s1" });
 
     expect(entriesText(transcript, "s1")).toEqual([`s:err:${reason}`]);
     expect(entriesText(transcript, "s2")).toEqual([]);

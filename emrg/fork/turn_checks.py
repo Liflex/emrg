@@ -78,10 +78,16 @@ async def _check_queue_delivery(receipts):
     directory = PurePath("synthetic-queue")
     scope = receipt_scope(directory)
     history, echoes, attempts = [], [], []
+
+    class MemoryDirectory:
+        def resolve(self):
+            return directory
+
     session = SimpleNamespace(
         session_id="synthetic", sandbox="workspace-write", _dir=directory,
-        dir_path=SimpleNamespace(resolve=lambda: directory), append_message=history.append,
+        dir_path=MemoryDirectory(), append_message=history.append,
     )
+    origin = object()
     rows = [dict(request_id=rid, prompt=rid, owner_input=True, tools=[])
             for rid in ("root", "same", "reader", "later")]
     for row in rows:
@@ -94,6 +100,7 @@ async def _check_queue_delivery(receipts):
     class MemoryInbox(DesktopServer):
         def __init__(self):
             self._turn_receipts = receipts
+            self._owner_connections = {(session.dir_path, "same"): origin}
 
         def _touched_inbox_rows(self, current):
             return self._deliverable_inbox_rows(current, tuple(rows))
@@ -132,6 +139,7 @@ async def _check_queue_delivery(receipts):
             and [row["request_id"] for row in history] == echoes == ["same"]
             and attempts == ["root", "same", "root", "same", "root", "same"]
             and batch.request_ids == {"root", "same"}
+            and receipts.live[scope, "same"].waiters == {origin}
             and next_row is not None and next_row["request_id"] == "reader"
         )
     finally:
@@ -202,10 +210,52 @@ async def _check_revoked_queue(receipts):
     )
 
 
+async def _check_stale_inbox_count(receipts):
+    from emrg.server.inbox import _partition_touched
+    from .native import DesktopServer
+
+    directory = PurePath("synthetic-stale-inbox")
+    scope = receipt_scope(directory)
+    if receipts.reserve(scope, "rejected") is not None:
+        return False
+    receipts.finish(scope, ("rejected",), "interrupted")
+    reopened = TurnReceipts(receipts.db)
+    if reopened.reserve(scope, "waiting") is not None:
+        return False
+    rows = [dict(request_id="rejected", touched=True), dict(request_id="waiting", touched=True),
+            dict(request_id="unmarked", touched=False)]
+    session = SimpleNamespace(session_id="synthetic", dir_path=SimpleNamespace(resolve=lambda: directory))
+    notified = []
+
+    class MemoryInbox(DesktopServer):
+        def __init__(self):
+            self._turn_receipts = reopened
+
+        def _touched_inbox_rows(self, current):
+            return self._deliverable_inbox_rows(current, [row for row in rows if row["touched"]])
+
+        def _rewrite_touched_inbox(self, current, *, count_request_ids=None):
+            kept, count = _partition_touched([(row, "") for row in rows], count_request_ids)
+            rows[:] = [row for row, _ in kept]
+            return count
+
+        async def _notify_ordinary(self, sid, settled, outcome):
+            notified.extend((rid, outcome) for rid in settled)
+
+    dropped = MemoryInbox()._drop_touched(session)
+    await asyncio.sleep(0)
+    return (
+        dropped == 1 and [row["request_id"] for row in rows] == ["unmarked"]
+        and not reopened.can_deliver(scope, "rejected")
+        and notified == [("waiting", "cancelled")]
+    )
+
+
 async def check_replay() -> bool:
     with closing(sqlite3.connect(":memory:")) as db:
         receipts = TurnReceipts(db)
-        if not await _check_queue_delivery(receipts) or not await _check_revoked_queue(receipts):
+        if (not await _check_queue_delivery(receipts) or not await _check_revoked_queue(receipts)
+                or not await _check_stale_inbox_count(receipts)):
             return False
         chat, other = b"synthetic-chat", b"synthetic-other-chat"
         request = "synthetic-request"

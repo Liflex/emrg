@@ -76,6 +76,7 @@ class OrdinaryBatch:
     initial_sandbox: str | None = field(init=False)
     session: Session | None = None
     chat: Chat | None = None
+    cancelled_waiting_ids: set[str] = field(default_factory=set)
 
     def __post_init__(self):
         self.initial_sandbox = self.request.sandbox
@@ -661,8 +662,7 @@ class DesktopServer(EmrgServer):
         except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
             if scope is None:
                 raise
-            # A row may already exist if the wake write failed. The terminal
-            # receipt must block delivery of that row, including after restart.
+            # Keep the rejection durable so a retry cannot re-admit the same ID.
             self._turn_receipts.finish(scope, (rid,), "interrupted")
             logging.getLogger(__name__).warning("Could not admit ordinary task to the inbox")
             return {"request_id": rid, "replay": "inbox_write_failed"}
@@ -694,8 +694,7 @@ class DesktopServer(EmrgServer):
         scope = receipt_scope(session.dir_path.resolve())
         try:
             visible = [row for row in super()._inbox_queue(session)
-                       if self._turn_receipts.outcome(scope, row["request_id"])
-                       not in {"cancelled", "interrupted"}]
+                       if self._turn_receipts.can_deliver(scope, row["request_id"])]
         except sqlite3.Error:
             return []
         for position, row in enumerate(visible, start=1):
@@ -746,7 +745,10 @@ class DesktopServer(EmrgServer):
             # A normal end can leave untouched rows waiting for a later wake.
             marked = {row["request_id"] for row in self._touched_inbox_rows(session)}
             receipts = self._cancel_waiting_ordinary(scope, session.session_id, marked)
-            return super()._drop_touched(session)
+            batch = _ordinary_batch.get()
+            if batch is not None and batch.scope == scope:
+                marked.update(batch.cancelled_waiting_ids)
+            return self._rewrite_touched_inbox(session, count_request_ids=marked)
         except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
             self._warn_inbox_drop_failure()
             return len(receipts)
@@ -804,8 +806,12 @@ class DesktopServer(EmrgServer):
         except sqlite3.Error:
             return False
         if claimed and batch is not None and batch.scope == scope:
-            if (scope, request_id) in self._turn_receipts.live:
+            pending = self._turn_receipts.live.get((scope, request_id))
+            if pending is not None:
                 batch.request_ids.add(request_id)
+                origin = self._owner_connections.pop((session.dir_path, request_id), None)
+                if origin is not None:
+                    pending.waiters.add(origin)
         return claimed
 
     @staticmethod
@@ -1110,7 +1116,8 @@ class DesktopServer(EmrgServer):
         for batch in self._ordinary_turns.values():
             if self._session_turn_task.get(batch.sid) is task:
                 # Save the cancellation before the task can await a terminal send.
-                self._cancel_waiting_ordinary(batch.scope, batch.sid)
+                receipts = self._cancel_waiting_ordinary(batch.scope, batch.sid)
+                batch.cancelled_waiting_ids.update(receipts)
                 break
         for active in self._team_live.values():
             if task is active.task:
@@ -1186,7 +1193,8 @@ class DesktopServer(EmrgServer):
         elif outcome == "interrupted":
             frame.update(type="task_rejected", error="Выполнение запроса прервано. Итог не подтверждён.")
         elif outcome == "admission_failed":
-            frame["error"] = "Не удалось сохранить допуск запроса. Повторите отправку."
+            frame.update(type="task_rejected",
+                         error="Не удалось сохранить допуск запроса. Повторите отправку.")
         if outcome == "in_progress":
             await self._send(ws, dict(frame, type="task_replay"))
         else:

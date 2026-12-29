@@ -1826,6 +1826,24 @@ test("P2 ownStream: session busy 即发 error → 释放锁（防 G65 锁泄漏�
   assert.strictEqual(client.ownStream, false, "session busy error must release lock");
 });
 
+test("the combined turn receipt releases the queued request's ownStream lock", () => {
+  const client = new DaemonClient();
+  client.ws = new MockWs("ws://synthetic.invalid");
+  const sessionId = "s_260803_1730_abcd1234";
+  const events = [];
+  client.onEvent((type, frame) => events.push([type, frame.request_id]));
+  client.sendTask({ sessionId, cwd: "/synthetic", prompt: "first", requestId: "root" });
+  client.sendTask({ sessionId, cwd: "/synthetic", prompt: "second", requestId: "absorbed" });
+  const send = (frame) => client._onFrame(Buffer.from(JSON.stringify(frame)));
+  send({ session_id: sessionId, request_id: "root", done: true, content: "synthetic reply" });
+  assert.equal(client.ownStreamRequestId, "absorbed");
+  send({ session_id: sessionId, request_id: "absorbed", done: true,
+         request_outcome: "completed", content: "" });
+  assert.equal(client.ownStream, false);
+  assert.equal(client.ownStreamRequestId, null);
+  assert.deepEqual(events.filter(([type]) => type === "done"), [["done", "root"], ["done", "absorbed"]]);
+});
+
 test("P2 ownStream: cancelled（request 匹配）→ 释放锁", async () => {
   const client = new DaemonClient();
   await connectClient(client);
