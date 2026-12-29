@@ -1,4 +1,4 @@
-"""Small synthetic checks for the production cancellation and admission rules."""
+"""Small synthetic checks for cancellation, admission, and session settings."""
 import asyncio
 from contextlib import closing
 from pathlib import PurePath
@@ -191,6 +191,26 @@ async def _check_revoked_queue(receipts):
     )
 
 
+def _check_revoked_settings() -> bool:
+    from emrg.session import _merge_meta_settings
+
+    meta = {
+        "sandbox": "read-only",
+        "sandbox_withheld": ["synthetic-revoked-root"],
+        "mcp_servers": [],
+    }
+    saved = _merge_meta_settings(meta, {"depth": 1})
+    if saved != {
+        "sandbox": "read-only",
+        "sandbox_withheld": ["synthetic-revoked-root"],
+        "mcp_servers": [],
+        "depth": 1,
+    }:
+        return False
+    reset = _merge_meta_settings(saved, {"sandbox_withheld": None, "mcp_servers": None})
+    return reset == {"sandbox": "read-only", "depth": 1}
+
+
 async def check_replay() -> bool:
     with closing(sqlite3.connect(":memory:")) as db:
         receipts = TurnReceipts(db)
@@ -215,4 +235,5 @@ async def check_replay() -> bool:
             and reopened.reserve(chat, "fresh-id") is None
             and terminal_outcome({"done": True}) == "failed"
             and terminal_outcome({"done": True, "cancelled": True}) == "cancelled"
+            and _check_revoked_settings()
         )

@@ -65,14 +65,18 @@ _SELF_CHECK_GUIDE = {
         verify="Compare the resolver's targets for stale, matching and implicit session IDs with two synthetic sessions.",
     ),
     "task_replay": dict(
-        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py"),
+        paths=("emrg/fork/turn_receipts.py", "emrg/fork/turn_checks.py", "emrg/fork/native.py", "emrg/session.py"),
         source="TurnReceipts.reserve", line=40,
         fixture="emrg/fork/turn_checks.py::check_replay",
         expected=("A read-only request stays separate from the active writer. A stale retained inbox row "
-                  "cannot replay. Each request ID allows at most one dispatch in the same chat, including after restart."),
+                  "cannot replay. Each request ID allows at most one dispatch in the same chat, including after restart. "
+                  "An unrelated metadata update preserves the read-only tier and restrictions. An explicit reset removes "
+                  "only the named settings."),
         verify=("Start with TurnReceipts.reserve and check_replay. Compare admission and delivery after "
                 "recreating TurnReceipts. In DesktopServer._separate_turn check sandbox separation, and in "
-                "DesktopServer._claim_inbox_injection check that a stale retained inbox row adds no dispatch."),
+                "DesktopServer._claim_inbox_injection check that a stale retained inbox row adds no dispatch. "
+                "Compare Session._save_meta_with_title and _merge_meta_settings with the synthetic preservation and "
+                "explicit reset cases in _check_revoked_settings."),
     ),
 }
 _PERSONA_HISTORY_CASES = {case.value: case for case in _PersonaHistoryCase}

@@ -97,7 +97,8 @@ def inspect_change(work, base, modules, authorized=()):
     instance = "emrg/fork/instance.py"
     desktop = (work/instance).is_file() or instance in paths
     runtime_python = desktop and any(
-        name.lower().endswith(".py") and name.lower().startswith(("emrg/fork/", "emrg/server/"))
+        name.lower() == "emrg/session.py"
+        or (name.lower().endswith(".py") and name.lower().startswith(("emrg/fork/", "emrg/server/")))
         for name in paths
     )
     run_probe = all(checks.values())
