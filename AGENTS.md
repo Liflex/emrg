@@ -30,7 +30,9 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 ## Public repository hygiene
 
 - Commit only public improvements to source, reusable modules, documentation and synthetic tests. Keep installation state, owner material and credentials outside the checkout. Use invented fixture data, including example identities, paths and chat text.
+- When adding a private runtime filename or directory, update `.gitignore` and `tests/test_fork_public_files.py` in the same change. Test the private path and nearby public source or examples with synthetic fixtures.
 - Stage only the exact intended paths with `git add -- <paths>`. Review the staged filenames and the full local staged diff before committing. Check content and filenames for personal information, secrets and keys, local paths, chats, profiles, backups and screenshots containing private information. Never force-add ignored files.
+- Use `git -c user.name="EMRG automation" -c user.email=automation@example.invalid commit` for each automated public commit. Keep global Git configuration unchanged and leave publication to the owner.
 - Before any transfer or publication, review every outgoing commit and its filenames, diff, message, author and committer fields. Use approved public identities for both. Apply the same privacy check to review text and attachments. Get separate owner approval before publishing.
 - Ignore rules only filter untracked paths. Review already tracked content and check for private data embedded in otherwise public files. A clean ignore check does not replace the staged and outgoing reviews.
 

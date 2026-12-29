@@ -18,16 +18,24 @@ node_modules
 .here-claude/
 # Runtime and scratch names at any depth, including files and symlinks.
 .emrg*
-/.opencode
-/.codex
-/.herdr
+.opencode
+.codex
+.herdr
 EMRG Liflex
+
+# Per-user IDE state. Shared editor configuration can still be tracked.
+**/.idea/workspace.xml
+**/.vscode/settings.json
+**/.vscode/launch.json
 
 # Local installation and data exports. Keep ordinary source directories visible.
 /install.json
 /persona/
 /knowledge/
+/memory/
 /notes/
+/profile/
+/profile.json
 /profiles/
 /profiles.json
 /observations/
@@ -36,7 +44,10 @@ EMRG Liflex
 /logs/
 **/local/persona/
 **/local/knowledge/
+**/local/memory/
 **/local/notes/
+**/local/profile/
+**/local/profile.json
 **/local/profiles/
 **/local/profiles.json
 **/local/observations/
@@ -51,9 +62,17 @@ EMRG Liflex
 
 # Session transcripts, model traffic and the session index outside a state tree.
 history.jsonl
+history.jsonl.[0-9]*
+history.jsonl.merging
 history_[0-9][0-9][0-9][0-9][0-9][0-9].jsonl
+history_[0-9][0-9][0-9][0-9][0-9][0-9].jsonl.[0-9]*
+history_[0-9][0-9][0-9][0-9][0-9][0-9].jsonl.merging
 input_history.jsonl
 inbox.jsonl
+scheduled-messages.jsonl
+rants.jsonl
+usage-ledger.jsonl
+usage-anchor.jsonl
 chat_history.json
 chat_history.jsonl
 chat-history.json
@@ -75,6 +94,7 @@ _netrc
 .htpasswd
 .ssh
 **/.aws/credentials
+auth.json
 credentials.json
 credentials.yaml
 credentials.yml
@@ -90,6 +110,7 @@ id_ecdsa_sk
 id_ed25519
 id_ed25519_sk
 *.key
+*.keys.json
 *.pem
 *.p12
 *.pfx
