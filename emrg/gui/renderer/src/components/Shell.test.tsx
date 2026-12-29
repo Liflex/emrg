@@ -1680,6 +1680,110 @@ describe("Shell — 会话信息行 + /指令接线（rant 2026-09-01T20:16:55 /
     }
   });
 
+  it("Liflex: a listing without the active chat is a miss, not a stored mode — one bounded retry recovers it", async () => {
+    const m = mockEmrg();
+    const chats = [{ sid: "s1", title: "Alpha", projectPath: "/p/alpha" }];
+    m.init.mockResolvedValue({
+      config_exists: true, api_key_configured: true, sessions_restored: true,
+      activeSid: "s1", open_sessions: chats, sessions: [],
+    });
+    // Deferred replies: every claim below happens while the previous read is
+    // still hanging, so no 250 ms timer can outrun the test.
+    const replies: ((value: { sessions: { session_id: string; sandbox: string }[] }) => void)[] = [];
+    m.listAgentSessions.mockImplementation(() => new Promise((resolve) => { replies.push(resolve); }));
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({ status: "offline" }) });
+    try {
+      render(wrapper(<Shell />));
+      await waitFor(() => expect(m.listAgentSessions).toHaveBeenCalledTimes(1));
+      // While the first read hangs the tier stays pending: no selected button,
+      // and an ordinary send leaves the tier to the daemon (null).
+      expect(within(screen.getByTestId("sandbox-switcher")).queryAllByRole("button", { pressed: true })).toHaveLength(0);
+      await typeIntoComposer("synthetic message on a miss");
+      await userEvent.click(screen.getByTestId("composer-send"));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "s1", sandbox: null }),
+      ));
+      // The first reply names no row for this chat: a miss, not a stored
+      // "no mode" — the switcher must keep showing no selection.
+      await act(async () => replies[0]({ sessions: [] }));
+      expect(within(screen.getByTestId("sandbox-switcher")).queryAllByRole("button", { pressed: true })).toHaveLength(0);
+      // Exactly one bounded retry, and that retry is the one that finds the row.
+      await waitFor(() => expect(m.listAgentSessions).toHaveBeenCalledTimes(2));
+      await act(async () => replies[1]({ sessions: [{ session_id: "s1", sandbox: "read-only" }] }));
+      await waitFor(() => expect(screen.getByTestId("sandbox-read-only")).toHaveAttribute("aria-pressed", "true"));
+      expect(m.listAgentSessions).toHaveBeenCalledTimes(2);
+      expect(m.setSandbox).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Liflex: after one bounded retry a listing still without the chat stays unknown — no polling, no write", async () => {
+    const m = mockEmrg();
+    const chats = [{ sid: "s1", title: "Alpha", projectPath: "/p/alpha" }];
+    m.init.mockResolvedValue({
+      config_exists: true, api_key_configured: true, sessions_restored: true,
+      activeSid: "s1", open_sessions: chats, sessions: [],
+    });
+    m.listAgentSessions.mockResolvedValue({ sessions: [] });
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({ status: "offline" }) });
+    try {
+      render(wrapper(<Shell />));
+      await waitFor(() => expect(m.listAgentSessions).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(m.listAgentSessions).toHaveBeenCalledTimes(2));
+      // Past the retry there is silence: a third call would mean unbounded polling.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(m.listAgentSessions).toHaveBeenCalledTimes(2);
+      expect(within(screen.getByTestId("sandbox-switcher")).queryAllByRole("button", { pressed: true })).toHaveLength(0);
+      await typeIntoComposer("synthetic message while unknown");
+      await userEvent.click(screen.getByTestId("composer-send"));
+      await waitFor(() => expect(m.sendMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId: "s1", sandbox: null }),
+      ));
+      expect(m.setSandbox).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("Liflex: switching chats cancels the pending listing retry for the chat left behind", async () => {
+    const m = mockEmrg();
+    const chats = [
+      { sid: "s1", title: "Alpha", projectPath: "/p/alpha" },
+      { sid: "s2", title: "Beta", projectPath: "/p/beta" },
+    ];
+    m.init.mockResolvedValue({
+      config_exists: true, api_key_configured: true, sessions_restored: true,
+      activeSid: "s1", open_sessions: chats, sessions: [],
+    });
+    // Fake timers: the cancel must be proven against the exact 250 ms window.
+    vi.stubGlobal("liflex", { request: vi.fn().mockResolvedValue({ status: "offline" }) });
+    vi.useFakeTimers();
+    try {
+      render(wrapper(<Shell />));
+      // Flush init and the first listing read for Alpha.
+      for (let i = 0; i < 5 && m.listAgentSessions.mock.calls.length === 0; i += 1) {
+        await act(async () => {});
+      }
+      expect(m.listAgentSessions).toHaveBeenCalledTimes(1);
+      // Alpha's first reply is empty: the retry is armed, not fired.
+      await act(async () => {});
+      await act(async () => { vi.advanceTimersByTime(100); });
+      expect(m.listAgentSessions).toHaveBeenCalledTimes(1);
+      // Leaving Alpha inside the retry window cancels its timer: only Beta's
+      // own first read may appear, Alpha never gets a second one.
+      act(() => { m.emit(openSessionsFrame(chats, "s2")); });
+      await act(async () => { vi.advanceTimersByTime(500); });
+      expect(m.listAgentSessions).toHaveBeenCalledTimes(2);
+      expect(m.listAgentSessions.mock.calls.map((call) => (call[0] as { projectPath: string }).projectPath))
+        .toEqual(["/p/alpha", "/p/beta"]);
+      expect(m.setSandbox).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("Liflex: leaves the tier to the daemon during hydration and ignores an older listing after a manual change", async () => {
     const m = mockEmrg();
     const chats = [{ sid: "s1", title: "Alpha", projectPath: "/p/alpha" }];
