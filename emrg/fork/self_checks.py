@@ -1,7 +1,7 @@
 """Bounded behavioral checks over synthetic inputs, without installation access."""
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, suppress
 from copy import deepcopy
 from enum import Enum
 import json
@@ -357,16 +357,16 @@ def _history_rewind():
         def _read_history(self):
             return self.live
 
-        def _trim_daily_archives(self, standing, kept_display, *, dropped, cut):
+        @contextmanager
+        def _trim_daily_archives(self, standing, kept_display, *, dropped, cut, shortened):
             lines = [prefix, *(json.dumps(row) for row in self.archived), suffix]
             remaining = sum(row["type"] != "summary" for row in kept_display)
             survivors, _ = _filter_archive_lines(lines, standing, dropped=dropped, cut=cut,
                                                  remaining=remaining)
             self.archived = [row for line in survivors if (row := json.loads(line))["type"] == "summary"]
-            return len(lines) - len(survivors)
-
-        def _append_archive_record(self, record):
-            self.archived.append(record)
+            if shortened is not None:
+                self.archived.append(shortened)
+            yield len(lines) - len(survivors)
 
         def _history_meta_for_rewrite(self):
             return {}

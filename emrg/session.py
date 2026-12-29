@@ -713,6 +713,7 @@ def _unlink_extended_history_file(path: Path, io_path: Path) -> None:
 #: The `type` of an archive line that is not a transcript record but a note *about* the
 #: transcript: which records a content removal took out. See `Session.read_transcript`.
 _HISTORY_DROP_TYPE = "history_drop"
+_SESSION_CLEARED_MESSAGE = "[Session cleared]"
 
 #: How many removed-record descriptors a rewind result may carry. A cut of a long
 #: conversation names thousands of them, which is a frame nobody acts on: every client
@@ -1045,16 +1046,19 @@ def _decode_meta(data: bytes, session_id: str) -> dict:
 
 
 @contextmanager
-def _staged_session_file(path: Path, lines: Iterable[str]):
+def _staged_session_file(path: Path, lines: Iterable[str] | Iterable[bytes], *, binary: bool = False):
     staged = None
-    prefix = f".{path.stem}-"
+    # Keep an abandoned archive stage below MAX_PATH even in a 248-unit directory,
+    # so the ordinary session deletion can remove it after an interrupted process.
+    prefix = ".r" if binary else f".{path.stem}-"
     # Keep temporary checkpoint names as short as live history's staging names,
     # including when the final checkpoint still fits the ordinary Win32 limit.
     if os.name == "nt" and path.name == _HISTORY_STATE_FILE:
         prefix = ".history-"
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=prefix, delete=False,
+            mode="wb" if binary else "w", encoding=None if binary else "utf-8",
+            dir=path.parent, prefix=prefix, delete=False,
         ) as stream:
             staged = Path(stream.name)
             stream.writelines(lines)
@@ -1080,6 +1084,19 @@ def _publish_session_file(staged: Path, path: Path, revision: tuple | None, chan
                 raise
         else:
             return
+
+
+def _publish_rewind_archive(path: Path, data: bytes | None, revision: tuple | None) -> tuple | None:
+    changed = "daily archive changed before rewind rewrite"
+    if data is None:
+        if revision != _meta_revision(_meta_stat(path)):
+            raise SessionMetadataError(changed)
+        path.unlink()
+        return None
+    with _staged_session_file(path, (data,), binary=True) as staged:
+        written = _meta_revision(_meta_stat(staged))
+        _publish_session_file(staged, path, revision, changed)
+    return written
 
 
 def _history_revision(path: Path) -> list[int]:
@@ -1709,6 +1726,7 @@ class Session:
         date_str = datetime.now().strftime("%y%m%d")
         return self._history_dir() / f"history_{date_str}.jsonl"
 
+    @_serialize_history
     def migrate_daily_archives(self) -> list[Path]:
         """Move per-day archives written at the top level into ``history/``.
 
@@ -1726,9 +1744,8 @@ class Session:
         try:
             entries = sorted(self._dir.iterdir())
         except OSError as exc:
-            # A directory that cannot be listed leaves the layout as it was. The archive
-            # is still readable where it is, which is the point of not failing an open
-            # over housekeeping.
+            # Opening the session can still use its live history. Archive consumers
+            # check completeness separately before they list or rewrite a transcript.
             logger.warning(
                 "session %s: cannot list %s to migrate archives: %s",
                 self.session_id, self._dir, exc,
@@ -1917,6 +1934,17 @@ class Session:
                         logger.warning("corrupt line in history.jsonl, skipping")
         return records
 
+    def _daily_archive_entries(self) -> list[Path]:
+        root_entries = list(self._dir.iterdir())
+        # A legacy source can still contain a clear marker or a copy of the tail
+        # that a later successful migration would merge back into a trimmed file.
+        if any(_DAILY_ARCHIVE_NAME.fullmatch(entry.name) for entry in root_entries):
+            raise OSError("daily archive migration is incomplete")
+        directory = self._history_dir()
+        if directory not in root_entries:
+            return []
+        return sorted(entry for entry in directory.iterdir() if _DAILY_ARCHIVE_NAME.fullmatch(entry.name))
+
     def _archive_records(self) -> tuple[list[dict], set[str], str, list[dict]]:
         """Every record the per-day archives hold, oldest first, and what was taken out.
 
@@ -1942,41 +1970,22 @@ class Session:
 
         Files are read in name order and rows in their stored order. Migration can
         append older rows with notes that keep their clear boundaries intact.
+        An unavailable day invalidates the whole view: it can contain a drop marker.
         """
         return _collect_archive_history(self._iter_archive_rows())
 
     def _iter_archive_rows(self) -> Iterator[dict]:
-        directory = self._history_dir()
-        try:
-            entries = sorted(directory.iterdir())
-        except OSError as exc:
-            logger.warning(
-                "session %s: cannot list %s for reading: %s",
-                self.session_id, directory, exc,
-            )
-            return
-        for entry in entries:
-            if not _DAILY_ARCHIVE_NAME.match(entry.name):
-                continue
-            # An open is not a read: on a FIFO it waits for a peer that never comes, and
-            # this read runs on the daemon's event loop, so the block is every session at
-            # once. The kind is asked before the open, the way the rest of this module asks
-            # it — `migrate_daily_archives` reads the same directory under the same rule.
+        for entry in self._daily_archive_entries():
             io_path = _daily_archive_io_path(entry)
-            if non_regular_kind(io_path) is not None:
-                continue
-            try:
-                with open(io_path, "rb") as f:
-                    for line in _iter_archive_lines(f):
-                        if (parsed := _archive_row(line)) is not None:
-                            yield parsed
-                        elif line.strip():
-                            logger.warning(
-                                "corrupt line in %s, skipping", entry.name,
-                            )
-            except OSError as exc:
-                logger.warning("cannot read %s: %s", entry.name, exc)
+            _refuse_a_non_regular_subject(entry, io_path=io_path)
+            with _open_snapshot(io_path) as stream:
+                for line in _iter_archive_lines(stream):
+                    if (parsed := _archive_row(line)) is not None:
+                        yield parsed
+                    elif line.strip():
+                        logger.warning("corrupt line in %s, skipping", entry.name)
 
+    @_serialize_history
     def read_transcript(self) -> list[dict]:
         """The conversation as the interface shows it — everything, not only the tail.
 
@@ -2077,7 +2086,9 @@ class Session:
             )
 
     @_serialize_history
-    def rewind_to(self, index: int) -> tuple[list[dict], list[dict]]:
+    def rewind_to(
+        self, index: int, *, report_metadata_error: bool = True,
+    ) -> tuple[list[dict], list[dict]]:
         """Cut the conversation at `index` and make the cut stick on disk.
 
         `index` is a position in the displayed transcript — the sequence `list_history`
@@ -2106,7 +2117,10 @@ class Session:
         the removed region, at which point the archive hands them back.
 
         Returns the new `history.jsonl` and descriptors naming what the screen lost.
-        Raises IndexError for an index the transcript does not have.
+        Raises IndexError for an index the transcript does not have and OSError
+        if the archives or live history cannot be read or rewritten safely.
+        A caller reporting the committed cut can suppress a subsequent metadata
+        error. The published checkpoint still identifies the new counters.
         """
         archived, dropped, cut, summaries = self._archive_records()
         shown = self._compose_transcript(archived, dropped, cut)
@@ -2179,13 +2193,18 @@ class Session:
 
         previous = self._history_meta_for_rewrite()
         standing = [archive_summary] if archive_summary is not None else []
-        left = self._trim_daily_archives(standing, kept, dropped=dropped, cut=cut)
-        changes = self._replace_history(new_history, previous)
-        if shortened_to_archive is not None:
-            # Without a verified original, archive the same bounded context that
-            # survived the cut. A later rewind must not resurrect possible sources.
-            self._append_archive_record(shortened_to_archive)
-        self._save_history_meta(changes)
+        with self._trim_daily_archives(
+            standing, kept, dropped=dropped, cut=cut, shortened=shortened_to_archive,
+        ) as left:
+            changes = self._replace_history(new_history, previous)
+        try:
+            self._save_history_meta(changes)
+        except (OSError, UnicodeError):
+            if report_metadata_error:
+                raise
+            # The live revision already selects the committed counters in the checkpoint.
+            # A retry using an index from the old view could cut the wrong records.
+            logger.warning("session metadata update unavailable after committed rewind")
         logger.info(
             "session %s: rewound to %d — history.jsonl holds %d record(s), "
             "%d record(s) left the archives",
@@ -2286,6 +2305,7 @@ class Session:
         elif not overlaps_notice:
             yield from repeated
 
+    @contextmanager
     def _trim_daily_archives(
         self,
         standing: list[dict],
@@ -2293,8 +2313,9 @@ class Session:
         *,
         dropped: set[str],
         cut: str,
-    ) -> int:
-        """Take a rewind's cut out of the per-day archives. Returns how many left.
+        shortened: dict | None,
+    ) -> Iterator[int]:
+        """Apply the archive cut while publishing live history. Yield the number cut.
 
         What survives is decided by position, not by instant. The records the screen
         keeps are the first `kept_display` visible records of the archive, so the
@@ -2305,56 +2326,64 @@ class Session:
         parse survives too — it is not a record, and it is not this rewrite's to lose.
 
         A day whose lines all survive is not rewritten at all, so a cut made today
-        leaves last month's file with its mtime; the file that holds the cut is written
-        to a temporary beside it and renamed over. A day left with nothing is removed.
+        leaves last month's file with its mtime. Retain the old bytes for rollback
+        until the live replacement succeeds. If the summary has no verified full
+        source, archive the surviving shortened record as part of the same cut.
         """
-        remaining = sum(1 for r in kept_display if r.get("type") != "summary")
-        directory = self._history_dir()
-        try:
-            entries = sorted(directory.iterdir())
-        except OSError as exc:
-            logger.warning(
-                "session %s: cannot list %s to cut the archive: %s",
-                self.session_id, directory, exc,
+        # The synthetic clear status appears only in live history. It cannot consume
+        # an archive position or an extra removed turn would survive re-compaction.
+        remaining = sum(
+            row.get("type") != "summary" and not (
+                cut and row.get("timestamp") == cut and row.get("role") == "system"
+                and row.get("content") == _SESSION_CLEARED_MESSAGE
             )
-            return 0
+            for row in kept_display
+        )
+        append_to, summary_line = None, b""
+        newline = os.linesep.encode("ascii")
+        if shortened is not None:
+            append_to = self._daily_history_path()
+            record = {"timestamp": shortened.get("timestamp", ""), **shortened}
+            summary_line = json.dumps(record, ensure_ascii=False).encode("utf-8") + newline
+
+        changes: list[tuple[Path, bytes | None, bytes | None, tuple | None]] = []
         removed = 0
-        for entry in entries:
-            if not _DAILY_ARCHIVE_NAME.match(entry.name):
-                continue
+        for entry in self._daily_archive_entries():
             io_path = _daily_archive_io_path(entry)
-            if non_regular_kind(io_path) is not None:
-                continue
-            try:
-                with open(io_path, "rb") as f:
-                    lines = list(_iter_archive_lines(f))
-            except OSError as exc:
-                logger.warning("cannot read %s: %s", entry.name, exc)
-                continue
+            revision = _meta_revision(_meta_stat(io_path))
+            if revision is None:
+                raise OSError("daily archive disappeared before rewind rewrite")
+            with _open_snapshot(io_path) as stream:
+                lines = list(_iter_archive_lines(stream))
             survivors, remaining = _filter_archive_lines(
                 lines, standing, dropped=dropped, cut=cut, remaining=remaining,
             )
-            removed += len(lines) - len(survivors)
-            if len(survivors) == len(lines):
-                continue
-            if not survivors:
+            removed_here = len(lines) - len(survivors)
+            removed += removed_here
+            if removed_here or entry == append_to:
+                replacement = b"".join(survivors)
+                if entry == append_to:
+                    if replacement and not replacement.endswith((b"\n", b"\r")):
+                        replacement += newline
+                    replacement += summary_line
+                    append_to = None
+                changes.append((io_path, b"".join(lines), replacement or None, revision))
+        if append_to is not None:
+            changes.append((_prepare_daily_archive(append_to), None, summary_line, None))
+
+        written: list[tuple[Path, bytes | None, tuple | None]] = []
+        try:
+            for path, original, replacement, revision in changes:
+                published = _publish_rewind_archive(path, replacement, revision)
+                written.append((path, original, published))
+            yield removed
+        except (OSError, UnicodeError):
+            for path, original, revision in reversed(written):
                 try:
-                    io_path.unlink()
-                except OSError as exc:
-                    logger.warning("cannot remove %s: %s", entry.name, exc)
-                continue
-            staging = entry.with_name(entry.name + ".cut")
-            io_staging = staging
-            try:
-                io_staging = _daily_archive_io_path(staging)
-                _refuse_a_non_regular_subject(staging, io_path=io_staging)
-                with open(io_staging, "wb") as f:
-                    f.writelines(survivors)
-                io_staging.replace(io_path)
-            except (OSError, NotARegularFile) as exc:
-                logger.warning("cannot rewrite %s: %s", entry.name, exc)
-                io_staging.unlink(missing_ok=True)
-        return removed
+                    _publish_rewind_archive(path, original, revision)
+                except OSError:
+                    logger.error("could not restore a daily archive after a refused rewind")
+            raise
 
     def _input_history_path(self) -> Path:
         """Where the prompts the host typed are kept, per session (issue #2349)."""
@@ -2529,7 +2558,10 @@ class Session:
                     # The next truncation replaces the legacy notice that can
                     # prove the first cut. Resolve its source while it still can.
                     if archive_summaries is None:
-                        archive_summaries = self._archive_records()[3]
+                        try:
+                            archive_summaries = self._archive_records()[3]
+                        except OSError:
+                            archive_summaries = []
                     source = self._summary_for_archive(record, archive_summaries)
                     shortened["untrimmed_summary_digest"] = _record_digest(source) if source is not record else ""
                 record = shortened
@@ -2885,7 +2917,7 @@ class Session:
             "timestamp": now,
             "type": "message",
             "role": "system",
-            "content": "[Session cleared]",
+            "content": _SESSION_CLEARED_MESSAGE,
         }
         # Everything written before this instant leaves the view, and the archive still
         # holds it — the records a compaction had already summarized away included, which

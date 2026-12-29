@@ -2278,8 +2278,17 @@ class EmrgServer:
                 # before every handler, so each message type that can name a session is covered by
                 # construction — a list of types would be a list to keep in step with the dispatch
                 # below, and the one it forgot would fail silently.
-                if hasattr(self, "_desktop_admit") and not await self._desktop_admit(data, ws):
-                    continue
+                if hasattr(self, "_desktop_admit"):
+                    try:
+                        if not await self._desktop_admit(data, ws):
+                            continue
+                    except (OSError, UnicodeError):
+                        if data.get("type") != "list_history":
+                            raise
+                        # Desktop admission may read the archive to recover a pending
+                        # review. An incomplete transcript must leave that receipt pending.
+                        await self._send_history_unavailable(ws, data.get("session_id", ""))
+                        continue
                 _remote = _relay_split_remote(str(data.get("session_id") or ""))
                 if _remote is not None and self._relay is not None:
                     await self._relay.carry(ws, _remote[0], _remote[1], data)
@@ -2799,6 +2808,13 @@ class EmrgServer:
         except (inbox_store.InboxUnwritable, inbox_store.InboxNotRegular, OSError):
             logger.warning("inbox: could not remove %s", request_id, exc_info=True)
             return False
+
+    async def _send_history_unavailable(self, ws, session_id: str) -> None:
+        await self._send(ws, {
+            "type": "history_list",
+            "session_id": session_id,
+            "error": "Could not read the session history. Reopen the session and try again.",
+        })
 
     async def _send(self, ws, data: dict) -> bool:
         """Send a JSON message to the client.
@@ -4977,14 +4993,18 @@ class EmrgServer:
                     "error": "list_history requires session_id and cwd",
                 })
                 return
-            session = self._get_or_create_session(session_id, Path(cwd))
             # The transcript, not the compactor's view of it (issue #3283): a client
             # paging back wants what the conversation said, and `history.jsonl` keeps
             # only the summary plus a short tail once a compaction has run. Both modes
             # below read this list, so both reach past the compaction point, and
             # `record_index` stays an absolute position in the same sequence for each
             # of them.
-            records = session.read_transcript()
+            try:
+                session = self._get_or_create_session(session_id, Path(cwd))
+                records = session.read_transcript()
+            except (OSError, UnicodeError):
+                await self._send_history_unavailable(ws, session_id)
+                return
             # ── records mode (rant 2026-09-20T18:58:44) ──────────────────
             # A client replaying a session must show what the live stream
             # showed, so the answer has to be the same material: every message
@@ -5217,7 +5237,6 @@ class EmrgServer:
                     "error": "rewind_session requires session_id, cwd, and record_index",
                 })
                 return
-            session = self._get_or_create_session(session_id, Path(cwd))
             # The rewind point is a position in the sequence `list_history` handed the
             # client (#3283), so a point picked off the displayed transcript is the one
             # cut here. The cut itself belongs to the session: what `history.jsonl` must
@@ -5225,9 +5244,17 @@ class EmrgServer:
             # the records it does not cover — and writing the display back instead is
             # what handed a compaction a transcript it had already summarized away.
             try:
-                truncated, removed = session.rewind_to(record_index)
+                session = self._get_or_create_session(session_id, Path(cwd))
+                truncated, removed = session.rewind_to(record_index, report_metadata_error=False)
             except IndexError as exc:
                 await self._send(ws, {"type": "rewind_result", "error": str(exc)})
+                return
+            except (OSError, UnicodeError):
+                await self._send(ws, {
+                    "type": "rewind_result",
+                    "session_id": session_id,
+                    "error": "Could not rewind the session. Reopen the session and try again.",
+                })
                 return
             # What the cut removed, not only how much (#2351, item 2). A count alone
             # let the requesting client drop its last N rows and nothing else: a

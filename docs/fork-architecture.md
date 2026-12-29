@@ -299,6 +299,14 @@ to cover receipt admission, queue delivery and access ceilings.
 Отдельный тест на синтетических файлах проверяет два отката, промежуточную компактацию
 и повторное открытие сеанса. Восстановление метаданных по-прежнему не читает архивы.
 
+Неполный перенос или недоступный дневной архив приводит к отказу `list_history`
+и `rewind_session` с общей ошибкой. В настольном клиенте отказ чтения сохраняет
+незавершённое локальное ревью для следующей попытки. При отказе до публикации
+живой истории перемотка восстанавливает предыдущие дневные файлы в работающем
+процессе. Сокращённая сводка без доказанного источника записывается вместе с
+изменениями архива. Встроенный `history_rewind` использует тот же вызов с архивом
+в памяти. Блокировки дисковых файлов проверяются отдельно. [Гарантии восстановления](metadata-recovery.md#перемотка-старых-архивов).
+
 `stream_replay` executes the `LlmClient.chat_stream` method with a bounded in-memory
 SSE source and fixture-local backoff and log sinks. A second request after text or a
 tool fragment followed by EOF is a regression. The controls allow a retry after an
