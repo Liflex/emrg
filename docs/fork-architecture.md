@@ -104,6 +104,14 @@ When the user selects read-only, the renderer must establish that choice as
 the effective sandbox before sending. This applies to the first message of a
 new chat as well. See [starting a chat](chat-start.md).
 
+Reloading the Liflex renderer can reuse open daemon connections without another
+`resume_result`. For the active chat, the renderer reads that project's existing
+session listing and matches the exact chat ID. Live `resume_result` and
+`sandbox_set` reports take precedence. While the listing is pending, the mode
+buttons have no selected tier and an ordinary send leaves the tier to the
+daemon. Restoring a mode never sends `set_sandbox`. Explicit choices still wait
+for daemon confirmation.
+
 ### Явная очистка чата
 
 `Session.clear` записывает отметку `history_drop` под блокировкой записи истории

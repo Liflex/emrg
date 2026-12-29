@@ -3,6 +3,7 @@ import { useI18n } from "../lib/i18n";
 import { logLine } from "../lib/log";
 import { useSnapshotStore } from "../hooks/useSnapshotStore";
 import { useDaemonBridge } from "./DaemonBridgeProvider";
+import { resumeSandboxMode } from "../lib/daemonBridge";
 import { createProdMarkdownRenderer } from "../lib/vendorMarkdown";
 import { dialogReducer, initialDialogState } from "../lib/dialog";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -482,6 +483,36 @@ export function Shell() {
     });
   }, []);
   const activeSessionEntry = appState.openSessions.find((o) => o.sid === activeSid);
+  const sandboxProject = window.liflex ? activeSessionEntry?.projectPath : null;
+  const liveSandbox = activeSid ? appState.sandboxBySid[activeSid] : undefined;
+  const [listedSandbox, setListedSandbox] = useState<{
+    sid: string;
+    projectPath: string;
+    mode: string | null;
+  } | null>(null);
+  const listedForActive = listedSandbox?.sid === activeSid && listedSandbox.projectPath === sandboxProject
+    ? listedSandbox
+    : null;
+  const sandboxUnknown = Boolean(sandboxProject && !liveSandbox && !listedForActive);
+
+  // Reloading the renderer leaves the main process's open connections in place.
+  // A reused connection does not replay resume_result. Read the project's existing
+  // session listing, and let live daemon frames take precedence over that read.
+  useEffect(() => {
+    if (!activeSid || !sandboxProject || liveSandbox) return;
+    const b = wsBridge();
+    if (!b?.listAgentSessions) return;
+    let active = true;
+    void b.listAgentSessions({ projectPath: sandboxProject }).then(({ sessions }) => {
+      if (!active) return;
+      const row = sessions?.find((session) => session.session_id === activeSid);
+      setListedSandbox({ sid: activeSid, projectPath: sandboxProject, mode: resumeSandboxMode(row) });
+    }).catch(() => {
+      // Until the daemon answers, render no selected tier for this open chat.
+    });
+    return () => { active = false; };
+  }, [activeSid, sandboxProject, liveSandbox]);
+
   const activeKnown = appState.sessions.find((s) => s.session_id === activeSid);
   const activeAgent = activeSessionEntry?.projectName || "";
   // The band shows the session's name (issue #3089). `resolveEntryTitle` is the one rule
@@ -1894,12 +1925,8 @@ export function Shell() {
                 sid={activeSid}
                 busy={busy}
                 onCommand={handleCommand}
-                // The session's sandbox tier, as the daemon reported it (rant
-                // 2026-09-30T09:30:16, GUI half): `sandbox_set` for a change made
-                // anywhere, `resume_result.meta.sandbox` for the session this client
-                // just opened. `null` = the daemon has not said, and the chip shows
-                // its own default rather than pretending to know.
-                sandbox={activeSid ? (appState.sandboxBySid[activeSid] ?? null) : null}
+                sandbox={liveSandbox ?? listedForActive?.mode ?? null}
+                sandboxUnknown={sandboxUnknown}
                 onSandboxChange={changeSandbox}
                 sandboxStatus={sandboxStatus === "confirmed" ? undefined : sandboxStatus}
                 onPrepareSend={window.liflex ? prepareSandboxSend : undefined}
