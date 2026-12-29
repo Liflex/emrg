@@ -75,11 +75,14 @@ def atomic_write_bytes(
     mode: int = 0o600,
     prefix: str = ".atomic_",
     suffix: str = ".tmp",
+    raise_on_error: bool = False,
 ) -> None:
     """Atomically write a text blob to target with explicit permissions.
 
     Writes to a temp file in the same directory, then chmod + os.replace()
     to atomically swap. On error, the temp file is cleaned up.
+    Set ``raise_on_error`` to propagate I/O errors after cleanup
+    instead of logging and returning.
 
     Used for the daemon auth token file (``emrgd.token``) where mode 0o600
     is required (token must not leak to other local users).
@@ -96,10 +99,12 @@ def atomic_write_bytes(
         os.chmod(tmp_path, mode)
         os.replace(tmp_path, target)
     except OSError:
-        logger.warning(
-            "atomic_write_bytes: write failed for %s", target, exc_info=True
-        )
         try:
             os.unlink(tmp_path)
         except OSError:
             pass
+        if raise_on_error:
+            raise
+        logger.warning(
+            "atomic_write_bytes: write failed for %s", target, exc_info=True
+        )
