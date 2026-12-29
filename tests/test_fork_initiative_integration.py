@@ -14,7 +14,7 @@ from emrg.fork.bundles import verify_bundle
 from emrg.fork.initiative_cases import NOTES
 from emrg.fork.instance import Runtime
 from emrg.fork.investigate import Trial
-from emrg.fork.native import ProjectTool, _read_episode, _workspace
+from emrg.fork.native import ProjectTool, _ReadEpisode, _read_episode, _workspace
 from emrg.fork.owner import Chat, turn
 from emrg.fork.routes import Route
 from emrg.fork.trees import git
@@ -352,7 +352,7 @@ def test_native_successful_episodes_start_dependency_research(stand, monkeypatch
 
     async def read_episode(paths):
         owner = turn.set(Chat("fixture", workspace, "synthetic", {}, request_id=uuid4().hex))
-        episode = _read_episode.set((uuid4().hex, {}))
+        episode = _read_episode.set(_ReadEpisode(uuid4().hex, runtime.initiative_runtime.observation_epoch))
         selected = _workspace.set((workspace, workspace / "profile", workspace))
         try:
             for name in paths:
