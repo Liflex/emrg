@@ -407,7 +407,9 @@ def test_healthy_queue_check_does_not_log_synthetic_lock(caplog):
     assert "Could not remove discarded inbox rows" not in caplog.text
 
 
-@pytest.mark.parametrize("defect", ["redelivery", "mixed_sandbox", "ignored_downgrade", "lost_drop"])
+@pytest.mark.parametrize("defect", [
+    "redelivery", "mixed_sandbox", "ignored_downgrade", "lost_drop", "count_hidden_row",
+])
 def test_check_replay_detects_broken_queue_guard(monkeypatch, defect):
     assert asyncio.run(turn_checks.check_replay())
     if defect == "redelivery":
@@ -424,6 +426,9 @@ def test_check_replay_detects_broken_queue_guard(monkeypatch, defect):
         monkeypatch.setattr(native.DesktopServer, "_separate_turn", ignore_sandbox)
     elif defect == "ignored_downgrade":
         monkeypatch.setattr(native.DesktopServer, "_restrict_ordinary_turns", lambda *args: None)
+    elif defect == "count_hidden_row":
+        partition = inbox._partition_touched
+        monkeypatch.setattr(inbox, "_partition_touched", lambda pairs, _: partition(pairs, None))
     else:
         monkeypatch.setattr(native.DesktopServer, "_drop_touched", EmrgServer._drop_touched)
     assert not asyncio.run(turn_checks.check_replay())
@@ -842,30 +847,91 @@ def test_cancelled_waiting_request_cannot_replay_after_drop_failure(desktop, mon
     asyncio.run(exercise())
 
 
-def test_sqlite_admission_failure_reports_retryable_rejection(desktop, monkeypatch):
+@pytest.mark.parametrize("busy", [False, True])
+def test_sqlite_admission_failure_reports_retryable_rejection(desktop, monkeypatch, busy):
     calls = []
+    entered, release = asyncio.Event(), asyncio.Event()
 
     async def respond(_):
         calls.append("provider")
+        if busy and len(calls) == 1:
+            entered.set()
+            await release.wait()
         return event("synthetic answer")
 
     session, _ = stand(desktop, monkeypatch, respond)
 
     async def exercise():
         db = desktop.runtime.db
-        db.execute("""CREATE TRIGGER reject_test BEFORE INSERT ON ordinary_turn_receipts
-                       BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
-        async with connection(desktop) as ui:
-            submit(ui, session, "first", "SYNTH_FIRST", tools=[])
-            frame = await receipt(ui, "first", "admission_failed")
-            assert frame["error"] and not calls
-            assert desktop._inbox_queue(session) == []
-            assert not desktop._turn_receipts.live
-        db.execute("DROP TRIGGER reject_test")
-        db.commit()
+        async with connection(desktop) as ui, connection(desktop) as observer:
+            try:
+                if busy:
+                    submit(ui, session, "active", "SYNTH_ACTIVE", tools=[])
+                    await asyncio.wait_for(entered.wait(), 2)
+                observer.incoming.put_nowait(dict(type="resume_session", session_id=session.session_id,
+                                                  cwd=str(session.cwd)))
+                await observer.wait_frame(type="resume_result")
+                db.execute("""CREATE TRIGGER reject_test BEFORE INSERT ON ordinary_turn_receipts
+                               BEGIN SELECT RAISE(ABORT, 'synthetic'); END""")
+                submit(ui, session, "first", "SYNTH_FIRST", tools=[])
+                frame = await receipt(ui, "first", "admission_failed")
+                assert frame["type"] == "task_rejected" and frame["error"]
+                assert frame["session_id"] == session.session_id
+                assert len(calls) == int(busy)
+                assert desktop._inbox_queue(session) == []
+                assert desktop._turn_receipts.outcome(
+                    receipt_scope(session.dir_path.resolve()), "first") is None
+                assert not any(f.get("request_id") == "first" for f in observer.frames)
+                assert bool(desktop._session_busy.get(session.session_id)) == busy
+                db.execute("DROP TRIGGER reject_test")
+                db.commit()
+                if busy:
+                    release.set()
+                    assert await completed(ui, session, "active") == "synthetic answer"
+            finally:
+                release.set()
         async with reopen(desktop, monkeypatch) as server, connection(server) as ui:
             submit(ui, session, "first", "SYNTH_FIRST", tools=[])
             await completed(ui, session, "first")
-            assert calls == ["provider"]
+            assert calls == ["provider"] * (1 + busy)
 
     asyncio.run(exercise())
+
+
+def test_combined_request_receives_own_terminal_without_retry(desktop, monkeypatch):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        calls.append(json.loads(request.content)["messages"])
+        if len(calls) == 1:
+            entered.set()
+            await release.wait()
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+
+    async def exercise():
+        async with connection(desktop) as ui, connection(desktop) as observer:
+            try:
+                submit(ui, session, "root", "SYNTH_LEADING", tools=[])
+                await asyncio.wait_for(entered.wait(), 2)
+                observer.incoming.put_nowait(dict(type="resume_session", session_id=session.session_id,
+                                                  cwd=str(session.cwd)))
+                await observer.wait_frame(type="resume_result")
+                submit(ui, session, "absorbed", "SYNTH_ABSORBED", tools=[])
+                await ui.wait_frame(lambda f: any(row["request_id"] == "absorbed"
+                                                  for row in f.get("queue", [])), type="inbox")
+                release.set()
+                assert await completed(ui, session, "root") == "synthetic answer"
+                assert len(calls) == 2 and "SYNTH_ABSORBED" in json.dumps(calls[-1])
+                done, = [frame for frame in ui.frames
+                         if frame.get("done") and frame.get("request_id") == "absorbed"]
+                assert done["request_outcome"] == "completed" and done["content"] == ""
+                assert not any(f.get("done") and f.get("request_id") == "absorbed"
+                               for f in observer.frames)
+            finally:
+                release.set()
+
+    asyncio.run(exercise())
+    assert len(calls) == 2 and "SYNTH_ABSORBED" in json.dumps(calls[-1])

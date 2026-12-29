@@ -118,25 +118,32 @@ def read_rows(path: Path) -> list[dict]:
     return [record for record, _ in _parse_lines(_read_raw(path)) if record is not None]
 
 
-def append_row(path: Path, row: dict) -> bool:
-    """Append one row; ``False`` when a row with that ``request_id`` is already there."""
+def append_row(path: Path, row: dict, *, wake: bool = False) -> bool:
+    """Append once per request ID. When waking, mark the queue in the same write."""
     pairs = _parse_lines(_read_raw(path, for_update=True))
     rid = row.get("request_id")
-    if any(record is not None and record.get("request_id") == rid for record, _ in pairs):
-        return False
-    pairs.append((dict(row), ""))
-    _write(path, pairs)
-    return True
+    appended = all(record is None or record["request_id"] != rid for record, _ in pairs)
+    if appended:
+        pairs.append((dict(row), ""))
+    marked = _mark_touched(pairs) if wake else 0
+    if appended or marked:
+        _write(path, pairs)
+    return appended
 
 
-def mark_all_touched(path: Path) -> int:
-    """Set the ``touched`` flag on every row; answers how many rows were there."""
-    pairs = _parse_lines(_read_raw(path, for_update=True))
+def _mark_touched(pairs: list[tuple[Optional[dict], str]]) -> int:
     count = 0
     for record, _ in pairs:
         if record is not None:
             record["touched"] = True
             count += 1
+    return count
+
+
+def mark_all_touched(path: Path) -> int:
+    """Set the ``touched`` flag on every row; answers how many rows were there."""
+    pairs = _parse_lines(_read_raw(path, for_update=True))
+    count = _mark_touched(pairs)
     if count:
         _write(path, pairs)
     return count
@@ -161,14 +168,25 @@ def remove_row(path: Path, request_id: str, *, sender: Optional[str] = None) -> 
     return removed
 
 
-def drop_touched(path: Path) -> int:
-    """Delete every touched row; answers how many went."""
+def drop_touched(path: Path, *, count_request_ids: set[str] | None = None) -> int:
+    """Delete every touched row, optionally counting only the specified requests."""
     pairs = _parse_lines(_read_raw(path, for_update=True))
-    kept = [(record, raw) for record, raw in pairs if not (record is not None and record.get("touched"))]
-    dropped = sum(1 for record, _ in pairs if record is not None and record.get("touched"))
-    if dropped:
+    kept, dropped = _partition_touched(pairs, count_request_ids)
+    if len(kept) != len(pairs):
         _write(path, kept)
     return dropped
+
+
+def _partition_touched(pairs, count_request_ids):
+    kept = []
+    dropped = 0
+    for record, raw in pairs:
+        if record is not None and record.get("touched"):
+            if count_request_ids is None or record["request_id"] in count_request_ids:
+                dropped += 1
+        else:
+            kept.append((record, raw))
+    return kept, dropped
 
 
 def clear_rows(path: Path) -> int:

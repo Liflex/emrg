@@ -2473,7 +2473,7 @@ class EmrgServer:
                     if offer.get("appended") and data.get("input_history", True):
                         try:
                             session.append_input_history(req.prompt)
-                        except OSError:
+                        except (OSError, UnicodeError):
                             # Recall is optional once the inbox durably owns the request.
                             logger.warning("Could not save input recall for admitted task")
                         self._remember_owner_connection(session, offer["request_id"], ws)
@@ -2687,8 +2687,8 @@ class EmrgServer:
     ) -> dict:
         """The one place a letter enters an inbox — and, when waking, may start a turn.
 
-        Synchronous from start to finish: append (one row per ``request_id``), then —
-        when waking — mark every row and pick the oldest marked one. A busy session
+        Synchronous from start to finish: append one row per ``request_id`` and, when
+        waking, mark every row in the same write. Pick the oldest marked one. A busy session
         keeps the mark and the caller broadcasts the queue; an idle one gets the row
         back and starts a turn on it with `_start_turn`.
         """
@@ -2710,11 +2710,8 @@ class EmrgServer:
             row["owner_input"] = True
             if private_queue:
                 row["private_queue"] = True
-        appended = inbox_store.append_row(path, row)
-        if not wake:
-            return {"request_id": rid, "row": None, "queued": True, "appended": appended}
-        inbox_store.mark_all_touched(path)
-        if self._session_busy.get(session.session_id):
+        appended = inbox_store.append_row(path, row, wake=wake)
+        if not wake or self._session_busy.get(session.session_id):
             return {"request_id": rid, "row": None, "queued": True, "appended": appended}
         return {
             "request_id": rid,
@@ -2731,7 +2728,11 @@ class EmrgServer:
                 if row.get("touched")]
 
     def _drop_touched(self, session: Session) -> int:
-        return inbox_store.drop_touched(inbox_store.inbox_path(session._dir))
+        return self._rewrite_touched_inbox(session)
+
+    def _rewrite_touched_inbox(self, session: Session, *, count_request_ids: set[str] | None = None) -> int:
+        return inbox_store.drop_touched(inbox_store.inbox_path(session._dir),
+                                        count_request_ids=count_request_ids)
 
     def _req_from_row(self, session: Session, row: dict) -> TaskRequest:
         """The request a row becomes when delivered: the tier is resolved here."""
@@ -5198,7 +5199,15 @@ class EmrgServer:
                 })
                 return
             session = self._get_or_create_session(session_id, Path(cwd))
-            records = session.read_input_history()
+            try:
+                records = session.read_input_history()
+            except (OSError, UnicodeError):
+                logger.warning("Could not read input recall")
+                await self._send(ws, {
+                    "type": "input_history", "session_id": session_id,
+                    "error": "Could not read input recall",
+                })
+                return
             try:
                 limit = msg.get("limit")
                 limit = int(limit) if limit is not None else None

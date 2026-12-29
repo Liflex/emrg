@@ -64,8 +64,45 @@ def last_prompt(request):
     return re.findall(r"\bINBOX_[A-Z]+\b", json.dumps(body["messages"]))[-1]
 
 
+def test_host_wake_uses_one_inbox_write(desktop, monkeypatch):
+    session = desktop._get_or_create_session("atomic-wake", desktop.runtime.repo)
+    path = inbox.inbox_path(session.dir_path)
+    inbox.append_row(path, dict(request_id="earlier", prompt="synthetic", touched=False))
+    commits = []
+    write = inbox.atomic_write_bytes
+
+    def observe(data, target, **kwargs):
+        if target == path:
+            commits.append(data)
+        return write(data, target, **kwargs)
+
+    monkeypatch.setattr(inbox, "atomic_write_bytes", observe)
+    offer = desktop._inbox_offer(session, request_id="later", prompt="synthetic",
+                                 **desktop._inbox_row_addresses(session), host_input=True, wake=True)
+    assert offer["row"]["request_id"] == "earlier"
+    assert len(commits) == 1
+    assert [(row["request_id"], row["touched"]) for row in inbox.read_rows(path)] == [
+        ("earlier", True), ("later", True),
+    ]
+
+
+def test_inbox_view_hides_rows_after_delivery_even_when_removal_failed(desktop):
+    session = desktop._get_or_create_session("already-delivered", desktop.runtime.repo)
+    scope = receipt_scope(session.dir_path.resolve())
+    path = inbox.inbox_path(session.dir_path)
+    assert desktop._turn_receipts.reserve(scope, "delivered") is None
+    assert inbox.append_row(path, dict(request_id="delivered", prompt="synthetic", touched=True))
+    assert [row["request_id"] for row in desktop._inbox_queue(session)] == ["delivered"]
+    assert desktop._turn_receipts.claim_delivery(scope, "delivered")
+    assert desktop._inbox_queue(session) == []
+    desktop._turn_receipts.finish(scope, ("delivered",), "completed")
+    assert desktop._inbox_queue(session) == []
+    assert [row["request_id"] for row in inbox.read_rows(path)] == ["delivered"]
+
+
 @pytest.mark.parametrize("same_chat, fault", [
     (False, "lock"), (True, "lock"), (False, "disk-full"),
+    (False, "torn-utf8"), (True, "torn-utf8"),
 ])
 def test_recall_write_failure_does_not_interrupt_admitted_tasks(
         desktop, monkeypatch, tmp_path, caplog, same_chat, fault):
@@ -94,6 +131,11 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
                 if not same_chat:
                     await watch(observer, active)
                 before = target.read_input_history()
+                recall_path = target._input_history_path()
+                valid_recall = recall_path.read_bytes()
+                broken_recall = valid_recall + b"\xe2\x82"
+                if fault == "torn-utf8":
+                    recall_path.write_bytes(broken_recall)
                 with monkeypatch.context() as patch:
                     if fault == "disk-full":
                         patch.setattr(session_module, "_replace_input_history", saves_no_space)
@@ -110,6 +152,16 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
                                        for row in desktop._inbox_queue(target))
                         else:
                             assert await completed(ui, target, "affected") == "synthetic answer"
+                if fault == "torn-utf8":
+                    assert recall_path.read_bytes() == broken_recall
+                    ui.incoming.put_nowait(dict(type="list_input_history", session_id=target.session_id,
+                                                cwd=str(target.cwd)))
+                    unavailable = await ui.wait_frame(type="input_history")
+                    assert unavailable["session_id"] == target.session_id
+                    assert unavailable["error"] and "entries" not in unavailable
+                    assert str(recall_path) not in unavailable["error"]
+                    await ping(ui)
+                    recall_path.write_bytes(valid_recall)
                 assert target.read_input_history() == before
                 release.set()
                 await completed(ui if same_chat else observer, active, "active")
@@ -121,6 +173,10 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
                 assert [row["text"] for row in target.read_input_history()] == [
                     *[row["text"] for row in before], "INBOX_HEALTHY",
                 ]
+                ui.incoming.put_nowait(dict(type="list_input_history", session_id=target.session_id,
+                                            cwd=str(target.cwd)))
+                listed = await ui.wait_frame(type="input_history")
+                assert listed["entries"][-1]["text"] == "INBOX_HEALTHY"
                 assert not desktop._turn_receipts.live
             finally:
                 release.set()
@@ -134,7 +190,8 @@ def test_recall_write_failure_does_not_interrupt_admitted_tasks(
 
 
 @pytest.mark.parametrize("same_chat, fault", [
-    (False, "lock"), (True, "lock"), (True, "disk-full"), (True, "after-append"),
+    (False, "lock"), (True, "lock"), (True, "disk-full"),
+    (False, "after-append"), (True, "after-append"),
 ])
 def test_inbox_write_failure_has_one_scoped_terminal_and_keeps_other_work(
         desktop, monkeypatch, tmp_path, caplog, same_chat, fault):
@@ -175,7 +232,13 @@ def test_inbox_write_failure_has_one_scoped_terminal_and_keeps_other_work(
                     if fault == "disk-full":
                         patch.setattr(inbox, "atomic_write_bytes", saves_no_space)
                     if fault == "after-append":
-                        patch.setattr(inbox, "mark_all_touched", saves_no_space)
+                        append = inbox.append_row
+
+                        def legacy_write(target, row, **_kwargs):
+                            append(target, row)
+                            saves_no_space()
+
+                        patch.setattr(inbox, "append_row", legacy_write)
                     hold = (deny_windows_replace(path) if fault == "lock"
                             else nullcontext())
                     with hold:
@@ -206,6 +269,10 @@ def test_inbox_write_failure_has_one_scoped_terminal_and_keeps_other_work(
                 await completed(ui if same_chat else observer, active, "queued")
                 submit(ui, target, "healthy", "INBOX_HEALTHY", tools=[])
                 assert await completed(ui, target, "healthy") == "synthetic answer"
+                await ping(ui)
+                await ping(observer)
+                assert not any(f.get("dropped") for f in ui.frames + observer.frames)
+                assert not any(row["request_id"] == "rejected" for row in inbox.read_rows(path))
                 assert target.read_input_history()[-1]["text"] == "INBOX_HEALTHY"
                 assert not desktop._turn_receipts.live
                 assert len(rejected_frames(ui)) == 2 and not rejected_frames(observer)
@@ -217,9 +284,65 @@ def test_inbox_write_failure_has_one_scoped_terminal_and_keeps_other_work(
             await receipt(ui, "rejected", "interrupted")
             submit(ui, target, "restart", "INBOX_RESTART", tools=[])
             assert await completed(ui, target, "restart") == "synthetic answer"
+            await ping(ui)
+            assert not any(f.get("dropped") for f in ui.frames)
 
     asyncio.run(exercise())
     assert calls == ["INBOX_ACTIVE", "INBOX_QUEUED", "INBOX_HEALTHY", "INBOX_RESTART"]
     assert "INBOX_REJECTED" not in caplog.text
     assert "synthetic/private/path" not in caplog.text
     assert str(path) not in caplog.text
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_reopened_inbox_discards_legacy_rejection_without_counting_it(
+        desktop, monkeypatch, cancel):
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def respond(request):
+        calls.append(last_prompt(request))
+        if calls[-1] == "INBOX_ACTIVE":
+            entered.set()
+            await release.wait()
+        return event("synthetic answer")
+
+    session, _ = stand(desktop, monkeypatch, respond)
+    path = inbox.inbox_path(session.dir_path)
+    scope = receipt_scope(session.dir_path.resolve())
+    assert desktop._turn_receipts.reserve(scope, "legacy-rejected") is None
+    assert inbox.append_row(path, dict(request_id="legacy-rejected", prompt="INBOX_REJECTED",
+                                      touched=False))
+    desktop._turn_receipts.finish(scope, ("legacy-rejected",), "interrupted")
+
+    async def exercise():
+        async with reopen(desktop, monkeypatch) as server:
+            async with connection(server) as ui, connection(server) as observer:
+                try:
+                    await watch(observer, session)
+                    submit(ui, session, "active", "INBOX_ACTIVE", tools=[])
+                    await asyncio.wait_for(entered.wait(), 2)
+                    if cancel:
+                        submit(ui, session, "waiting", "INBOX_WAITING", tools=["read"])
+                        await observer.wait_frame(lambda f: bool(f.get("queue")), type="inbox")
+                        ui.incoming.put_nowait(dict(type="cancel", session_id=session.session_id))
+                        await ui.wait_frame(type="turn_end", session_id=session.session_id)
+                        for socket in (ui, observer):
+                            dropped = await socket.wait_frame(lambda f: "dropped" in f, type="inbox")
+                            assert dropped["dropped"] == 1 and dropped["queue"] == []
+                    else:
+                        release.set()
+                        assert await completed(ui, session, "active") == "synthetic answer"
+                        await ping(ui)
+                        await ping(observer)
+                        assert not any(f.get("dropped") for f in ui.frames + observer.frames)
+                    assert inbox.read_rows(path) == []
+                    submit(ui, session, "legacy-rejected", "INBOX_RETRY", tools=[])
+                    await receipt(ui, "legacy-rejected", "interrupted")
+                    submit(ui, session, "healthy", "INBOX_HEALTHY", tools=[])
+                    assert await completed(ui, session, "healthy") == "synthetic answer"
+                finally:
+                    release.set()
+
+    asyncio.run(exercise())
+    assert calls == ["INBOX_ACTIVE", "INBOX_HEALTHY"]
