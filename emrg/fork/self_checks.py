@@ -41,6 +41,7 @@ class _SessionSettingsCase(Enum):
     PRESERVE = "preserve"
     RESET = "reset"
     STALE_COUNT = "stale_count"
+    CLEAR_READ = "clear_read"
 
 
 class _HistoryRewindCase(Enum):
@@ -290,6 +291,56 @@ def _session_settings():
     session.set_sandbox_withheld([])
     del expected["sandbox_withheld"]
     return True if session.saved == expected else _SessionSettingsCase.RESET
+
+
+async def _session_settings_clear_read():
+    # The clear_session answer when the session metadata cannot be read: the client
+    # still gets one failing clear_result, and the storage sink sees one observation.
+    from emrg.server.daemon import EmrgServer
+    from emrg.session import SessionMetadataError
+
+    marker = "synthetic metadata unreadable"
+    cwd, session_id, epoch = "Z:\\synthetic-clear", "synthetic", 4
+
+    class MemoryServer:
+        def __init__(self):
+            self.frames = []
+            self.observations = []
+            self.opened = []
+
+        def _get_or_create_session(self, requested_id, requested_cwd):
+            self.opened.append((requested_id, str(requested_cwd)))
+            raise SessionMetadataError(marker)
+
+        async def _send(self, _ws, frame):
+            self.frames.append(frame)
+            return True
+
+        def _observe_storage_error(self, operation, observed_epoch):
+            self.observations.append((operation, observed_epoch))
+
+        _refuse_an_unsafe_session_id = EmrgServer._refuse_an_unsafe_session_id
+
+    server = MemoryServer()
+    escaped = False
+    try:
+        await EmrgServer._process_message(
+            server, {"type": "clear_session", "session_id": session_id, "cwd": cwd},
+            None, storage_epoch=epoch,
+        )
+    except SessionMetadataError:
+        escaped = True
+    if escaped or server.opened != [(session_id, cwd)]:
+        return _SessionSettingsCase.CLEAR_READ
+    results = [frame for frame in server.frames if frame.get("type") == "clear_result"]
+    if (len(server.frames) != 1 or len(results) != 1
+            or results[0].get("ok") is not False
+            or results[0].get("session_id") != session_id
+            or not results[0].get("error")
+            or marker in results[0]["error"]
+            or server.observations != [("history_clear", epoch)]):
+        return _SessionSettingsCase.CLEAR_READ
+    return True
 
 
 def _history_rewind():
@@ -559,6 +610,8 @@ async def _evaluate_with_case(check):
             result = await (check_cancel() if check == "cancel_scope" else check_replay())
         elif check == "session_settings":
             result = _session_settings()
+            if result is True:
+                result = await _session_settings_clear_read()
         elif check == "history_rewind":
             result = _history_rewind()
         elif check == "stream_replay":

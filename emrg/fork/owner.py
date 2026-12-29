@@ -124,6 +124,16 @@ _SESSION_SETTINGS_FINDINGS = {
         expected="The saved message count remains 9 when a session cached at 0 updates its depth.",
         verify="Trace Session.set_depth(1) and check where Session._save_meta_with_title reads the persisted count.",
     ),
+    _SessionSettingsCase.CLEAR_READ.value: dict(
+        paths=("emrg/server/daemon.py", "emrg/fork/self_checks.py", "tests/test_fork_self_checks.py"),
+        source="EmrgServer._process_message", line=4930,
+        expected=("When the session metadata cannot be read, clear_session answers exactly one clear_result "
+                  "with ok False and a useful error without raw exception text, and records one history_clear "
+                  "storage observation for the message's storage epoch."),
+        verify=("In the CLEAR_READ fixture, EmrgServer._process_message runs with a fake self whose "
+                "_get_or_create_session raises SessionMetadataError; compare the captured frames and the "
+                "observation sink in tests/test_fork_self_checks.py."),
+    ),
 }
 _HISTORY_REWIND_FINDINGS = {
     _HistoryRewindCase.ARCHIVE_CLEAR_ORDER.value: dict(

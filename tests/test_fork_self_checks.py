@@ -1,6 +1,7 @@
 import asyncio
 from importlib.util import find_spec
 import inspect
+from pathlib import Path
 import re
 import sys
 from textwrap import dedent
@@ -371,3 +372,59 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     observations.configure(tmp_path, "off", 103)
     assert not emit(known, now=104, generation=2)
     assert observations.recent(tmp_path) == []
+
+
+def _clear_read_fake(exc):
+    from emrg.server.daemon import EmrgServer
+
+    class MemoryServer:
+        def __init__(self):
+            self.frames = []
+            self.observations = []
+            self.opened = []
+
+        def _get_or_create_session(self, session_id, cwd):
+            self.opened.append((session_id, str(cwd)))
+            raise exc
+
+        async def _send(self, _ws, frame):
+            self.frames.append(frame)
+            return True
+
+        def _observe_storage_error(self, operation, epoch):
+            self.observations.append((operation, epoch))
+
+        _refuse_an_unsafe_session_id = EmrgServer._refuse_an_unsafe_session_id
+
+    return MemoryServer()
+
+
+def _clear_read_message():
+    return {"type": "clear_session", "session_id": "synthetic", "cwd": "Z:\\synthetic-clear"}
+
+
+def test_session_settings_clear_read_answers_the_failure():
+    assert asyncio.run(self_checks._session_settings_clear_read()) is True
+
+
+def test_session_settings_clear_read_simulates_the_prior_hole(monkeypatch):
+    from emrg.session import SessionMetadataError
+
+    server = _clear_read_fake(SessionMetadataError("synthetic metadata read failed"))
+
+    async def legacy(self, msg, ws, *, storage_epoch=None):
+        self._get_or_create_session(msg.get("session_id"), Path(msg.get("cwd")))
+        await self._send(ws, {"type": "clear_result", "session_id": msg.get("session_id"), "ok": True})
+
+    monkeypatch.setattr(EmrgServer, "_process_message", legacy)
+    with pytest.raises(SessionMetadataError):
+        asyncio.run(EmrgServer._process_message(server, _clear_read_message(), None, storage_epoch=4))
+    assert server.frames == []
+    assert server.opened == [("synthetic", "Z:\\synthetic-clear")]
+
+
+def test_session_settings_clear_read_keeps_unrelated_errors_unavailable():
+    server = _clear_read_fake(ValueError("synthetic unrelated failure"))
+    with pytest.raises(ValueError):
+        asyncio.run(EmrgServer._process_message(server, _clear_read_message(), None, storage_epoch=4))
+    assert server.frames == []
