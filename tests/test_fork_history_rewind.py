@@ -171,6 +171,170 @@ def test_upgraded_legacy_summary_keeps_full_unicode_source(tmp_path, history_clo
     ]
 
 
+@pytest.mark.parametrize("extra_compaction", [False, True])
+@pytest.mark.parametrize("operation", ["keep", "keep-collision", "drop-collision", "drop-direct-or-repeated"])
+def test_repeated_legacy_truncation_survives_upgrade_or_stays_dropped(
+    tmp_path, history_clock, monkeypatch, extra_compaction, operation,
+):
+    history_clock.instant = datetime(2026, 1, 2)
+    session = Session.create(tmp_path)
+    full = "Сводка " + "👁" * 3950 + " источник A"
+    direct_or_repeated = operation == "drop-direct-or-repeated"
+    drop = operation.startswith("drop")
+    collision = full + " и другой конец" if direct_or_repeated else full[:-1] + "B"
+    for number in range(8):
+        _append(session, number)
+    session.compact(full, keep_recent=5)
+    _rewind_to(session, "4")
+    original, = session._archive_records()[3]
+    if operation != "keep":
+        session._append_archive_record({**original, "content": collision})
+    _append(session, 8)
+
+    def legacy_fit_tail(self, recent, max_tail_chars):
+        share = max(1, max_tail_chars // len(recent))
+        return [
+            self._trim_record(row, share) if self._record_chars(row) > share else row
+            for row in recent
+        ]
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(Session, "_fit_tail", legacy_fit_tail)
+        for budget in (8192,) if direct_or_repeated else (8192, 6000, 5000):
+            session.compact("", keep_recent=5, max_tail_chars=budget)
+    session = Session.load(session.session_id, tmp_path)
+    if extra_compaction:
+        session.compact("", keep_recent=5, max_tail_chars=4096)
+    shortened = next(row for row in session._read_history()
+                     if row.get("truncated") and row["content"].startswith("Сводка"))
+    assert len(shortened["content"]) < len(full)
+    expected_source = full if operation == "keep" else shortened["content"]
+    if drop:
+        position = next(i for i, row in enumerate(session.read_transcript()) if row == shortened)
+        assert session.drop_history_records([position]) == 1
+    else:
+        _rewind_to(session, "3")
+        session = Session.load(session.session_id, tmp_path)
+        assert session._read_history() == [shortened]
+        assert [row["content"] for row in session._archive_records()[3]] == [expected_source]
+
+    for number in range(9, 15):
+        _append(session, number)
+    session.compact("later", keep_recent=5)
+    _rewind_to(session, "3" if drop else "9")
+    session = Session.load(session.session_id, tmp_path)
+    if drop:
+        assert [row["content"] for row in session.read_transcript()] == ["0", "1", "2"]
+        assert [m["content"] for m in session.get_messages_for_llm()] == [
+            f"[2026-01-01 00:00] {n}" for n in range(3)
+        ]
+    else:
+        assert [m["content"] for m in session.get_messages_for_llm()] == [
+            "[Previous conversation summary]\n" + expected_source,
+        ]
+
+
+def test_legacy_rewind_keeps_only_the_bounded_copy_when_notices_overlap(tmp_path, history_clock):
+    history_clock.instant = datetime(2026, 1, 2)
+    session = Session.create(tmp_path)
+    full = "synthetic origin " + "x" * 1000
+    for number in range(8):
+        _append(session, number)
+    session.compact(full, keep_recent=5)
+    _rewind_to(session, "4")
+    original, tail = session._read_history()
+    first = session._trim_record(original, 300)
+    bounded = session._trim_record(first, 299)
+    notice = "\n\n[truncated on compaction: "
+    assert len(bounded["content"].rsplit(notice, 1)[0]) > len(first["content"].rsplit(notice, 1)[0])
+    session._write_history([bounded, tail])
+
+    _rewind_to(session, "3")
+    session = Session.load(session.session_id, tmp_path)
+    assert session._read_history() == [bounded]
+    assert session._archive_records()[3] == [bounded]
+
+
+@pytest.mark.parametrize("case", [
+    "same-day", "mixed", "duplicate-clear", "clear-after-merge", "destination-clear",
+])
+def test_same_day_clear_survives_archive_migration_and_rewind(tmp_path, history_clock, case):
+    clock = history_clock
+    session = Session.create(tmp_path)
+
+    def say(content):
+        clock.instant += timedelta(seconds=1)
+        session.append_message({"type": "message", "role": "user", "content": content})
+
+    def fresh_batch(prefix):
+        for number in range(8):
+            say(f"{prefix} {number}")
+        session.compact(f"{prefix} summary", keep_recent=5)
+        session.compact(f"{prefix} late summary", keep_recent=1)
+
+    say("old before clear")
+    say("old tied with clear")
+    if case != "same-day":
+        clock.instant += timedelta(seconds=1)
+    future = (clock.instant + timedelta(seconds=2)).isoformat()
+    stale = {
+        "type": "summary", "content": "old future summary", "timestamp": future,
+        "covers_before": future, "compact_id": "c_001",
+    }
+    session._append_archive_record(stale)
+    session.clear()
+    daily = session._daily_history_path()
+    legacy = daily.parent.parent / daily.name
+    if case == "destination-clear":
+        legacy.write_text(json.dumps(stale) + "\n", encoding="utf-8")
+    elif case != "same-day":
+        daily.rename(legacy)
+        if case == "duplicate-clear":
+            # The destination already contains the same cutoff, so the legacy
+            # summary is appended but the marker is deduplicated.
+            daily.write_bytes(legacy.read_bytes().splitlines(keepends=True)[-1])
+        else:
+            session._append_archive_record({**stale, "content": "old unconfirmed summary"})
+    fresh_batch("first")
+    if case != "same-day":
+        legacy_bytes = legacy.read_bytes()
+        original_lines = list(dict.fromkeys(daily.read_bytes().splitlines() + legacy_bytes.splitlines()))
+    session = Session.load(session.session_id, tmp_path)
+    assert not legacy.exists()
+    if case != "same-day":
+        merged = daily.read_bytes()
+        original_set = set(original_lines)
+        assert [line for line in merged.splitlines() if line in original_set] == original_lines
+        # A retry after publishing the destination but before unlinking the source.
+        legacy.write_bytes(legacy_bytes)
+        session = Session.load(session.session_id, tmp_path)
+        assert not legacy.exists()
+        assert daily.read_bytes() == merged
+    assert [row["content"] for row in session.read_transcript()][:7] == [
+        f"first {n}" for n in range(7)
+    ]
+
+    prefix = "first"
+    if case == "clear-after-merge":
+        session.clear()
+        prefix = "second"
+        fresh_batch(prefix)
+    # The earlier boundary would accept the stale summary based on timestamps
+    # alone. The genuine compacted summary covers three turns.
+    no_summary = case in ("duplicate-clear", "destination-clear")
+    point = 2 if no_summary else 3
+    _rewind_to(session, f"{prefix} {point}")
+    session = Session.load(session.session_id, tmp_path)
+    kept = [f"{prefix} {n}" for n in range(point)]
+    if no_summary:
+        context = [f"[2026-01-01 00:00] {text}" for text in kept]
+    else:
+        kept.append(f"{prefix} summary")
+        context = [f"[Previous conversation summary]\n{prefix} summary"]
+    assert [row["content"] for row in session.read_transcript()] == kept
+    assert [message["content"] for message in session.get_messages_for_llm()] == context
+
+
 @pytest.mark.parametrize("case", [
     "current", "legacy", "legacy-no-id", "ambiguous", "missing-original",
 ])
