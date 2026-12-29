@@ -604,17 +604,42 @@ def _prepare_daily_archive(path: Path) -> Path:
     return io_path
 
 
-def _append_daily_archive(path: Path, line: str) -> None:
+def _append_daily_archive(path: Path, line: str, *, clear_cutoff: bool = False) -> tuple[int, bytes]:
     """Append one JSON record without joining it to an interrupted write."""
     io_path = _prepare_daily_archive(path)
     _refuse_a_non_regular_subject(path, io_path=io_path)
     data = (line + os.linesep).encode("utf-8")
-    with open(io_path, "a+b") as file:
-        if file.seek(0, os.SEEK_END):
-            file.seek(-1, os.SEEK_END)
-            if file.read(1) not in (b"\n", b"\r"):
-                data = os.linesep.encode("ascii") + data
-        file.write(data)
+    attempted = None
+    try:
+        with open(io_path, "a+b") as file:
+            offset = file.seek(0, os.SEEK_END)
+            if offset:
+                file.seek(-1, os.SEEK_END)
+                if file.read(1) not in (b"\n", b"\r"):
+                    data = os.linesep.encode("ascii") + data
+            attempted = (offset, data)
+            file.write(data)
+    except OSError:
+        if clear_cutoff and attempted is not None:
+            try:
+                _remove_clear_marker(path, *attempted)
+            except OSError:
+                # An incomplete write is left as a damaged row. A retry will
+                # separate it from the next marker with a line break.
+                logger.warning("could not remove an unconfirmed clear marker")
+        raise
+    return offset, data
+
+
+def _remove_clear_marker(path: Path, offset: int, marker: bytes) -> None:
+    """Undo only the exact append, including any separator added after a torn row."""
+    io_path = _daily_archive_io_path(path)
+    _refuse_a_non_regular_subject(path, io_path=io_path)
+    with io_path.open("r+b") as file:
+        file.seek(offset)
+        if file.read(len(marker) + 1) != marker:
+            raise OSError("session archive tail changed during clear")
+        file.truncate(offset)
 
 
 def _iter_archive_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
@@ -1041,7 +1066,7 @@ class SessionMetadataError(OSError):
 
 
 class ClearHistoryError(OSError):
-    """The archive rejected the clear marker before live history was reset."""
+    """A session clear failed and its available rollback has been attempted."""
 
 
 # Two Session objects in this process can refer to the same file. Keep the
@@ -1182,8 +1207,9 @@ def _publish_session_file(staged: Path, path: Path, revision: tuple | None, chan
             return
 
 
-def _publish_rewind_archive(path: Path, data: bytes | None, revision: tuple | None) -> tuple | None:
-    changed = "daily archive changed before rewind rewrite"
+def _publish_session_snapshot(
+    path: Path, data: bytes | None, revision: tuple | None, changed: str,
+) -> tuple | None:
     if data is None:
         if revision != _meta_revision(_meta_stat(path)):
             raise SessionMetadataError(changed)
@@ -1193,6 +1219,17 @@ def _publish_rewind_archive(path: Path, data: bytes | None, revision: tuple | No
         written = _meta_revision(_meta_stat(staged))
         _publish_session_file(staged, path, revision, changed)
     return written
+
+
+def _publish_rewind_archive(path: Path, data: bytes | None, revision: tuple | None) -> tuple | None:
+    return _publish_session_snapshot(path, data, revision, "daily archive changed before rewind rewrite")
+
+
+def _publish_history_checkpoint(
+    path: Path, old: dict, new: dict, revision: tuple | None,
+) -> tuple | None:
+    data = json.dumps([old, new]).encode("utf-8")
+    return _publish_session_snapshot(path, data, revision, "history checkpoint changed before save")
 
 
 def _history_revision(path: Path) -> list[int]:
@@ -2762,55 +2799,25 @@ class Session:
         )
         return len(compacted)
 
-    def _note_dropped_records(
-        self,
-        records: Iterable[dict] = (),
-        *,
-        before: str | None = None,
-    ) -> None:
-        """Name, in the archive, what a write is about to take out of the view.
-
-        The per-day archive is append-only, so it cannot forget a record, and
-        `read_transcript` joins it back onto `history.jsonl`. A removal therefore has to
-        leave its mark where that read looks: a `history_drop` line naming what it took
-        out, which the read subtracts. `records` names them one digest each. `before`
-        hides records at or before an instant, since a cleared conversation can hold
-        thousands of records and a digest list for them would be the longer line.
-
-        Written *before* the removal rewrites `history.jsonl`, because the two orders fail
-        differently. A death between the two leaves a record hidden from the interface
-        while the model can still read it — wrong until the next look, and visible. The
-        other order leaves removed content coming back in the interface, which is the
-        failure this exists to prevent: a content removal that leaks.
-
-        Clear requires the cutoff marker and fails before replacing live history if the
-        marker cannot be written. Selective removal still logs archive errors and removes
-        the selected records from the model's context.
-        """
+    def _note_dropped_records(self, records: Iterable[dict]) -> None:
+        """Mark selected records so the transcript does not restore them from the archive."""
         digests = set()
         for record in records:
             digests.add(_record_digest(record))
             if record.get("type") == "summary" and (source := _summary_source_digest(record)):
                 digests.add(source)
-        if not digests and before is None:
+        if not digests:
             return
         marker: dict = {
             "timestamp": datetime.now().isoformat(),
             "type": _HISTORY_DROP_TYPE,
+            "digests": sorted(digests),
+            "summary_sources_recorded": True,
         }
-        if digests:
-            marker["digests"] = sorted(digests)
-            marker["summary_sources_recorded"] = True
-        if before is not None:
-            marker["before"] = before
         path = self._daily_history_path()
         try:
             _append_daily_archive(path, json.dumps(marker, ensure_ascii=False))
         except OSError as exc:
-            if before is not None:
-                raise ClearHistoryError(
-                    "Could not update the session archive. Try clearing again."
-                ) from None
             logger.warning(
                 "session %s: cannot record %d dropped record(s) in %s: %s",
                 self.session_id, len(digests), path.name, exc,
@@ -2907,10 +2914,23 @@ class Session:
         return _recover_history_meta(self._history_path, meta, revision)
 
     def _replace_history(
-        self, records: list[dict], previous: dict, *, cleared: bool = False,
-        compacted_at: str | None = None,
+        self, records: list[dict], previous: dict, *, compacted_at: str | None = None,
     ) -> dict:
         """Publish both possible counter states before replacing the live history."""
+        path = self._history_path
+        checkpoint = _history_checkpoint_io_path(path.with_name(_HISTORY_STATE_FILE))
+        with self._stage_history_rewrite(records, previous, compacted_at=compacted_at) as (staged, old, new):
+            revision = _meta_revision(_meta_stat(checkpoint))
+            _publish_history_checkpoint(checkpoint, old, new, revision)
+            _publish_session_file(staged, path, tuple(old["history_revision"]) or None,
+                                  "session history changed before rewrite")
+        return new
+
+    @contextmanager
+    def _stage_history_rewrite(
+        self, records: list[dict], previous: dict, *, cleared: bool = False,
+        compacted_at: str | None = None,
+    ):
         old = _history_state(previous)
         new = {
             **old,
@@ -2922,24 +2942,19 @@ class Session:
         if compacted_at is not None:
             new.update(compact_count=old["compact_count"] + 1, last_compact_at=compacted_at)
 
-        path = self._history_path
         lines = (json.dumps(record, ensure_ascii=False) + "\n" for record in records)
-        with _staged_session_file(path, lines) as staged:
+        with _staged_session_file(self._history_path, lines) as staged:
             new["history_revision"] = _history_revision(staged)
-            checkpoint_path = _history_checkpoint_io_path(path.with_name(_HISTORY_STATE_FILE))
-            revision = _meta_revision(_meta_stat(checkpoint_path))
-            with _staged_session_file(checkpoint_path, (json.dumps([old, new]),)) as checkpoint:
-                _publish_session_file(checkpoint, checkpoint_path, revision,
-                                      "history checkpoint changed before save")
-            _publish_session_file(staged, path, tuple(old["history_revision"]) or None,
-                                  "session history changed before rewrite")
-        return new
+            yield staged, old, new
 
-    def _save_history_meta(self, changes: dict) -> None:
+    def _set_history_stats(self, changes: dict) -> None:
         self._message_count = changes["message_count"]
         self._compact_count = changes["compact_count"]
         self._last_compact_at = changes["last_compact_at"]
         self._updated_at = changes["updated_at"]
+
+    def _save_history_meta(self, changes: dict) -> None:
+        self._set_history_stats(changes)
         if self._last_compact_at is None:
             changes = {key: value for key, value in changes.items() if key != "last_compact_at"}
         self._save_meta_with_title(None, changes=changes)
@@ -2954,19 +2969,23 @@ class Session:
         return any(_DAILY_ARCHIVE_NAME.fullmatch(path.name) for path in self._dir.iterdir())
 
     def _read_meta(self) -> tuple[dict, tuple | None]:
+        meta, revision, _ = self._read_meta_snapshot()
+        return meta, revision
+
+    def _read_meta_snapshot(self) -> tuple[dict, tuple | None, bytes | None]:
         try:
             data, revision = _read_metadata_snapshot(self._meta_path)
             if data is None:
                 if self._has_meta or self._has_history():
                     raise SessionMetadataError("session metadata is missing")
-                return {}, None
+                return {}, None, None
         except (NotARegularFile, SessionMetadataError):
             raise
         except OSError:
             raise SessionMetadataError("cannot read session metadata") from None
         meta = _decode_meta(data, self.session_id)
         self._has_meta = True
-        return meta, revision
+        return meta, revision, data
 
     def _save_meta_with_title(
         self, title: str | None, *, sandbox: str | None = None, changes: dict | None = None,
@@ -3001,11 +3020,14 @@ class Session:
             self._commit_meta(meta, revision)
         return meta
 
-    def _commit_meta(self, meta: dict, revision: tuple | None) -> None:
+    def _commit_meta(
+        self, meta: dict, revision: tuple | None, *, track_revision: bool = False,
+    ) -> tuple | None:
         path = self._meta_path
         try:
             data = json.dumps(meta, indent=2, ensure_ascii=False)
             with _staged_session_file(path, (data,)) as staged:
+                written = _meta_revision(_meta_stat(staged)) if track_revision else None
                 _publish_session_file(staged, path, revision, "session metadata changed before save")
             self._has_meta = True
         except (NotARegularFile, SessionMetadataError):
@@ -3017,39 +3039,123 @@ class Session:
         # path is unchanged) and never raises — a failed index write must not
         # break session creation or message persistence.
         upsert_session_index(self.session_id, self._dir)
+        return written
 
     # ── Clear ──────────────────────────────────────────────────
 
     @_serialize_history
     def clear(self) -> None:
-        """Clear the session's message history, keeping metadata intact.
+        """Clear history and discard waiting prompts only after the history writes succeed."""
+        try:
+            if not self._has_meta:
+                self._history_meta_for_rewrite()
+            with _META_WRITE_LOCK:
+                self._clear_with_rollback()
+        except ClearHistoryError:
+            raise
+        except (OSError, UnicodeError):
+            raise ClearHistoryError(
+                "Could not finish clearing the session. Reopen the session and try again."
+            ) from None
+        logger.info("session cleared: %s", self.session_id)
 
-        Record the archive cutoff before resetting history or discarding queued prompts.
-        Raise ClearHistoryError if the archive cannot record the cutoff.
-        """
+    def _clear_with_rollback(self) -> None:
+        history = self._history_path
+        meta, meta_revision, old_meta = self._read_meta_snapshot()
+        previous = _recover_history_meta(history, meta, meta_revision)
+        history_revision = tuple(previous["history_revision"]) or None
+        checkpoint = _history_checkpoint_io_path(history.with_name(_HISTORY_STATE_FILE))
+        old_checkpoint, checkpoint_revision = _read_metadata_snapshot(checkpoint)
+        inbox = self._dir / "inbox.jsonl"
+        inbox_revision = _meta_revision(_meta_stat(inbox))
+        old_history = None
+        if inbox_revision is not None:
+            # With no inbox, the live replacement is the last file operation.
+            old_history, snapshot_revision = _read_metadata_snapshot(history)
+            if snapshot_revision != history_revision:
+                raise SessionMetadataError("session history changed before clear")
+
         now = datetime.now().isoformat()
-        previous = self._history_meta_for_rewrite()
         reset_record = {
             "timestamp": now,
             "type": "message",
             "role": "system",
             "content": _SESSION_CLEARED_MESSAGE,
         }
-        # Everything written before this instant leaves the view, and the archive still
-        # holds it — the records a compaction had already summarized away included, which
-        # `history.jsonl` no longer names. Without this mark the transcript read would show
-        # the cleared conversation again from the archive, which is the opposite of what
-        # clearing means.
-        self._note_dropped_records(before=now)
-        changes = self._replace_history([reset_record], previous, cleared=True)
-        # The inbox goes with the history: clearing makes the letters still waiting
-        # void, and leaving the file behind would deliver them into the fresh start.
+        archive = self._daily_history_path()
+        marker = {"timestamp": now, "type": _HISTORY_DROP_TYPE, "before": now}
         try:
-            (self._dir / "inbox.jsonl").unlink()
-        except FileNotFoundError:
-            pass
-        self._save_history_meta(changes)
-        logger.info("session cleared: %s", self.session_id)
+            appended = _append_daily_archive(archive, json.dumps(marker), clear_cutoff=True)
+        except OSError:
+            raise ClearHistoryError("Could not update the session archive. Try clearing again.") from None
+
+        written_checkpoint = written_meta = None
+        history_replaced = False
+        try:
+            with self._stage_history_rewrite([reset_record], previous, cleared=True) as (staged, old, new):
+                written_checkpoint = _publish_history_checkpoint(checkpoint, old, new, checkpoint_revision)
+                updates = {key: value for key, value in new.items() if value is not None}
+                written_meta = self._commit_meta({**meta, **updates}, meta_revision, track_revision=True)
+                if inbox_revision is None and _meta_stat(inbox) is not None:
+                    raise SessionMetadataError("session inbox changed before clear")
+                _publish_session_file(staged, history, history_revision, "session history changed before clear")
+                history_replaced = True
+            # Deleting the inbox is the last file operation. The daemon cancels
+            # its waiting receipts only after clear returns successfully.
+            if inbox_revision is not None:
+                if inbox_revision != _meta_revision(_meta_stat(inbox)):
+                    raise SessionMetadataError("session inbox changed before clear")
+                inbox.unlink()
+        except (OSError, UnicodeError):
+            if history_replaced:
+                try:
+                    self._restore_clear_history(old_history, old, new, checkpoint, written_checkpoint)
+                except OSError:
+                    logger.error("could not restore the history checkpoint or live history after a failed clear")
+                    raise
+            meta_restored = written_meta is None
+            if written_meta is not None:
+                try:
+                    _publish_session_snapshot(
+                        self._meta_path, old_meta, written_meta, "clear metadata changed before rollback",
+                    )
+                    meta_restored = True
+                except OSError:
+                    logger.error("could not restore metadata after a failed clear")
+            # Retain the published pair until the current metadata recognizes
+            # the old live revision again. Restored live bytes have a new identity
+            # and continue to need the rollback checkpoint.
+            if not history_replaced and meta_restored and written_checkpoint is not None:
+                try:
+                    _publish_session_snapshot(
+                        checkpoint, old_checkpoint, written_checkpoint, "clear checkpoint changed before rollback",
+                    )
+                except OSError:
+                    logger.error("could not restore the history checkpoint after a failed clear")
+            try:
+                _remove_clear_marker(archive, *appended)
+            except OSError:
+                logger.error("could not remove the archive marker after a failed clear")
+            raise
+        self._set_history_stats(new)
+
+    def _restore_clear_history(
+        self, data: bytes | None, old: dict, cleared: dict, checkpoint: Path, revision: tuple | None,
+    ) -> None:
+        path = self._history_path
+        cleared_revision = tuple(cleared["history_revision"])
+        changed = "session history changed before clear rollback"
+        if data is None:
+            _publish_session_snapshot(path, None, cleared_revision, changed)
+            return
+        if _meta_revision(_meta_stat(path)) != cleared_revision:
+            raise SessionMetadataError(changed)
+        with _staged_session_file(path, (data,), binary=True) as staged:
+            # The restored bytes have a new file identity. Both possible live
+            # revisions must remain recoverable if rollback itself is interrupted.
+            restored = {**old, "history_revision": _history_revision(staged)}
+            _publish_history_checkpoint(checkpoint, cleared, restored, revision)
+            _publish_session_file(staged, path, cleared_revision, changed)
 
     # ── Static: delete session ────────────────────────────────
 

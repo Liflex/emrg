@@ -5,13 +5,15 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from emrg import session as storage
-from emrg.session import Session, SessionMetadataError
+from emrg.session import ClearHistoryError, Session, SessionMetadataError
 
 
 def _say(session, content, *, kind="message"):
@@ -175,21 +177,53 @@ def test_interrupted_compact_and_two_rewinds_keep_only_surviving_summary(tmp_pat
     assert reopened.sandbox == "read-only" and reopened.mcp_servers == []
 
 
-_RESTART = """
+_RESTART_SETUP = """
 import json
+import os
 import sys
 from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-from emrg import home_layout, sessions_index
-from emrg.session import Session, SessionMetadataError
-root = Path(sys.argv[2])
-home_layout.home_root = lambda: root / 'synthetic-home'
-sessions_index.sessions_index_path = lambda: root / 'restart-index.json'
+
+repo, fixture, phase, operation = sys.argv[1:]
+fixture = Path(fixture).resolve()
+keys = ('EMRG_FORK_HOME', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'CODEX_HOME')
+paths = [Path(os.environ[key]).resolve() for key in keys]
+assert len(set(paths)) == len(keys)
+assert all(path.is_relative_to(fixture) and path.is_dir() for path in paths)
+assert Path.home().resolve().is_relative_to(fixture)
+
+sys.path.insert(0, repo)
+from emrg.home_layout import home_root
+from emrg.sessions_index import sessions_index_path
+
+assert home_root().resolve() == paths[0]
+assert sessions_index_path().resolve().is_relative_to(fixture)
+
+# Only the explicitly synthetic installation is shared between processes.
+root = fixture / 'work'
+runtime = (fixture / 'runtime').resolve()
+assert root.resolve().is_relative_to(fixture) and runtime.is_relative_to(fixture)
+os.environ['EMRG_FORK_HOME'] = str(runtime)
+assert home_root().resolve() == runtime
+assert sessions_index_path().resolve().is_relative_to(runtime)
+
+from contextlib import closing
+from emrg import session as storage
+from emrg.fork.state import bind, open_state
+from emrg.session import Session, SessionMetadataError, session_dir
+
+with closing(open_state(fixture, runtime.name)) as db:
+    bind(db, 'fixture', root)
+sid = 'restart-fixture'
+assert session_dir(root, sid).resolve().is_relative_to(runtime)
+
 def say(session, label):
-    session.append_message({'role': 'user', 'content': label})
-phase, operation = sys.argv[3:]
+    session.append_message({'type': 'message', 'role': 'user', 'content': label})
+"""
+
+
+_RESTART = """
 if phase == 'write':
-    session = Session.create_with_id('restart-fixture', root)
+    session = Session.create_with_id(sid, root)
     session.set_sandbox('read-only')
     if operation == 'append':
         with session._meta_path.open('rb'):
@@ -207,7 +241,7 @@ if phase == 'write':
                 raise AssertionError('the metadata file should still be held')
         assert json.loads(session._meta_path.read_bytes())['compact_count'] == 0
 else:
-    session = Session.load('restart-fixture', root)
+    session = Session.load(sid, root)
     assert session.message_count == 1
     assert session.sandbox == 'read-only'
     if operation == 'append':
@@ -228,35 +262,147 @@ else:
 """
 
 
+def _restart_step(fixture, program, phase, operation, *, expected_exit=0):
+    repo = Path(__file__).resolve().parents[1]
+    environment = os.environ.copy()
+    child = Path(tempfile.mkdtemp(prefix="p", dir=fixture))
+    keys = ("EMRG_FORK_HOME", "USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "CODEX_HOME")
+    for key in keys:
+        path = child / key.lower()
+        path.mkdir()
+        environment[key] = str(path)
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", "-c", _RESTART_SETUP + program,
+         str(repo), str(fixture), phase, operation],
+        cwd=fixture / "work", env=environment, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == expected_exit, result.stderr
+
+
+@pytest.fixture
+def restart_fixture(tmp_path):
+    parent = Path(os.environ.get("RESOLVE_SUBPROCESS_ROOT", tmp_path))
+    fixture = Path(tempfile.mkdtemp(prefix="r", dir=parent))
+    (fixture / "work").mkdir()
+    return fixture
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows replacement sharing")
 @pytest.mark.parametrize("operation", ["append", "compact"])
-def test_restart_recovers_uncommitted_history(tmp_path, operation):
-    repo = Path(__file__).resolve().parents[1]
+def test_restart_recovers_uncommitted_history(restart_fixture, operation):
     for phase in ("write", "resume"):
-        result = subprocess.run(
-            [sys.executable, "-I", "-B", "-c", _RESTART, str(repo), str(tmp_path), phase, operation],
-            cwd=tmp_path, capture_output=True, text=True, timeout=15,
-        )
-        assert result.returncode == 0, result.stderr
+        _restart_step(restart_fixture, _RESTART, phase, operation)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows replacement sharing")
-@pytest.mark.parametrize("operation", ["clear", "rewind"])
-def test_interrupted_intentional_history_rewrite_preserves_counts(tmp_path, operation):
+def test_clear_metadata_replacement_refusal_preserves_active_history(tmp_path, monkeypatch):
+    class FixtureClock(datetime):
+        instant = datetime(2026, 12, 29, 12)
+
+        @classmethod
+        def now(cls, tz=None):
+            cls.instant += timedelta(seconds=1)
+            return cls.instant if tz is None else cls.instant.astimezone(tz)
+
+    monkeypatch.setattr(storage, "datetime", FixtureClock)
+    owner = Session.create(tmp_path)
+    owner.set_sandbox("read-only")
+    for label in ("first", "REMOVE", "last"):
+        _say(owner, label)
+    paths = (owner._meta_path, owner._history_path, owner._daily_history_path())
+    before = [path.read_bytes() for path in paths]
+    with owner._meta_path.open("rb"):
+        with pytest.raises(ClearHistoryError, match="Reopen the session and try again"):
+            owner.clear()
+    assert [path.read_bytes() for path in paths] == before
+    reopened = Session.load(owner.session_id, tmp_path)
+    assert reopened.message_count == _listed(tmp_path, owner.session_id)["message_count"] == 3
+    assert reopened.sandbox == "read-only"
+    assert _shown(reopened) == ["first", "REMOVE", "last"]
+    assert "REMOVE" in repr(reopened.get_messages_for_llm())
+    reopened.clear()
+    assert _shown(reopened) == ["[Session cleared]"]
+    assert _listed(tmp_path, owner.session_id)["message_count"] == 0
+    _say(reopened, "new")
+    reopened = Session.load(owner.session_id, tmp_path)
+    assert reopened.message_count == 1
+    assert "REMOVE" not in repr(reopened.get_messages_for_llm())
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows replacement sharing")
+def test_rewind_metadata_failure_preserves_published_counts(tmp_path):
     owner = Session.create(tmp_path)
     for label in ("first", "REMOVE", "last"):
         _say(owner, label)
     with owner._meta_path.open("rb"):
         with pytest.raises(SessionMetadataError, match="cannot save session metadata"):
-            owner.clear() if operation == "clear" else owner.rewind_to(1)
+            owner.rewind_to(1)
     restored = Session.load(owner.session_id, tmp_path)
-    expected = 0 if operation == "clear" else 1
-    assert restored.message_count == expected
-    assert _listed(tmp_path, owner.session_id)["message_count"] == expected
+    assert restored.message_count == 1
+    assert _listed(tmp_path, owner.session_id)["message_count"] == 1
     _say(restored, "new")
     restored = Session.load(owner.session_id, tmp_path)
-    assert restored.message_count == expected + 1
+    assert restored.message_count == 2
     assert "REMOVE" not in str(restored.get_messages_for_llm())
+
+
+_CLEAR_RESTART = """
+expected_count = 0 if operation == 'after-live' else 1
+retained_turn = 'synthetic retained turn'
+if phase == 'interrupt':
+    session = Session.create_with_id(sid, root)
+    session.set_sandbox('read-only')
+    for label in ('first', 'second', retained_turn):
+        say(session, label)
+    session.compact('synthetic summary', keep_recent=1)
+    assert (session.message_count, session.compact_count) == (1, 1)
+    live_before = session._history_path.read_bytes()
+    publish = storage._publish_session_file
+
+    def interrupt(staged, destination, *args):
+        if destination != session._history_path:
+            return publish(staged, destination, *args)
+        assert json.loads(session._meta_path.read_bytes())['message_count'] == 0
+        assert destination.read_bytes() == live_before
+        if operation == 'after-live':
+            publish(staged, destination, *args)
+            assert json.loads(destination.read_bytes())['content'] == '[Session cleared]'
+        os._exit(47)
+
+    storage._publish_session_file = interrupt
+    session.clear()
+    raise AssertionError('clear returned before the process was interrupted')
+
+session = Session.load(sid, root)
+listed, = Session.list_sessions(root)
+assert (session.message_count, session.compact_count, session.sandbox) == (expected_count, 1, 'read-only')
+assert (listed['message_count'], listed['compact_count']) == (expected_count, 1)
+assert listed['last_compact_at']
+has_retained_turn = any(item['role'] == 'user' and retained_turn in item['content']
+                        for item in session.get_messages_for_llm())
+if operation == 'before-live':
+    assert has_retained_turn
+else:
+    assert [row['content'] for row in session.read_transcript()] == ['[Session cleared]']
+    assert not has_retained_turn
+
+say(session, 'new')
+session = Session.load(sid, root)
+listed, = Session.list_sessions(root)
+assert (session.message_count, session.compact_count) == (expected_count + 1, 1)
+assert (listed['message_count'], listed['compact_count']) == (expected_count + 1, 1)
+if operation == 'before-live':
+    session.clear()
+    session = Session.load(sid, root)
+    assert (session.message_count, session.compact_count, session.sandbox) == (0, 1, 'read-only')
+    assert [row['content'] for row in session.read_transcript()] == ['[Session cleared]']
+"""
+
+
+@pytest.mark.parametrize("boundary", ["before-live", "after-live"])
+def test_interrupted_intentional_history_rewrite_preserves_counts(restart_fixture, boundary):
+    _restart_step(restart_fixture, _CLEAR_RESTART, "interrupt", boundary, expected_exit=47)
+    _restart_step(restart_fixture, _CLEAR_RESTART, "resume", boundary)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows replacement sharing")
