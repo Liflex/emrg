@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
 from pathlib import Path, PureWindowsPath
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, TypeVar
 
 from emrg.agent import Agent, as_agent
 from emrg.memory import NotARegularFile, SessionMemoryStore
@@ -602,6 +602,26 @@ def _prepare_daily_archive(path: Path) -> Path:
     return io_path
 
 
+def _append_daily_archive(path: Path, line: str) -> None:
+    """Append one JSON record without joining it to an interrupted write."""
+    io_path = _prepare_daily_archive(path)
+    _refuse_a_non_regular_subject(path, io_path=io_path)
+    data = (line + os.linesep).encode("utf-8")
+    with open(io_path, "a+b") as file:
+        if file.seek(0, os.SEEK_END):
+            file.seek(-1, os.SEEK_END)
+            if file.read(1) not in (b"\n", b"\r"):
+                data = os.linesep.encode("ascii") + data
+        file.write(data)
+
+
+def _iter_archive_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
+    # Binary iteration splits at LF. Split legacy lone CRs too, keeping the
+    # original bytes for a rewrite and keeping decoding errors on their own row.
+    for chunk in chunks:
+        yield from chunk.splitlines(keepends=True)
+
+
 def _ordinary_extended_path(path: Path) -> Path:
     """Find the extended spelling without following a Windows reparse point."""
     name = str(path)
@@ -710,12 +730,13 @@ def _record_digest(record: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _archive_row(line: bytes) -> dict:
+def _archive_row(line: bytes | str) -> dict | None:
     try:
-        row = json.loads(line.decode("utf-8"))
+        text = line.decode("utf-8") if isinstance(line, bytes) else line
+        row = json.loads(text.strip())
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return {}
-    return row if isinstance(row, dict) else {}
+        return None
+    return row if isinstance(row, dict) else None
 
 
 def _archive_clears(rows: list[dict]) -> list[tuple[int, dict]]:
@@ -753,9 +774,9 @@ def _merged_archive_tail(destination: list[bytes], source: list[bytes]) -> list[
     """Keep both byte streams in order and retain the meaning of their clear markers."""
     seen = set(destination)
     added = [line for line in dict.fromkeys(source) if line not in seen]
-    source_rows = [_archive_row(line) for line in source if line.strip()]
+    source_rows = [_archive_row(line) or {} for line in source if line.strip()]
     source_clears = _archive_clears(source_rows)
-    dest_rows = [_archive_row(line) for line in destination if line.strip()]
+    dest_rows = [_archive_row(line) or {} for line in destination if line.strip()]
     dest_clears = _archive_clears(dest_rows)
     if not source_clears and not dest_clears:
         return added
@@ -780,7 +801,7 @@ def _merged_archive_tail(destination: list[bytes], source: list[bytes]) -> list[
     preserved = sorted(_post_clear_summary_digests(dest_rows[dest_start:], source_time)) if source_time else []
     tail = []
     for line in added:
-        row = _archive_row(line) if preserved else {}
+        row = (_archive_row(line) or {}) if preserved else {}
         if row.get("type") == _HISTORY_DROP_TYPE and row.get("before"):
             # Only the immediately following, exact migrated clear can use this proof.
             tail.append(json.dumps({
@@ -886,20 +907,17 @@ def _summary_survives_history_drop(
     )
 
 
+_ArchiveLine = TypeVar("_ArchiveLine", bytes, str)
+
+
 def _filter_archive_lines(
-    lines: list[str], standing: list[dict], *, dropped: set[str], cut: str, remaining: int,
-) -> tuple[list[str], int]:
+    lines: list[_ArchiveLine], standing: list[dict], *, dropped: set[str], cut: str, remaining: int,
+) -> tuple[list[_ArchiveLine], int]:
     """Keep the original lines and carry the remaining visible count to the next day."""
-    survivors: list[str] = []
+    survivors: list[_ArchiveLine] = []
     for line in lines:
-        stripped = line.strip()
-        parsed: object = None
-        if stripped:
-            try:
-                parsed = json.loads(stripped)
-            except json.JSONDecodeError:
-                pass
-        if not isinstance(parsed, dict):
+        parsed = _archive_row(line)
+        if parsed is None:
             survivors.append(line)
             continue
         kind = parsed.get("type")
@@ -1761,8 +1779,8 @@ class Session:
         entry = {"timestamp": record.pop("timestamp")}
         entry.update(record)
 
-        line = json.dumps(entry, ensure_ascii=False) + "\n"
-        history_bytes = (line[:-1] + os.linesep).encode("utf-8")
+        line = json.dumps(entry, ensure_ascii=False)
+        history_bytes = (line + os.linesep).encode("utf-8")
 
         # Write to main history
         _refuse_a_non_regular_subject(self._history_path)
@@ -1780,11 +1798,7 @@ class Session:
         # Write to daily history. The subdirectory is created here rather than by the path
         # helper: a path helper that writes is a second writer, and a fresh session has no
         # archive yet.
-        daily_path = self._daily_history_path()
-        io_path = _prepare_daily_archive(daily_path)
-        _refuse_a_non_regular_subject(daily_path, io_path=io_path)
-        with open(io_path, "a", encoding="utf-8") as f:
-            f.write(line)
+        _append_daily_archive(self._daily_history_path(), line)
 
         # message_count counts message-type records only — tool_result / summary
         # records are persisted but do not inflate the user-facing message count
@@ -1952,20 +1966,14 @@ class Session:
             if non_regular_kind(io_path) is not None:
                 continue
             try:
-                with open(io_path, encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line:
-                            continue
-                        try:
-                            parsed = json.loads(line)
-                        except json.JSONDecodeError:
+                with open(io_path, "rb") as f:
+                    for line in _iter_archive_lines(f):
+                        if (parsed := _archive_row(line)) is not None:
+                            yield parsed
+                        elif line.strip():
                             logger.warning(
                                 "corrupt line in %s, skipping", entry.name,
                             )
-                            continue
-                        if isinstance(parsed, dict):
-                            yield parsed
             except OSError as exc:
                 logger.warning("cannot read %s: %s", entry.name, exc)
 
@@ -2057,10 +2065,7 @@ class Session:
         entry.update({k: v for k, v in record.items() if k != "timestamp"})
         daily_path = self._daily_history_path()
         try:
-            io_path = _prepare_daily_archive(daily_path)
-            _refuse_a_non_regular_subject(daily_path, io_path=io_path)
-            with open(io_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            _append_daily_archive(daily_path, json.dumps(entry, ensure_ascii=False))
         except (OSError, NotARegularFile) as exc:
             # Logged, not raised: the summary is still in `history.jsonl`, so the
             # conversation is intact. What is lost is the deep history a later rewind
@@ -2321,8 +2326,8 @@ class Session:
             if non_regular_kind(io_path) is not None:
                 continue
             try:
-                with open(io_path, encoding="utf-8") as f:
-                    lines = f.readlines()
+                with open(io_path, "rb") as f:
+                    lines = list(_iter_archive_lines(f))
             except OSError as exc:
                 logger.warning("cannot read %s: %s", entry.name, exc)
                 continue
@@ -2343,7 +2348,7 @@ class Session:
             try:
                 io_staging = _daily_archive_io_path(staging)
                 _refuse_a_non_regular_subject(staging, io_path=io_staging)
-                with open(io_staging, "w", encoding="utf-8") as f:
+                with open(io_staging, "wb") as f:
                     f.writelines(survivors)
                 io_staging.replace(io_path)
             except (OSError, NotARegularFile) as exc:
@@ -2665,10 +2670,7 @@ class Session:
             marker["before"] = before
         path = self._daily_history_path()
         try:
-            io_path = _prepare_daily_archive(path)
-            _refuse_a_non_regular_subject(path, io_path=io_path)
-            with open(io_path, "a", encoding="utf-8") as f:
-                f.write(json.dumps(marker, ensure_ascii=False) + "\n")
+            _append_daily_archive(path, json.dumps(marker, ensure_ascii=False))
         except OSError as exc:
             if before is not None:
                 raise ClearHistoryError(
