@@ -1229,11 +1229,12 @@ class LlmClient:
                     continue
                 raise
 
-            # Stream ended without finish_reason (e.g. connection drop
-            # mid-stream). Treat as transient error — retry if attempts remain.
+            # An incomplete stream can be retried only before the first yield.
             last_error = RuntimeError(
                 "LLM stream ended without finish_reason"
             )
+            if yielded_delta:
+                raise last_error
             if attempt < MAX_RETRIES:
                 delay = RETRY_BASE_DELAY * (2 ** attempt)
                 logger.warning(

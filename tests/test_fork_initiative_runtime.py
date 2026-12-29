@@ -946,7 +946,7 @@ def test_native_read_emits_only_diagnostic_fields(runtime, tmp_path, monkeypatch
             return ToolResult(name="read", content=sample.read_text())
 
     async def verify():
-        episode = native._read_episode.set(("a" * 32, {}))
+        episode = native._read_episode.set(native._ReadEpisode("a" * 32, runtime.initiative_runtime.observation_epoch))
         selected = native._workspace.set((workspace, workspace / ".local-profile", workspace))
         owner = turn.set(chat)
         try:

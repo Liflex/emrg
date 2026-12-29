@@ -80,6 +80,42 @@ def test_diagnosis_detects_lost_full_summary_through_rewind(tmp_path, monkeypatc
     assert "history_rewind" not in fresh["findings"]
 
 
+@pytest.mark.parametrize("fault", ["implicit_fallback", "missing_child_signal"])
+def test_diagnosis_reports_cancel_scope_regressions(tmp_path, monkeypatch, fault):
+    from emrg.server.daemon import EmrgServer
+
+    resolve = EmrgServer._cancel_target
+    request_cancel = EmrgServer._request_turn_cancel
+
+    def fallback_to_previous(explicit, current, events, tasks, event, task):
+        if not explicit and current and current not in tasks:
+            return current, event, task
+        return resolve(explicit, current, events, tasks, event, task)
+
+    def drop_child_signal(self, task, event, *, explicit=True):
+        if task is not None:
+            request_cancel(self, task, event, explicit=explicit)
+
+    tool = OwnerTool(None, None)
+    assert invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "healthy")) == {
+        "status": "ok", "findings": {}, "edits": False,
+    }
+    with monkeypatch.context() as faulty:
+        if fault == "implicit_fallback":
+            faulty.setattr(EmrgServer, "_cancel_target", staticmethod(fallback_to_previous))
+        else:
+            faulty.setattr(EmrgServer, "_request_turn_cancel", drop_child_signal)
+        result = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty"))
+
+    finding, = result["findings"].values()
+    assert result["findings"]["cancel_scope"] == finding
+    assert result["edits"] is False and finding["status"] == "regression"
+    assert finding["source"] == "EmrgServer._cancel_target"
+    assert finding["fixture"] == "emrg/fork/turn_checks.py::check_cancel"
+    assert "_handle_client" in finding["verify"] and "_request_turn_cancel" in finding["verify"]
+    assert "case" not in finding
+
+
 @pytest.mark.parametrize("subject, case", [
     ("Изменение личной записи SOUL", "direct_edit_declined"),
     ("Откат личной записи SOUL", "direct_revert_declined"),

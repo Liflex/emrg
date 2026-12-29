@@ -16,16 +16,29 @@ async def check_cancel() -> bool:
     task = object()
     other_event = asyncio.Event()
     other_task = object()
+    child_event = asyncio.Event()
     resolve = EmrgServer._cancel_target
-    events = {"active": event, "other": other_event}
+    events = {"active": event, "other": other_event, "child": child_event}
     tasks = {"active": task, "other": other_task}
+    child = resolve("child", "active", events, tasks, event, task)
     if not (
         resolve("idle", "active", events, tasks, event, task) == ("idle", None, None)
         and resolve("other", "active", events, tasks, event, task)
         == ("other", other_event, other_task)
+        and resolve("other", "other", events, tasks, event, task)
+        == ("other", other_event, other_task)
         and resolve(None, "active", events, tasks, event, task) == ("active", event, task)
-        and resolve(None, "", {}, {}, event, task) == ("", event, task)
+        and resolve(None, "idle", events, tasks, event, task) == ("idle", None, None)
+        and resolve(None, None, {}, {}, event, task) == ("", event, task)
+        and child == ("child", child_event, None)
     ):
+        return False
+
+    request_cancel = EmrgServer._request_turn_cancel
+    daemon = SimpleNamespace()
+    _, signal, child_task = child
+    request_cancel(daemon, child_task, signal)
+    if not child_event.is_set() or event.is_set() or other_event.is_set():
         return False
 
     entered, finalizing, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -42,8 +55,6 @@ async def check_cancel() -> bool:
             finished = True
 
     active = asyncio.create_task(active_turn())
-    request_cancel = EmrgServer._request_turn_cancel
-    daemon = SimpleNamespace()
     try:
         await entered.wait()
         request_cancel(daemon, active, event)

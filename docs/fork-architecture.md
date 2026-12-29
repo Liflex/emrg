@@ -91,8 +91,11 @@ custom local templates, read-only tools and the background model. Changes to the
 fork use the review queue. Remote configuration, relay, automatic publication and
 the original Git worker stay off.
 
-Named cancellation acts only on its matching request. A stale named request
-never falls back to the currently running turn. Ordinary task delivery checks
+Cancellation uses the named chat or the current view when the ID is omitted.
+Connection-local handles are a fallback only when neither ID is available.
+Cancelling an idle chat leaves other turns running. A child registered with only
+an event receives a cooperative signal without moving the view or emitting a task
+cancellation receipt. Ordinary task delivery checks
 the request ID in its canonical chat before binding a provider or running tools.
 A retry cannot execute a second copy of the task. See [turn integrity](turn-integrity.md).
 On Windows, daily history supports paths longer than 259 characters on local
@@ -223,8 +226,8 @@ Its timestamp is formatting metadata. The remaining quote must match the current
 Indirect requests require clarification. Private, delegated, scheduled and reflection
 turns cannot run it.
 It runs built-in synthetic checks for 24-hour usage, persona history and
-single-target edits, persona revert, legacy reflection, named cancellation and
-ordinary task replay, session settings and archived summaries during rewind. The cancellation
+single-target edits, persona revert, legacy reflection, cancellation scope and
+ordinary task replay, plus separate checks for session settings and archived summaries during rewind. The cancellation
 and replay fixtures load on demand. A
 missing fixture yields `unavailable`. The action takes no paths and accesses no
 real logs, chat history or observation settings. It reports `ok` for an empty
@@ -237,8 +240,9 @@ the document unchanged without reading the archive. A direct revert reads the
 archived revision once for the exact approval preview and leaves the document
 unchanged when declined. An engine error or unexpected result yields `unavailable`. The
 background collector receives only the aggregate check and outcome codes.
-Cancellation exercises the resolver. Replay starts with receipt admission on
-in-memory SQLite. For retained inbox rows, trace `_separate_turn` and
+Cancellation exercises the resolver for named and implicit targets, cooperative
+child signalling, and repeated interruption during task cleanup. Replay starts
+with receipt admission on in-memory SQLite. For retained inbox rows, trace `_separate_turn` and
 `_claim_inbox_injection` in `native.py`. A read-only message must stay separate
 from an active writer. An owner downgrade narrows active and waiting ordinary
 requests before acknowledgement. Later upgrades leave their restricted ceilings
@@ -438,7 +442,9 @@ Owners can append, prioritize, defer, suppress, cancel or delete through the aut
 
 **4. Наблюдения.** `observations.py` собирает локально категории событий окна, запуска, провайдера и контроллера. Из журнала окна допускаются только распознаваемые признаки. Курсор и обработанные события сохраняются одной транзакцией. Отдельно считаются эпизоды, повторы и операции. Пробел в источнике виден в сводке. Срок хранения событий — до 7 дней, сводок — до 30 дней. Включение начнёт наблюдение с текущей позиции. Исходные строки, тексты поручений и локальные идентификаторы остаются в установке.
 
-[Самопроверки](self-checks.md) используют синтетические записи и штатные пути исполнения, включая фильтрацию сводок при откате истории. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
+**Согласие в обычном чате.** При старте хода `DesktopServer` запоминает номер текущего периода наблюдений (`observation_epoch`) для чтений проекта и ошибок провайдера. `Runtime.turn` фиксирует его перед обращением к провайдеру. `Runtime.observe` повторно проверяет согласие после начала транзакции записи SQLite. Переключение через `off` делает старый номер недействительным даже в ту же секунду и для записей, уже ожидающих базы. В SQLite попадают разрешённые категории и служебные поля для подсчёта. Синтетическая проверка `tests/test_fork_observation_consent.py` сравнивает отозванный и действующий допуск, включая повторное открытие контроллера.
+
+[Самопроверки](self-checks.md) используют синтетические записи и штатные пути расчёта расхода, правки личных документов и фильтрации сводок при откате истории. При включённых наблюдениях контроллер запускает их в фоновом потоке один раз за поколение. Категории нарушений и недоступных проверок видны в той же сводке. Строки самопроверок предназначены только для локального просмотра.
 
 **5. Очередь.** `initiative.py` и `initiative_runtime.py` поддерживают `off` (по умолчанию), `local` (сводки) и `auto` (явный допуск фоновой модели, маршрутов и направлений). Контроллер отдаёт приоритет текущей работе, держит одну аренду на установку и по умолчанию ждёт пять минут простоя. Периодическая проверка — раз в шесть часов без накопления пропущенных запусков. Суточные пределы UTC — 20 вызовов, 100 000 зарезервированных токенов, один новый кандидат. На исследование выделяется до двух вариантов, по 900 секунд на вариант. Начатый расход сохраняется при сбое и возобновлении. Потеря основания, смена маршрута или поколения и «Стоп» делают поздний ответ непригодным. При автоматическом запросе к Codex результат `unbounded` останавливает вызов до отправки, поскольку верхняя граница токенов не подтверждена. Такой маршрут также исключается из подбора рецензентов. Отдельно разрешённый ручной стендовый опыт имеет свой способ ограничения и учёта.
 
