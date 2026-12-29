@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from functools import wraps
 from pathlib import Path, PureWindowsPath
-from typing import Iterable
+from typing import Iterable, Iterator
 
 from emrg.agent import Agent, as_agent
 from emrg.memory import NotARegularFile, SessionMemoryStore
@@ -628,6 +628,67 @@ def _record_digest(record: dict) -> str:
     """
     payload = json.dumps(record, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _collect_archive_history(rows: Iterable[dict]) -> tuple[list[dict], set[str], str, list[dict]]:
+    """Keep archive order and separate ordinary turns, deletion markers and summaries."""
+    records: list[dict] = []
+    dropped: set[str] = set()
+    summaries: list[dict] = []
+    cut = ""
+    for row in rows:
+        kind = row.get("type")
+        if kind == _HISTORY_DROP_TYPE:
+            dropped.update(str(digest) for digest in row.get("digests") or ())
+            before = str(row.get("before") or "")
+            if before:
+                # The archive position matters even if a stale summary carries a later time.
+                summaries.clear()
+                cut = max(cut, before)
+        elif kind == "summary":
+            summaries.append(row)
+        else:
+            records.append(row)
+    return records, dropped, cut, summaries
+
+
+def _is_local_history_time(value: object) -> bool:
+    instant = _parse_instant(value)
+    return instant is not None and instant.tzinfo is None and instant.isoformat() == value
+
+
+def _first_removed_turn(archived: list[dict], dropped: set[str], cut: str) -> str | None:
+    first = None
+    for row in archived:
+        if _record_digest(row) not in dropped:
+            continue
+        at = row.get("timestamp")
+        if not _is_local_history_time(at):
+            return ""
+        if at >= cut and (first is None or at < first):
+            first = at
+    return first
+
+
+def _summary_survives_history_drop(
+    summary: dict, *, cut: str, dropped: set[str], first_removed: str | None,
+) -> bool:
+    """A summary must prove its coverage stays on the visible side of every removal."""
+    covers = summary.get("covers_before")
+    if cut:
+        # A summary after a clear must both cover and have been written in the
+        # new history. Missing or incomparable times cannot establish either.
+        written = summary.get("timestamp")
+        if not all(_is_local_history_time(value) for value in (cut, covers, written)):
+            return False
+        if not cut < covers <= written:
+            return False
+    if first_removed is not None and (not isinstance(covers, str) or not covers or covers >= first_removed):
+        return False
+    return not dropped or (
+        _record_digest(summary) not in dropped
+        and str(summary.get("untrimmed_summary_digest") or "") not in dropped
+    )
 
 
 def _filter_archive_lines(
@@ -1643,8 +1704,8 @@ class Session:
         about it: one is written per compaction, so a long session accumulates hundreds,
         and the display shows the boundary it is living behind — the summary
         `history.jsonl` holds — not every boundary the conversation ever had. A rewind
-        still needs them, and `covers_before` is what it reads: a summary is written
-        after the records it covers, so its position cannot say how far back it reaches.
+        still needs summaries after the latest clear marker. Position relative to
+        the marker proves archive order, and `covers_before` describes coverage.
 
         A marker names what it took out in one of two ways. `digests` is the
         content-removal spelling: a handful of records, named one by one. `before` is the
@@ -1655,6 +1716,9 @@ class Session:
         Files are read in name order, and `history_YYMMDD` sorts chronologically, so the
         result is the order the records were written in.
         """
+        return _collect_archive_history(self._iter_archive_rows())
+
+    def _iter_archive_rows(self) -> Iterator[dict]:
         directory = self._history_dir()
         try:
             entries = sorted(directory.iterdir())
@@ -1663,11 +1727,7 @@ class Session:
                 "session %s: cannot list %s for reading: %s",
                 self.session_id, directory, exc,
             )
-            return [], set(), "", []
-        records: list[dict] = []
-        dropped: set[str] = set()
-        summaries: list[dict] = []
-        cut = ""
+            return
         for entry in entries:
             if not _DAILY_ARCHIVE_NAME.match(entry.name):
                 continue
@@ -1691,20 +1751,10 @@ class Session:
                                 "corrupt line in %s, skipping", entry.name,
                             )
                             continue
-                        if not isinstance(parsed, dict):
-                            continue
-                        if parsed.get("type") == _HISTORY_DROP_TYPE:
-                            dropped.update(str(d) for d in parsed.get("digests") or ())
-                            cut = max(cut, str(parsed.get("before") or ""))
-                            continue
-                        if parsed.get("type") == "summary":
-                            summaries.append(parsed)
-                            continue
-                        records.append(parsed)
+                        if isinstance(parsed, dict):
+                            yield parsed
             except OSError as exc:
                 logger.warning("cannot read %s: %s", entry.name, exc)
-                continue
-        return records, dropped, cut, summaries
 
     def read_transcript(self) -> list[dict]:
         """The conversation as the interface shows it — everything, not only the tail.
@@ -1845,62 +1895,65 @@ class Session:
         if index < 0 or index >= len(shown):
             raise IndexError(f"record_index {index} out of range (0-{len(shown) - 1})")
         kept = shown[:index]
-        summary_at = next(
-            (i for i in range(len(kept) - 1, -1, -1) if kept[i].get("type") == "summary"),
-            None,
-        )
-        if summary_at is not None:
+        # A digest can identify a removed turn that is already absent from
+        # `shown` but was included in a previously written summary.
+        first_removed = _first_removed_turn(archived, dropped, cut) if dropped else None
+
+        def survives(summary):
+            return _summary_survives_history_drop(
+                summary, cut=cut, dropped=dropped, first_removed=first_removed,
+            )
+
+        for summary_at in range(len(kept) - 1, -1, -1):
             summary = kept[summary_at]
+            if summary.get("type") != "summary" or not survives(summary):
+                continue
+            archive_summary = self._summary_for_archive(summary, summaries)
+            if not survives(archive_summary):
+                continue
+            if cut:
+                digest = _record_digest(archive_summary)
+                if not any(row == archive_summary and _record_digest(row) == digest for row in summaries):
+                    continue
             if not str(summary.get("covers_before") or ""):
                 logger.warning(
                     "session %s: summary %s carries no covers_before, so the records it "
                     "stands in for stay out of the model's context after this rewind",
                     self.session_id, summary.get("compact_id"),
                 )
-            new_history = [summary] + kept[summary_at + 1:]
+            new_history = [summary] + [r for r in kept[summary_at + 1:] if r.get("type") != "summary"]
+            break
         else:
             # The newest archived summary whose coverage ends at or before the first
             # record this cut removes: every record it stands in for is one the cut
             # keeps, so it can take their place. A summary reaching past that instant
             # covers records the host just cut away, and is not this cut's to use.
-            dropped_at = str(shown[index].get("timestamp", ""))
+            dropped_at = str(shown[index].get("timestamp") or "")
             candidates = [
                 s for s in summaries
-                if dropped_at
-                and (covers := str(s.get("covers_before") or ""))
+                if kept and dropped_at and (not cut or _is_local_history_time(dropped_at))
+                and isinstance(covers := s.get("covers_before"), str) and covers
                 and covers <= dropped_at
-                and (not cut or str(s.get("timestamp") or "") >= cut)
-                and (not dropped or _record_digest(s) not in dropped)
+                and survives(s)
             ]
-            summary = (
-                max(candidates, key=lambda s: str(s.get("covers_before") or ""))
-                if candidates else None
-            )
-            if summary is None:
-                # Nothing stands in for what the screen keeps, so the model reads those
-                # records themselves — the one case that still pays full price, and only
-                # for a conversation no compaction ever covered.
-                new_history = kept
-            else:
-                covers_before = str(summary.get("covers_before") or "")
+            if any(s["covers_before"] == dropped_at for s in candidates) and (
+                sum(r.get("timestamp") == dropped_at for r in archived) > 1
+            ):
+                # The same instant can name several records at opposite sides of the cut.
+                candidates = [s for s in candidates if s["covers_before"] < dropped_at]
+            archive_summary = summary = max(candidates, key=lambda s: s["covers_before"], default=None)
+            new_history = [r for r in kept if r.get("type") != "summary"]
+            if summary is not None:
                 new_history = [summary] + [
-                    r for r in kept
-                    if str(r.get("timestamp", "")) >= covers_before
+                    r for r in new_history
+                    if str(r.get("timestamp", "")) >= summary["covers_before"]
                 ]
 
-        archive_summary = None
         shortened_to_archive = None
-        if summary is not None:
-            archive_summary = self._summary_for_archive(summary, summaries)
-            if archive_summary is not summary and (
-                (cut and str(archive_summary.get("timestamp") or "") < cut)
-                or _record_digest(archive_summary) in dropped
-            ):
-                archive_summary = summary
-            if archive_summary is summary and summary.get("truncated") is True:
-                digest = _record_digest(summary)
-                if not any(row == summary and _record_digest(row) == digest for row in summaries):
-                    shortened_to_archive = summary
+        if archive_summary is summary and summary is not None and summary.get("truncated") is True:
+            digest = _record_digest(summary)
+            if not any(row == summary and _record_digest(row) == digest for row in summaries):
+                shortened_to_archive = summary
 
         previous = self._history_meta_for_rewrite()
         standing = [archive_summary] if archive_summary is not None else []
@@ -1927,33 +1980,45 @@ class Session:
 
     def _summary_for_archive(self, summary: dict, archived: list[dict]) -> dict:
         """Resolve a shortened live summary to its one verifiable archive source."""
+        if summary.get("truncated") is not True:
+            return summary
+        digest = _record_digest(summary)
+        if any(row == summary and _record_digest(row) == digest for row in archived):
+            # A bounded copy already persisted after an unresolved cut.
+            return summary
+
+        original = None
+        for candidate in self._original_summaries(summary, archived):
+            if original is not None:
+                return summary
+            original = candidate
+        return original if original is not None else summary
+
+    def _original_summaries(self, summary: dict, archived: list[dict]) -> Iterator[dict]:
+        """Find archive records proven to be possible sources of a shortened summary."""
         content = summary.get("content")
         if summary.get("truncated") is not True or not isinstance(content, str):
-            return summary
+            return
 
         digest = _record_digest(summary)
         source_digest = summary.get("untrimmed_summary_digest")
         budget = None
         if "untrimmed_summary_digest" in summary:
             if not isinstance(source_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", source_digest):
-                return summary
+                return
         else:
             # Legacy rows can be replayed only when the cut left some source text
             # and the compaction metadata is present. The whole replay must match.
             if not all(isinstance(summary.get(key), str) and summary[key]
                        for key in ("timestamp", "covers_before")):
-                return summary
+                return
             prefix, _, notice = content.rpartition("\n\n[truncated on compaction: ")
             budget_match = re.search(r"may hold at most ([0-9]{1,19});", notice)
             if not prefix or budget_match is None:
-                return summary
+                return
             budget = int(budget_match[1])
 
-        original = None
         for candidate in archived:
-            if candidate == summary and _record_digest(candidate) == digest:
-                # This bounded copy was already archived after an unresolved cut.
-                return summary
             full = candidate.get("content")
             if candidate.get("truncated") or not isinstance(full, str):
                 continue
@@ -1967,10 +2032,7 @@ class Session:
                     continue
             elif _record_digest(candidate) != source_digest:
                 continue
-            if original is not None:
-                return summary
-            original = candidate
-        return original if original is not None else summary
+            yield candidate
 
     def _trim_daily_archives(
         self,
@@ -2176,12 +2238,21 @@ class Session:
         """
         share = max(1, max_tail_chars // max(1, len(recent)))
         fitted: list[dict] = []
+        archive_summaries = None
         for record in recent:
             if self._record_chars(record) > share:
                 shortened = self._trim_record(record, share)
                 if (record.get("type") == "summary" and not record.get("truncated")
                         and shortened.get("truncated") is True):
                     shortened["untrimmed_summary_digest"] = _record_digest(record)
+                elif (record.get("type") == "summary" and shortened.get("truncated") is True
+                      and "untrimmed_summary_digest" not in record):
+                    # The next truncation replaces the legacy notice that can
+                    # prove the first cut. Resolve its source while it still can.
+                    if archive_summaries is None:
+                        archive_summaries = self._archive_records()[3]
+                    source = self._summary_for_archive(record, archive_summaries)
+                    shortened["untrimmed_summary_digest"] = _record_digest(source) if source is not record else ""
                 record = shortened
             fitted.append(record)
         return fitted
@@ -2304,7 +2375,13 @@ class Session:
         still the caller's decision, and refusing it would leave the content in the file
         the model reads.
         """
-        digests = sorted({_record_digest(r) for r in records})
+        digests = set()
+        for record in records:
+            digests.add(_record_digest(record))
+            source = record.get("untrimmed_summary_digest")
+            if (record.get("type") == "summary" and isinstance(source, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", source)):
+                digests.add(source)
         if not digests and before is None:
             return
         marker: dict = {
@@ -2312,7 +2389,7 @@ class Session:
             "type": _HISTORY_DROP_TYPE,
         }
         if digests:
-            marker["digests"] = digests
+            marker["digests"] = sorted(digests)
         if before is not None:
             marker["before"] = before
         path = self._daily_history_path()
@@ -2353,7 +2430,8 @@ class Session:
 
         Returns the number of records that left the transcript.
         """
-        transcript = self.read_transcript()
+        archived, dropped, cut, summaries = self._archive_records()
+        transcript = self._compose_transcript(archived, dropped, cut)
         doomed_positions = sorted(
             p for p in positions if isinstance(p, int) and 0 <= p < len(transcript)
         )
@@ -2366,7 +2444,12 @@ class Session:
         previous = self._history_meta_for_rewrite()
         # The archive keeps every record it ever received, so the removal has to say
         # which ones it took out — otherwise the transcript read hands them back.
-        self._note_dropped_records(taken)
+        originals = [
+            source for row in taken
+            if row.get("type") == "summary" and "untrimmed_summary_digest" not in row
+            for source in self._original_summaries(row, summaries)
+        ]
+        self._note_dropped_records(taken + originals)
         removed = len(taken)
         if len(kept) != len(records):
             changes = self._replace_history(kept, previous)

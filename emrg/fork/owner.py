@@ -81,7 +81,7 @@ _SELF_CHECK_GUIDE = {
     ),
     "session_settings": dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py"),
-        source="Session._save_meta_with_title", line=2155,
+        source="Session._save_meta_with_title", line=2546,
         fixture="emrg/fork/self_checks.py::_session_settings",
         expected=("An unrelated metadata update preserves the read-only tier, revoked paths, explicit empty MCP "
                   "selection and persisted message count. A reset removes only the named setting."),
@@ -90,10 +90,10 @@ _SELF_CHECK_GUIDE = {
     ),
     "history_rewind": dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_session.py"),
-        source="_filter_archive_lines", line=633,
+        source="_filter_archive_lines", line=694,
         fixture="emrg/fork/self_checks.py::_history_rewind",
-        expected=("Rewind keeps the selected summary when IDs repeat. A shortened summary keeps its "
-                  "verified archive source, or only the shortened text if the source cannot be proved."),
+        expected=("Rewind respects clear and drop markers and keeps the selected summary when IDs repeat. "
+                  "A shortened summary keeps its verified original when eligible."),
         verify=("Compare the in-memory _history_rewind controls, then trace Session.rewind_to using "
                 "test_second_rewind_does_not_restore_removed_summary and synthetic data only."),
     ),
@@ -105,7 +105,7 @@ _SESSION_SETTINGS_FINDINGS = {
         verify="Compare the saved metadata after Session.set_depth(1) with the fixture's original settings.",
     ),
     _SessionSettingsCase.RESET.value: dict(
-        source="_merge_meta_settings", line=676,
+        source="_merge_meta_settings", line=994,
         expected="An explicit reset removes only its own key and preserves the other settings and message count.",
         verify="Compare the metadata after Session.set_mcp_servers(None) and Session.set_sandbox_withheld([]).",
     ),
@@ -115,6 +115,35 @@ _SESSION_SETTINGS_FINDINGS = {
     ),
 }
 _HISTORY_REWIND_FINDINGS = {
+    _HistoryRewindCase.ARCHIVE_CLEAR_ORDER.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_collect_archive_history", line=633,
+        expected="An archive row before the latest clear marker is ineligible even if its timestamps look new.",
+        verify=("Compare the archive rows on both sides of the clear marker in _history_rewind. "
+                "Trace the order of per-day archives in Session._archive_records and the synthetic reopen test."),
+    ),
+    _HistoryRewindCase.PRE_CLEAR_SUMMARY.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_summary_survives_history_drop", line=673,
+        expected="A summary from before the last clear, or without proof of later coverage, stays out.",
+        verify=("Compare the pre-clear poisons with the post-clear control in _history_rewind. "
+                "Trace how _archive_records excludes earlier rows and how both branches of "
+                "Session.rewind_to reject ineligible summaries. Check the synthetic reopen test."),
+    ),
+    _HistoryRewindCase.POST_CLEAR_SUMMARY.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_summary_survives_history_drop", line=673,
+        expected="The control summary written and covering only history after the last clear remains eligible.",
+        verify=("Compare the control's coverage and write times with the last clear. Trace the selected "
+                "summary through Session.rewind_to and reopening the synthetic chat."),
+    ),
+    _HistoryRewindCase.DROPPED_SUMMARY_COVERAGE.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_summary_survives_history_drop", line=673,
+        expected="A summary whose coverage may include a removed turn stays out.",
+        verify=("Compare the synthetic drop time against coverage. Trace _first_removed_turn and the "
+                "digest markers in Session.rewind_to, including the control for a later removed turn."),
+    ),
     _HistoryRewindCase.KEEP_SUMMARY.value: dict(
         expected="The selected summary survives even when its stored key order and spacing differ.",
         verify="Compare the parsed summary with the selected record in the positive control.",
@@ -130,21 +159,28 @@ _HISTORY_REWIND_FINDINGS = {
     ),
     _HistoryRewindCase.TRUNCATED_SUMMARY.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_for_archive", line=1928,
+        source="_summary_for_archive", line=1981,
         expected="A single legacy archive record that exactly reproduces the cut survives in full.",
         verify="Trace the legacy notice replay and archive filtering from Session.rewind_to.",
     ),
     _HistoryRewindCase.AMBIGUOUS_SUMMARY.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_for_archive", line=1928,
+        source="_summary_for_archive", line=1981,
         expected="When two legacy sources reproduce the cut, the archive keeps only the shortened summary.",
         verify="Compare the identical-prefix control with the bounded archive fallback in Session.rewind_to.",
     ),
     _HistoryRewindCase.SUMMARY_SOURCE.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_fit_tail", line=2159,
+        source="_fit_tail", line=2221,
         expected="Two cuts retain the first source fingerprint and keep only its matching archive copy.",
         verify="Trace the source fingerprint from Session._fit_tail to archive selection in Session.rewind_to.",
+    ),
+    _HistoryRewindCase.LEGACY_SUMMARY_SOURCE.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
+        source="_fit_tail", line=2221,
+        expected="Re-trimming a legacy summary preserves the fingerprint of its one verified full source.",
+        verify=("Trace the legacy notice replay through _summary_for_archive before _fit_tail replaces the "
+                "notice. Compare the Unicode fixture across compactions and the second rewind."),
     ),
 }
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
@@ -259,8 +295,10 @@ def instructions(rules, chat):
         "It runs built-in synthetic checks locally. If unclear, ask the owner for a direct command. "
         "For a regression, start with the first tracked path near the source symbol and the named fixture. "
         "Use emrg_local read on the relevant sections only. Read another path only to answer an open question. "
-        "For history_rewind, compare the selected and discarded summary in the synthetic fixture and "
-        "trace archive filtering and selection on the second rewind. Do not open a real chat archive. "
+        "For history_rewind, compare the failed synthetic summary with its control and trace the "
+        "reported stage of Session.rewind_to. For clear or drop findings, check both summary paths "
+        "and the corresponding markers. For legacy truncation, trace source matching before re-trimming. "
+        "Use synthetic archives only. "
         "Report the exact failed fixture and case if supplied, its expected outcome, the first unverified step, "
         "and that you made no edits. For an unavailable check, report the gap without inferring a failed case. "
         "Only self_check, list and read are available through emrg_local for that command. "

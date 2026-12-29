@@ -50,6 +50,46 @@ def test_history_rewind_fixture_has_no_storage_access(monkeypatch):
     assert result is True
 
 
+@pytest.mark.parametrize(("fault", "case"), [
+    ("True", "pre_clear_summary"),
+    ("False", "post_clear_summary"),
+])
+def test_history_rewind_checks_both_sides_of_clear(monkeypatch, fault, case):
+    assert self_checks._history_rewind() is True
+    source = inspect.getsource(session_module._summary_survives_history_drop)
+    anchor = "if not cut < covers <= written:"
+    assert source.count(anchor) == 1
+    namespace = vars(session_module).copy()
+    exec(source.replace(anchor, f"if not {fault}:"), namespace)
+    monkeypatch.setattr(session_module, "_summary_survives_history_drop",
+                        namespace["_summary_survives_history_drop"])
+    assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == ("regression", case)
+
+
+def test_history_rewind_detects_a_summary_covering_a_removed_turn(monkeypatch):
+    comparator = session_module._summary_survives_history_drop
+    assert self_checks._history_rewind() is True
+
+    def ignore_removed_turn(summary, *, cut, dropped, first_removed):
+        return comparator(summary, cut=cut, dropped=dropped, first_removed=None)
+
+    monkeypatch.setattr(session_module, "_summary_survives_history_drop", ignore_removed_turn)
+    assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == (
+        "regression", "dropped_summary_coverage",
+    )
+
+
+def test_history_rewind_catches_summaries_before_the_clear_marker(monkeypatch):
+    assert self_checks._history_rewind() is True
+    source = inspect.getsource(session_module._collect_archive_history)
+    anchor = "summaries.clear()"
+    assert source.count(anchor) == 1
+    namespace = vars(session_module).copy()
+    exec(source.replace(anchor, "pass"), namespace)
+    monkeypatch.setattr(session_module, "_collect_archive_history", namespace["_collect_archive_history"])
+    assert asyncio.run(self_checks._evaluate_with_case("history_rewind")) == ("regression", "archive_clear_order")
+
+
 @pytest.mark.parametrize(("predicate", "case"), [
     ("False", "keep_summary"),
     ("True", "distinct_id"),
@@ -75,6 +115,8 @@ def test_history_rewind_detects_production_filter_mutations(monkeypatch, predica
      "if original is not None:\n            return original", "ambiguous_summary"),
     ("_fit_tail", 'shortened["untrimmed_summary_digest"] = _record_digest(record)',
      "pass", "summary_source"),
+    ("_fit_tail", "source = self._summary_for_archive(record, archive_summaries)",
+     "source = record", "legacy_summary_source"),
 ])
 def test_history_rewind_detects_truncation_mutations(monkeypatch, method, original, mutation, case):
     assert self_checks._history_rewind() is True

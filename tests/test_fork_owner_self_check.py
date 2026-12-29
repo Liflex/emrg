@@ -80,6 +80,25 @@ def test_diagnosis_detects_lost_full_summary_through_rewind(tmp_path, monkeypatc
     assert "history_rewind" not in fresh["findings"]
 
 
+def test_diagnosis_reports_pre_clear_summary_and_only_a_fixed_case(tmp_path, monkeypatch):
+    from emrg import session as session_module
+
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(session_module, "_summary_survives_history_drop", lambda *_args, **_kwargs: True)
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "faulty-clear"))
+
+    finding, = diagnosis["findings"].values()
+    assert diagnosis["edits"] is False
+    assert finding["status"] == "regression" and finding["case"] == "pre_clear_summary"
+    assert finding["source"] == "_summary_survives_history_drop"
+    assert finding["fixture"] == "emrg/fork/self_checks.py::_history_rewind"
+    assert "_archive_records" in finding["verify"] and "Session.rewind_to" in finding["verify"]
+    assert "synthetic pre-clear poison" not in json.dumps(diagnosis)
+    fresh = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "healthy-clear"))
+    assert "history_rewind" not in fresh["findings"]
+
+
 @pytest.mark.parametrize("fault", ["implicit_fallback", "missing_child_signal"])
 def test_diagnosis_reports_cancel_scope_regressions(tmp_path, monkeypatch, fault):
     from emrg.server.daemon import EmrgServer
