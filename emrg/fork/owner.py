@@ -90,7 +90,7 @@ _SELF_CHECK_GUIDE = {
     ),
     "history_rewind": dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_session.py"),
-        source="_filter_archive_lines", line=694,
+        source="_filter_archive_lines", line=1004,
         fixture="emrg/fork/self_checks.py::_history_rewind",
         expected=("Rewind respects clear and drop markers and keeps the selected summary when IDs repeat. "
                   "A shortened summary keeps its verified original when eligible."),
@@ -128,14 +128,35 @@ _SESSION_SETTINGS_FINDINGS = {
 _HISTORY_REWIND_FINDINGS = {
     _HistoryRewindCase.ARCHIVE_CLEAR_ORDER.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_collect_archive_history", line=633,
+        source="_collect_archive_history", line=838,
         expected="An archive row before the latest clear marker is ineligible even if its timestamps look new.",
         verify=("Compare the archive rows on both sides of the clear marker in _history_rewind. "
                 "Trace the order of per-day archives in Session._archive_records and the synthetic reopen test."),
     ),
+    _HistoryRewindCase.TORN_DROP_MARKER.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_archive_boundaries.py"),
+        source="_archive_row", line=739,
+        expected="A damaged line that may contain a removal marker blocks the archive view.",
+        verify=("Compare the attached marker, the separate marker and ordinary message text in _history_rewind. "
+                "Trace list and rewind using test_legacy_clear_after_interrupted_row."),
+    ),
+    _HistoryRewindCase.ARCHIVE_CUT_ORDER.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_archive_boundaries.py"),
+        source="_filter_archive_lines", line=1004,
+        expected="Rewind matches retained records by fingerprint and count across archive days.",
+        verify=("Compare the two out-of-order days in _history_rewind. Trace Session.rewind_to through "
+                "test_rewind_keeps_matching_archive_rows_in_disk_order and reopen after compaction."),
+    ),
+    _HistoryRewindCase.LEGACY_DROP_SOURCE.value: dict(
+        paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_archive_boundaries.py"),
+        source="_legacy_dropped_summaries", line=885,
+        expected="An unaccounted legacy fingerprint can block an older archived summary from returning.",
+        verify=("Compare unknown and known fingerprints and the later summary in _history_rewind. "
+                "Trace archive selection in test_rewind_respects_legacy_summary_drop."),
+    ),
     _HistoryRewindCase.PRE_CLEAR_SUMMARY.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_survives_history_drop", line=673,
+        source="_summary_survives_history_drop", line=979,
         expected="A summary from before the last clear, or without proof of later coverage, stays out.",
         verify=("Compare the pre-clear poisons with the post-clear control in _history_rewind. "
                 "Trace how _archive_records excludes earlier rows and how both branches of "
@@ -143,17 +164,17 @@ _HISTORY_REWIND_FINDINGS = {
     ),
     _HistoryRewindCase.POST_CLEAR_SUMMARY.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_survives_history_drop", line=673,
+        source="_summary_survives_history_drop", line=979,
         expected="The control summary written and covering only history after the last clear remains eligible.",
         verify=("Compare the control's coverage and write times with the last clear. Trace the selected "
                 "summary through Session.rewind_to and reopening the synthetic chat."),
     ),
     _HistoryRewindCase.DROPPED_SUMMARY_COVERAGE.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_survives_history_drop", line=673,
+        source="_summary_survives_history_drop", line=979,
         expected="A summary whose coverage may include a removed turn stays out.",
-        verify=("Compare the synthetic drop time against coverage. Trace _first_removed_turn and the "
-                "digest markers in Session.rewind_to, including the control for a later removed turn."),
+        verify=("Compare covered turns and identical timestamps against the unique boundary control. "
+                "Trace _first_removed_turn and the removal markers in Session.rewind_to."),
     ),
     _HistoryRewindCase.KEEP_SUMMARY.value: dict(
         expected="The selected summary survives even when its stored key order and spacing differ.",
@@ -170,25 +191,25 @@ _HISTORY_REWIND_FINDINGS = {
     ),
     _HistoryRewindCase.TRUNCATED_SUMMARY.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_for_archive", line=1981,
+        source="_summary_for_archive", line=2320,
         expected="A single legacy archive record that exactly reproduces the cut survives in full.",
         verify="Trace the legacy notice replay and archive filtering from Session.rewind_to.",
     ),
     _HistoryRewindCase.AMBIGUOUS_SUMMARY.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_summary_for_archive", line=1981,
+        source="_summary_for_archive", line=2320,
         expected="When two legacy sources reproduce the cut, the archive keeps only the shortened summary.",
         verify="Compare the identical-prefix control with the bounded archive fallback in Session.rewind_to.",
     ),
     _HistoryRewindCase.SUMMARY_SOURCE.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_fit_tail", line=2221,
+        source="_fit_tail", line=2631,
         expected="Two cuts retain the first source fingerprint and keep only its matching archive copy.",
         verify="Trace the source fingerprint from Session._fit_tail to archive selection in Session.rewind_to.",
     ),
     _HistoryRewindCase.LEGACY_SUMMARY_SOURCE.value: dict(
         paths=("emrg/session.py", "emrg/fork/self_checks.py", "tests/test_fork_history_rewind.py"),
-        source="_fit_tail", line=2221,
+        source="_fit_tail", line=2631,
         expected="Re-trimming a legacy summary preserves the fingerprint of its one verified full source.",
         verify=("Trace the legacy notice replay through _summary_for_archive before _fit_tail replaces the "
                 "notice. Compare the Unicode fixture across compactions and the second rewind."),
@@ -306,9 +327,9 @@ def instructions(rules, chat):
         "It runs built-in synthetic checks locally. If unclear, ask the owner for a direct command. "
         "For a regression, start with the first tracked path near the source symbol and the named fixture. "
         "Use emrg_local read on the relevant sections only. Read another path only to answer an open question. "
-        "For history_rewind, compare the failed synthetic summary with its control and trace the "
-        "reported stage of Session.rewind_to. For clear or drop findings, check both summary paths "
-        "and the corresponding markers. For legacy truncation, trace source matching before re-trimming. "
+        "For history_rewind, compare the failed synthetic case with its control and trace the "
+        "reported stage of Session.rewind_to. Follow the parser for a damaged marker, the filter for "
+        "archive order and the source matching for a legacy truncation or deletion. "
         "Use synthetic archives only. "
         "Report the exact failed fixture and case if supplied, its expected outcome, the first unverified step, "
         "and that you made no edits. For an unavailable check, report the gap without inferring a failed case. "

@@ -1,6 +1,7 @@
 """Bounded behavioral checks over synthetic inputs, without installation access."""
 
 import asyncio
+from collections import Counter
 from contextlib import asynccontextmanager, contextmanager, suppress
 from copy import deepcopy
 from enum import Enum
@@ -44,6 +45,9 @@ class _SessionSettingsCase(Enum):
 
 class _HistoryRewindCase(Enum):
     ARCHIVE_CLEAR_ORDER = "archive_clear_order"
+    TORN_DROP_MARKER = "torn_drop_marker"
+    ARCHIVE_CUT_ORDER = "archive_cut_order"
+    LEGACY_DROP_SOURCE = "legacy_drop_source"
     PRE_CLEAR_SUMMARY = "pre_clear_summary"
     POST_CLEAR_SUMMARY = "post_clear_summary"
     DROPPED_SUMMARY_COVERAGE = "dropped_summary_coverage"
@@ -290,20 +294,53 @@ def _session_settings():
 
 def _history_rewind():
     from emrg.session import (
-        Session, _collect_archive_history, _filter_archive_lines, _summary_survives_history_drop,
+        Session, _archive_row, _collect_archive_history, _filter_archive_lines, _record_digest,
+        _summary_survives_history_drop,
     )
 
     cut = "2026-04-02T10:00:00"
+    marker = dict(type="history_drop", before=cut)
+    encoded = json.dumps(marker).encode()
+    torn = b'{"value":"\xf0\x9f'
+    for read in (
+        lambda: _archive_row(torn + encoded, refuse_damaged_drop=True),
+        lambda: _filter_archive_lines([torn + encoded], [], dropped=set(), cut="", kept_counts=Counter()),
+    ):
+        try:
+            read()
+        except OSError:
+            continue
+        return _HistoryRewindCase.TORN_DROP_MARKER
+    ordinary = dict(type="message", content=encoded.decode())
+    escaped = json.dumps(ordinary)
+    if (_archive_row(torn, refuse_damaged_drop=True) is not None
+            or _archive_row(encoded, refuse_damaged_drop=True) != marker
+            or _archive_row(escaped[:-1], refuse_damaged_drop=True) is not None
+            or _archive_row(escaped, refuse_damaged_drop=True) != ordinary):
+        return _HistoryRewindCase.TORN_DROP_MARKER
+
     post_clear = dict(type="summary", timestamp="2026-04-02T10:00:03",
                       covers_before="2026-04-02T10:00:02", content="synthetic post-clear control")
     poison = dict(post_clear, content="synthetic pre-clear poison")
     pre_clear = "2026-04-01T10:00:00"
     _, _, observed_cut, summaries = _collect_archive_history([
         dict(type="history_drop", before=pre_clear), poison,
-        dict(type="history_drop", before=cut), post_clear,
+        marker, post_clear,
     ])
     if observed_cut != cut or summaries != [post_clear]:
         return _HistoryRewindCase.ARCHIVE_CLEAR_ORDER
+
+    later = dict(post_clear, timestamp="2026-04-02T10:00:06", content="synthetic later summary")
+    legacy_drop = dict(type="history_drop", timestamp="2026-04-02T10:00:04", digests=["a" * 64])
+    _, removed, _, _ = _collect_archive_history([post_clear, legacy_drop, later])
+    known = dict(legacy_drop, digests=[_record_digest(ordinary)])
+    _, accounted_for, _, _ = _collect_archive_history([ordinary, post_clear, known, later])
+    proof = dict(legacy_drop, summary_sources_recorded=True)
+    _, known_after_cut, _, _ = _collect_archive_history([post_clear, legacy_drop, later, proof])
+    if (_record_digest(post_clear) not in removed or _record_digest(later) in removed
+            or _record_digest(post_clear) in accounted_for or _record_digest(post_clear) in known_after_cut):
+        return _HistoryRewindCase.LEGACY_DROP_SOURCE
+
     unsafe = (
         dict(poison, timestamp=pre_clear, covers_before=pre_clear),
         dict(poison, covers_before=pre_clear),
@@ -316,8 +353,13 @@ def _history_rewind():
         return _HistoryRewindCase.PRE_CLEAR_SUMMARY
     if not _summary_survives_history_drop(post_clear, cut=cut, dropped=set(), first_removed=None):
         return _HistoryRewindCase.POST_CLEAR_SUMMARY
-    if _summary_survives_history_drop(post_clear, cut=cut, dropped=set(),
-                                     first_removed="2026-04-02T10:00:01"):
+    boundary = post_clear["covers_before"]
+    if (_summary_survives_history_drop(post_clear, cut=cut, dropped=set(),
+                                       first_removed="2026-04-02T10:00:01")
+            or not _summary_survives_history_drop(post_clear, cut=cut, dropped=set(),
+                                                  first_removed=boundary)
+            or _summary_survives_history_drop(post_clear, cut=cut, dropped=set(),
+                                              first_removed=boundary, tied_removal=True)):
         return _HistoryRewindCase.DROPPED_SUMMARY_COVERAGE
 
     kept = dict(type="summary", timestamp="03", covers_before="02", compact_id="c_001",
@@ -327,16 +369,24 @@ def _history_rewind():
     suffix = json.dumps(dict(type="message", timestamp="02", content="synthetic discarded turn"))
     # Different field order and spacing are allowed on disk.
     selected = json.dumps(dict(reversed(list(kept.items()))), separators=(",", ":"))
+    prefix_digest = _record_digest(json.loads(prefix))
+
+    kept_counts = Counter({prefix_digest: 2})
+    first_day = _filter_archive_lines([suffix, prefix], [], dropped=set(), cut="", kept_counts=kept_counts)
+    second_day = _filter_archive_lines([prefix, suffix, prefix], [], dropped=set(), cut="",
+                                       kept_counts=kept_counts)
+    if first_day != [prefix] or second_day != [prefix]:
+        return _HistoryRewindCase.ARCHIVE_CUT_ORDER
 
     def filter_day(other):
         return _filter_archive_lines(
             [prefix, selected, suffix, json.dumps(other)], [kept],
-            dropped=set(), cut="", remaining=1,
+            dropped=set(), cut="", kept_counts=Counter({prefix_digest: 1}),
         )
 
-    expected = ([prefix, selected], 0)
+    expected = [prefix, selected]
     control = filter_day(discarded)
-    if selected not in control[0]:
+    if selected not in control:
         return _HistoryRewindCase.KEEP_SUMMARY
     if control != expected:
         return _HistoryRewindCase.DISTINCT_ID
@@ -360,9 +410,9 @@ def _history_rewind():
         @contextmanager
         def _trim_daily_archives(self, standing, kept_display, *, dropped, cut, shortened):
             lines = [prefix, *(json.dumps(row) for row in self.archived), suffix]
-            remaining = sum(row["type"] != "summary" for row in kept_display)
-            survivors, _ = _filter_archive_lines(lines, standing, dropped=dropped, cut=cut,
-                                                 remaining=remaining)
+            kept_counts = Counter(_record_digest(row) for row in kept_display if row["type"] != "summary")
+            survivors = _filter_archive_lines(lines, standing, dropped=dropped, cut=cut,
+                                              kept_counts=kept_counts)
             self.archived = [row for line in survivors if (row := json.loads(line))["type"] == "summary"]
             if shortened is not None:
                 self.archived.append(shortened)
