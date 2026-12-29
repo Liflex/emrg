@@ -1,8 +1,8 @@
 # [EMRG — оригинальный README / Original README](https://github.com/argszero/emrg/blob/master/README.md)
 
-**Liflex** — форк EMRG, который развивает философию самоулучшения агента. Агент может менять собственный код и проверять результат. Вы решаете, какие изменения войдут в вашу версию и когда они начнут работать.
+**Liflex/EMRG** — открытый форк EMRG. Мы развиваем его как личного компаньона, с которым можно вести проекты, поручать работу другим моделям и менять сам инструмент по мере того, как меняются ваши задачи.
 
-**Liflex** is a fork of EMRG that extends its philosophy of self-improvement. The agent can edit its own code and test the result. You decide which changes become part of your version and when they go live.
+**Liflex/EMRG** is an open fork of EMRG. We are building a personal companion to help you carry projects forward, delegate work to other models and reshape the tool as your needs change.
 
 [Русский](#ru) · [English](#en) · [MIT](LICENSE)
 
@@ -10,11 +10,21 @@
 
 ## Русский
 
-### Как устроен форк
+### Зачем этот форк
 
-EMRG от [argszero и участников проекта](https://github.com/argszero/emrg) развивается по правилам своего сообщества. В Liflex у каждого владельца есть своя копия Git, свои модели и свой набор модулей. Можно попросить агента изменить привычный рабочий процесс, даже если такая функция нужна только вам.
+У [оригинального EMRG](https://github.com/argszero/emrg) мы переняли идею, что агент может улучшать собственный код. В Liflex у этого процесса есть личная цель. Если вы каждую неделю объясняете одно и то же, стоит разобраться, чего не хватает. Иногда достаточно записать принятое решение в проекте. Иногда пора изменить поведение самого агента. Оба решения могут быть полезны даже одному человеку.
 
-Предположим, вы хотите видеть расходы по моделям рядом с чатом. Опишите это агенту. Он может изучить исходники, подготовить правку в отдельной рабочей копии и показать её вместе с результатами проверок. Пока вы обсуждаете предложение, открытые чаты продолжают работать. Для локального решения достаточно вашего согласия. Создавать задачу или запрос на слияние в GitHub не требуется.
+**Что остаётся с вами при смене модели.** EMRG ведёт сеанс, предоставляет инструменты и управляет поручениями. Модель можно поменять прямо в чате. В [центре личности](docs/owner-persona-mode.md) Кай начинает с редактируемого описания своей роли. У предпочтений владельца, карты знаний, рабочих приёмов и решений проекта есть отдельные документы. Вы выбираете, какой модели и в какой области их открыть. Поиск по знаниям включается отдельно. Обычная беседа сама по себе не пополняет эти документы. При смене провайдера новая модель может получить историю обычного чата, включая ваши сообщения. Личные ответы доступны только в исходном соединении.
+
+**Как ошибка становится улучшением.** Например, после очистки чата при возврате к старому сообщению снова появляется прежнее резюме. Вот как разобрать такую ошибку в EMRG.
+
+1. Сохраните задачу в **На разбор** и продолжайте работу. Позже отправьте в обычном чате отдельную команду `Проведи самопроверку EMRG`. [Встроенные проверки](docs/self-checks.md) воспроизводят известные сценарии на вымышленных данных. Сценарий `history_rewind` проверяет, как EMRG выбирает резюме по сохранённой отметке очистки. Ошибки записи и повторное открытие чата проверяются отдельно.
+2. Если сбой воспроизвёлся, отдельно попросите агента найти причину и предложить исправление. В **Изменениях** можно изучить правку и результаты испытаний в отдельной копии. Хорошая проверка ловит исходную ошибку, проходит после исправления и снова замечает ошибку, если её вернуть.
+3. Выберите конкретную редакцию или отправьте её на доработку. Перед переключением EMRG ждёт завершения активных задач. В **Журнале функций** можно посмотреть, что вошло в запущенную версию. Решение о публикации принимается отдельно.
+
+**Куда идём.** Мы хотим, чтобы компаньон помогал восстановить, как и почему менялись решения по проектам, и координировал внешних исполнителей через Herdr. Сегодня [AI TEAM](docs/owner-skills.md) внутри EMRG может запросить независимую оценку синтетического примера у одной или двух доступных моделей в режиме «Только чтение». Постоянная память обо всех разговорах и самостоятельное управление внешней командой в этот режим не входят.
+
+**Что общее, что личное.** В открытый репозиторий входят код, переиспользуемые модули, документация и тесты с вымышленными данными. У каждого владельца своя установка. Переписка, личные документы, настройки, ключи и журналы остаются вне Git. Перед коммитом проверьте содержимое файлов, описание и сведения об авторе по [правилам проекта](AGENTS.md). `.gitignore` не уберёт данные из уже отслеживаемого файла или прошлых коммитов.
 
 ### Первый запуск в Windows
 
@@ -81,11 +91,21 @@ EMRG от [argszero и участников проекта](https://github.com/a
 
 ## English
 
-### How the fork works
+### Why this fork exists
 
-[argszero and the EMRG contributors](https://github.com/argszero/emrg) continue to develop the original project under their own community rules. In Liflex, each owner has a Git checkout, a choice of models and a set of optional modules. You can ask the agent to change a workflow even if you are the only person who needs it.
+We inherited the idea that an agent can improve its own code from [the original EMRG project](https://github.com/argszero/emrg). Liflex gives that work a personal purpose. If you explain the same thing every week, what would help next time? Sometimes the answer is a project decision worth recording. Sometimes it is a change to the agent itself. Helping one person is enough reason to make either change.
 
-Suppose you want a breakdown of model costs next to your chat. Describe it to the agent. It can inspect the source, prepare a patch in a separate working tree and show you the changes and test results. Your chats stay available while you review the proposal. Your approval is enough for a local change. GitHub issues and pull requests are optional.
+**What stays with you when you change models.** EMRG manages the session, tools and delegation. You can switch models in the chat. In [Persona](docs/owner-persona-mode.md), Kai starts with an editable description of its role. Owner preferences, a knowledge map, working practices and project decisions have separate documents. You choose the recipient model and the scope it can access. Knowledge retrieval needs a separate opt-in. Ordinary conversation alone does not populate these documents. If you switch providers, the new model may receive ordinary chat history, including your messages. Personal replies stay on the original connection.
+
+**How a failure leads to an improvement.** Suppose a previous summary reappears when you rewind a conversation after clearing it. Here is how to investigate that in EMRG.
+
+1. Save a task in **For review** and keep working. Later, send `Проведи самопроверку EMRG` as a standalone message in an ordinary chat. The [built-in checks](docs/self-checks.md) replay known scenarios with synthetic data. The `history_rewind` scenario checks which summary EMRG selects given a saved marker for clearing history. Write failures and reopening the chat need separate tests.
+2. If the check reproduces the failure, ask the agent separately to investigate and propose a fix. Open **Changes** to inspect the patch and the results of testing in a separate checkout. A useful test catches the original failure, passes with the fix and fails again if the fault is reintroduced.
+3. Choose a specific revision or return it for another pass. EMRG waits for active tasks to finish before switching. The **Feature journal** shows what is in the running version. Publication requires a separate decision.
+
+**Where we are headed.** We want a companion that helps reconstruct the reasons behind project decisions and coordinates external workers through Herdr. Today the built-in [AI TEAM](docs/owner-skills.md) can ask up to two available models to review a synthetic example you provide in read-only mode. It does not maintain a permanent memory of every conversation or manage an external team.
+
+**What belongs in public.** This repository contains code, reusable modules, documentation and synthetic tests. Each owner has a separate installation. Keep conversations, personal documents, settings, credentials and logs out of Git. Follow the [project rules](AGENTS.md) to review file contents, commit messages and author details. `.gitignore` cannot remove data from tracked files or earlier commits.
 
 ### First launch on Windows
 
