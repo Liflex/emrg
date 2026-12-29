@@ -577,15 +577,24 @@ DAILY_HISTORY_DIR = "history"
 #: where they are: this module moves one class of file, so it names that class.
 _DAILY_ARCHIVE_NAME = re.compile(r"^history_\d{6}\.jsonl$")
 
+_WINDOWS_PATH_LIMIT = 260
+
+
+def _windows_path_units(path: Path) -> int:
+    # Win32 counts UTF-16 code units, with one more unit for the terminating NUL.
+    return len(str(path).encode("utf-16-le", errors="surrogatepass")) // 2
+
 
 def _daily_archive_io_path(path: Path) -> Path:
     """Use Win32 extended spelling only for ordinary absolute daily archive paths."""
-    if os.name != "nt":
+    if os.name != "nt" or _windows_path_units(path) < _WINDOWS_PATH_LIMIT:
         return path
+    return _ordinary_extended_archive_path(path)
+
+
+def _ordinary_extended_archive_path(path: Path) -> Path:
+    """Find the extended spelling without following a Windows reparse point."""
     name = str(path)
-    # MAX_PATH includes the terminating NUL. Windows counts UTF-16 code units.
-    if len(name.encode("utf-16-le", errors="surrogatepass")) < 260 * 2:
-        return path
     if not re.fullmatch(r"[A-Za-z]:\\", path.anchor) or ntpath.normpath(name) != name:
         return path
 
@@ -608,6 +617,41 @@ def _daily_archive_io_path(path: Path) -> Path:
         if attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             return path
     return Path("\\\\?\\" + name)
+
+
+def _unlink_long_daily_archives(target: Path) -> None:
+    """Remove long archives that ordinary Windows rmtree cannot unlink."""
+    # The six digits may take two UTF-16 units each. Legacy top-level files have
+    # no staging suffix. Skip all directory probes when no name can reach MAX_PATH.
+    archive_tail = len(r"\history_.jsonl") + 12
+    for directory in (target, target / DAILY_HISTORY_DIR):
+        nested = directory != target
+        max_tail = archive_tail + (len(".merging") if nested else 0)
+        if _windows_path_units(directory) + max_tail < _WINDOWS_PATH_LIMIT:
+            continue
+        try:
+            if _ordinary_extended_archive_path(directory) == directory:
+                continue
+            entries = list(directory.iterdir())
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+
+        for entry in entries:
+            staged = nested and entry.suffix in (".cut", ".merging")
+            if not _DAILY_ARCHIVE_NAME.fullmatch(entry.stem if staged else entry.name):
+                continue
+            io_path = _daily_archive_io_path(entry)
+            if io_path == entry:
+                continue
+            try:
+                info = io_path.lstat()
+            except FileNotFoundError:
+                continue
+            if (
+                stat.S_ISREG(info.st_mode)
+                and not (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            ):
+                io_path.unlink(missing_ok=True)
 
 
 #: The `type` of an archive line that is not a transcript record but a note *about* the
@@ -2499,6 +2543,8 @@ class Session:
 
         target = session_dir(cwd, session_id)
         if target.exists():
+            if os.name == "nt":
+                _unlink_long_daily_archives(target)
             shutil.rmtree(target)
             logger.info("session deleted: %s", session_id)
             # Global index (rant 2026-08-13T16:42:22): drop the deleted session.
