@@ -27,6 +27,13 @@ Use the approved [design](docs/superpowers/specs/2026-12-25-personal-fork-design
 - Keep source panels in preview until their manifest and panel match the local Git commit. Never commit or publish drafts automatically.
 - A module change cancels pending activation. Recheck the sealed candidate locally against the current module set and require a new decision. Keep revocation available even for a missing or incompatible panel.
 
+## Public repository hygiene
+
+- Commit only public improvements to source, reusable modules, documentation and synthetic tests. Keep installation state, owner material and credentials outside the checkout. Use invented fixture data, including example identities, paths and chat text.
+- Stage only the exact intended paths with `git add -- <paths>`. Review the staged filenames and the full local staged diff before committing. Check content and filenames for personal information, secrets and keys, local paths, chats, profiles, backups and screenshots containing private information. Never force-add ignored files.
+- Before any transfer or publication, review every outgoing commit and its filenames, diff, message, author and committer fields. Use approved public identities for both. Apply the same privacy check to review text and attachments. Get separate owner approval before publishing.
+- Ignore rules only filter untracked paths. Review already tracked content and check for private data embedded in otherwise public files. A clean ignore check does not replace the staged and outgoing reviews.
+
 ## Managed Codex
 
 - Keep Codex opt-in, ChatGPT-authenticated and text-only. Use the fixed CLI installation and isolated empty-tool threads only. No shell command from a profile, embedded credentials, CLI fallback, automatic provider substitution or background enrollment.

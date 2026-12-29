@@ -8,7 +8,7 @@ __pycache__/
 # `git status --porcelain` lists it as `??`, and `git add -A` stages it — the link then
 # lands in a commit and the first symptom is an unrelated test reddening (the tracked-file
 # scan reads the link's target and reports `... could not be read as UTF-8 text ([Errno 21]
-# Is a directory`). Same finding, and the same reason, as the `.emrg-*` block below.
+# Is a directory`). The same applies to the `.emrg*` rule below.
 # Verified safe: `git ls-files | grep -cE '(^|/)(node_modules|\.venv)$'` is 0.
 node_modules
 .venv
@@ -16,19 +16,103 @@ node_modules
 .emrg/logs/
 .emrg/decisions/
 .here-claude/
-# `.emrg` is an exact match, so it does NOT cover the scratch trees this repo's
-# own workflows create (`.emrg-cmp`, `.emrg-cmp2`, `.emrg-wt-*`, `.emrg-verify`).
-# Those are verification artifacts, never deliverables: one leaked into a PR as
-# ~272 KB / 5518 lines of a duplicated version tree (caught by an external
-# contributor, cycle cyc20260910-152337). Widen the pattern so the intent that
-# line states is actually enforced.
-#
-# No trailing slash: `.emrg-*/` matches directories only, so a stray *file*
-# named `.emrg-verify` stayed untracked-but-unignored and could still be swept
-# in by `git add -A` (#1119 review, how2how2how2-arch). `.emrg-*` covers both
-# forms. Verified safe: `git ls-files | grep '\.emrg-'` is empty.
-.emrg
-.emrg-*
+# Runtime and scratch names at any depth, including files and symlinks.
+.emrg*
+/.opencode
+/.codex
+/.herdr
+EMRG Liflex
+
+# Local installation and data exports. Keep ordinary source directories visible.
+/install.json
+/persona/
+/knowledge/
+/notes/
+/profiles/
+/profiles.json
+/observations/
+/sessions/
+/history/
+/logs/
+**/local/persona/
+**/local/knowledge/
+**/local/notes/
+**/local/profiles/
+**/local/profiles.json
+**/local/observations/
+**/local/sessions/
+**/local/history/
+**/local/logs/
+/SOUL.md
+/USER.md
+/TOOLS.md
+/PROJECT.md
+/MEMORY.md
+
+# Session transcripts, model traffic and the session index outside a state tree.
+history.jsonl
+history_[0-9][0-9][0-9][0-9][0-9][0-9].jsonl
+input_history.jsonl
+inbox.jsonl
+chat_history.json
+chat_history.jsonl
+chat-history.json
+chat-history.jsonl
+llm.jsonl
+llm.jsonl.[0-9]*
+session_index.json
+sessions_index.json
+session-index.json
+
+# Dotenv, local credentials and private keys, including control.key.
+.env
+.env.*
+!.env.example
+.envrc
+.git-credentials
+.netrc
+_netrc
+.htpasswd
+.ssh
+**/.aws/credentials
+credentials.json
+credentials.yaml
+credentials.yml
+credentials.toml
+secrets.json
+secrets.yaml
+secrets.yml
+secrets.toml
+id_rsa
+id_dsa
+id_ecdsa
+id_ecdsa_sk
+id_ed25519
+id_ed25519_sk
+*.key
+*.pem
+*.p12
+*.pfx
+*.ppk
+*.jks
+*.keystore
+*.kdbx
+
+# Logs, SQLite databases and their sidecars.
+*.log
+*.log.[0-9]*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
 # The test suite's own scratch directories: five `mkdtemp(dir=<this directory>)` sites in
 # `tests/test_bash_tool_sandbox.py` run a POSIX shell in a private directory and delete it in
 # a `finally` — and a `finally` does not run under SIGKILL. Measured 2026-09-17: a kill
@@ -55,6 +139,7 @@ node_modules
 *.orig
 *.rej
 *.bak
+*.bak-*
 .pytest_cache/
 /dist/
 /emrg/gui/dist/
