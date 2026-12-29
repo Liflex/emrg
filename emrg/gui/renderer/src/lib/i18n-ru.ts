@@ -226,6 +226,7 @@ export const RU_DICT: Record<string, string> = {
   "initiative.event.task_replay": "Повторная доставка — проверьте, что запрос не запускается снова",
   "initiative.event.session_settings": "Настройки сеанса — проверьте режим доступа, отозванные пути, выбор MCP и счётчик сообщений",
   "initiative.event.history_rewind": "Откат истории — проверьте сводки после очистки и удаления",
+  "initiative.event.stream_replay": "Поток ответа — проверьте повтор запроса после обрыва",
   "initiative.event.regression": "Нарушена проверяемая гарантия",
   "initiative.event.prepare": "Подготовка",
   "initiative.event.apply": "Применение",

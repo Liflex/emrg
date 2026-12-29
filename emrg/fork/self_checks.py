@@ -1,14 +1,14 @@
 """Bounded behavioral checks over synthetic inputs, without installation access."""
 
 import asyncio
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from copy import deepcopy
 from enum import Enum
 import json
 from pathlib import Path
 from threading import Thread
 from time import monotonic
-from types import SimpleNamespace
+from types import FunctionType, SimpleNamespace
 
 from .observations import SELF_CHECKS
 
@@ -410,6 +410,85 @@ def _history_rewind():
     return True
 
 
+async def _stream_replay(method):
+    from emrg.server.llm import LlmClient
+
+    async def no_wait(_delay):
+        pass
+
+    def discard_log_text(*_args, **_kwargs):
+        return ""
+
+    # Run the production method's code with local backoff and log sinks. Even the
+    # broken branch must reach the second send within the batch's one-second budget.
+    scope = dict(method.__globals__, asyncio=SimpleNamespace(sleep=no_wait), _redact_text=discard_log_text,
+                 logger=SimpleNamespace(debug=discard_log_text, warning=discard_log_text, error=discard_log_text))
+    stream = FunctionType(method.__code__, scope, argdefs=method.__defaults__, closure=method.__closure__)
+    stream.__kwdefaults__ = method.__kwdefaults__
+
+    class MemoryClient(LlmClient):
+        def __init__(self, respond):
+            self.config = SimpleNamespace(base_url="https://synthetic.invalid", model="synthetic")
+            self.transport = SimpleNamespace(stream=respond)
+
+        async def _get_client(self):
+            return self.transport
+
+        def _make_payload(self, messages, tools, *, stream, max_tokens):
+            return dict(messages=messages, stream=stream)
+
+        def _headers(self):
+            return {}
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, line):
+            self.line = line
+
+        async def aiter_lines(self):
+            if self.line is not None:
+                yield "data: " + json.dumps(dict(choices=[self.line]))
+
+    async def trial(*responses):
+        requests = 0
+
+        @asynccontextmanager
+        async def respond(_method, _url, **_kwargs):
+            nonlocal requests
+            requests += 1
+            yield Response(responses[requests - 1])
+
+        # Count entries into the transport, including an attempted extra request.
+        frames = []
+        terminal = "finished"
+        try:
+            async for delta in stream(MemoryClient(respond), [dict(role="user", content="synthetic")]):
+                frames.append((delta["content"], delta["tool_calls"], delta["finish_reason"]))
+        except RuntimeError as error:
+            terminal = "eof" if str(error) == "LLM stream ended without finish_reason" else "unexpected"
+        return requests, frames, terminal
+
+    complete = dict(delta=dict(content="complete"), finish_reason="stop")
+    finished = [("complete", None, "stop")]
+    if await trial(complete) != (1, finished, "finished"):
+        return None
+    if await trial(None, complete) != (2, finished, "finished"):
+        return None
+
+    tool_calls = [dict(index=0, id="synthetic", function=dict(name="synthetic", arguments="{"))]
+    for delta in (dict(content="fragment"), dict(tool_calls=tool_calls)):
+        requests, frames, terminal = await trial(dict(delta=delta, finish_reason=None), complete)
+        partial = (delta.get("content"), delta.get("tool_calls"), None)
+        if not frames or frames[0] != partial:
+            return None
+        if requests > 1:
+            return False
+        if (requests, frames, terminal) != (1, [partial], "eof"):
+            return None
+    return True
+
+
 async def _evaluate(check):
     outcome, _ = await _evaluate_with_case(check)
     return outcome
@@ -432,6 +511,9 @@ async def _evaluate_with_case(check):
             result = _session_settings()
         elif check == "history_rewind":
             result = _history_rewind()
+        elif check == "stream_replay":
+            from emrg.server.llm import LlmClient
+            result = await _stream_replay(LlmClient.chat_stream)
         else:
             return "unavailable", None
     except Exception:

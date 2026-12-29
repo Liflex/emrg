@@ -32,7 +32,7 @@ _OPERATIONS = {
 _OUTCOMES = ("success", "error", "timeout", "unavailable")
 SELF_CHECKS = (
     "usage_24h", "persona_history", "persona_revert", "reflection_off", "cancel_scope", "task_replay",
-    "session_settings", "history_rewind",
+    "session_settings", "history_rewind", "stream_replay",
 )
 _SELF_CHECK_OUTCOMES = ("regression", "unavailable")
 _ID = re.compile(r"[0-9a-f]{32}")

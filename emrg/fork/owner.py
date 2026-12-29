@@ -97,6 +97,17 @@ _SELF_CHECK_GUIDE = {
         verify=("Compare the in-memory _history_rewind controls, then trace Session.rewind_to using "
                 "test_second_rewind_does_not_restore_removed_summary and synthetic data only."),
     ),
+    "stream_replay": dict(
+        paths=("emrg/server/llm.py", "emrg/fork/self_checks.py", "tests/test_llm_stream_eof.py"),
+        source="LlmClient.chat_stream", line=1168,
+        fixture="emrg/fork/self_checks.py::_stream_replay",
+        expected=("After a text or tool fragment is yielded, EOF without finish_reason raises a stream error "
+                  "after exactly one request. An empty attempt may retry; a valid finish returns normally."),
+        verify=("Read near the line hint to follow yielded_delta from the SSE yield to the EOF retry guard. "
+                "Count synthetic requests for text EOF, tool EOF, empty EOF and a valid finish. "
+                "If unavailable, verify the in-memory controls first. A repair needs a separate owner instruction "
+                "and local approval."),
+    ),
 }
 _PERSONA_HISTORY_CASES = {case.value: case for case in _PersonaHistoryCase}
 _SESSION_SETTINGS_FINDINGS = {
