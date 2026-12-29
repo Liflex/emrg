@@ -371,3 +371,38 @@ def test_structured_sink_limits_codes_and_deduplicates(tmp_path):
     observations.configure(tmp_path, "off", 103)
     assert not emit(known, now=104, generation=2)
     assert observations.recent(tmp_path) == []
+
+
+def test_session_settings_clear_read_answers_the_failure():
+    assert asyncio.run(self_checks._evaluate_with_case("session_settings")) == (None, None)
+
+
+@pytest.mark.parametrize("fault", ["escaped_metadata", "missing_result", "non_string_error", "unrelated_error"])
+def test_session_settings_clear_read_diagnoses_handler_faults(monkeypatch, fault):
+    process_message = EmrgServer._process_message
+
+    async def faulty(self, msg, ws, *, storage_epoch=None):
+        if fault == "escaped_metadata":
+            self._get_or_create_session(msg["session_id"], msg["cwd"])
+
+        if fault == "unrelated_error":
+            def unavailable(*_args):
+                raise ValueError("synthetic unrelated failure")
+
+            self._get_or_create_session = unavailable
+
+        send = self._send
+
+        async def send_faulty_result(connection, frame):
+            if fault == "missing_result":
+                return True
+            if fault == "non_string_error":
+                frame = dict(frame, error=["synthetic error"])
+            return await send(connection, frame)
+
+        self._send = send_faulty_result
+        await process_message(self, msg, ws, storage_epoch=storage_epoch)
+
+    monkeypatch.setattr(EmrgServer, "_process_message", faulty)
+    expected = ("unavailable", None) if fault == "unrelated_error" else ("regression", "clear_read")
+    assert asyncio.run(self_checks._evaluate_with_case("session_settings")) == expected

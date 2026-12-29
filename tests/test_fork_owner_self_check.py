@@ -9,6 +9,7 @@ import pytest
 
 from emrg.fork.owner import Chat, OwnerTool, private_turn, standalone, turn
 from emrg.fork.self_checks import _PersonaHistoryCase
+from emrg.server.daemon import EmrgServer
 from emrg.session import Session, stamped_user_text
 from tests.test_fork_persona_context import decision, desktop, event, stand
 from tests.test_fork_trees import repository
@@ -43,6 +44,27 @@ def invoke(tool, chat, **overrides):
         return json.loads(result.content)
     finally:
         turn.reset(token)
+
+
+def test_diagnosis_names_the_clear_read_fixture_when_observation_is_lost(tmp_path, monkeypatch):
+    process_message = EmrgServer._process_message
+
+    async def omit_observation(self, msg, ws, *, storage_epoch=None):
+        self._observe_storage_error = lambda *_args: None
+        await process_message(self, msg, ws, storage_epoch=storage_epoch)
+
+    tool = OwnerTool(None, None)
+    with monkeypatch.context() as faulty:
+        faulty.setattr(EmrgServer, "_process_message", omit_observation)
+        diagnosis = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "clear-read-fault"))
+
+    finding = diagnosis["findings"]["session_settings"]
+    assert (finding["status"], finding["case"]) == ("regression", "clear_read")
+    assert finding["source"] == "EmrgServer._process_message"
+    assert finding["fixture"] == "emrg/fork/self_checks.py::_session_settings_clear_read"
+    assert diagnosis["edits"] is False
+    fresh = invoke(tool, Chat("ordinary", tmp_path, COMMAND, {}, "clear-read-clean"))
+    assert "session_settings" not in fresh["findings"]
 
 
 def test_diagnosis_names_only_the_observed_withdrawal_fixture(tmp_path, monkeypatch):
