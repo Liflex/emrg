@@ -300,7 +300,7 @@ async def _session_settings_clear_read():
     from emrg.session import SessionMetadataError
 
     marker = "synthetic metadata unreadable"
-    cwd, session_id, epoch = "Z:\\synthetic-clear", "synthetic", 4
+    cwd, session_id, epoch = "synthetic-clear", "synthetic", 4
 
     class MemoryServer:
         def __init__(self):
@@ -322,22 +322,22 @@ async def _session_settings_clear_read():
         _refuse_an_unsafe_session_id = EmrgServer._refuse_an_unsafe_session_id
 
     server = MemoryServer()
-    escaped = False
     try:
         await EmrgServer._process_message(
             server, {"type": "clear_session", "session_id": session_id, "cwd": cwd},
             None, storage_epoch=epoch,
         )
     except SessionMetadataError:
-        escaped = True
-    if escaped or server.opened != [(session_id, cwd)]:
         return _SessionSettingsCase.CLEAR_READ
-    results = [frame for frame in server.frames if frame.get("type") == "clear_result"]
-    if (len(server.frames) != 1 or len(results) != 1
-            or results[0].get("ok") is not False
-            or results[0].get("session_id") != session_id
-            or not results[0].get("error")
-            or marker in results[0]["error"]
+    if server.opened != [(session_id, cwd)] or len(server.frames) != 1:
+        return _SessionSettingsCase.CLEAR_READ
+    result, = server.frames
+    error = result.get("error")
+    if (result.get("type") != "clear_result"
+            or result.get("ok") is not False
+            or result.get("session_id") != session_id
+            or not isinstance(error, str) or not error.strip()
+            or marker in error
             or server.observations != [("history_clear", epoch)]):
         return _SessionSettingsCase.CLEAR_READ
     return True

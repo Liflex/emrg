@@ -127,12 +127,13 @@ _SESSION_SETTINGS_FINDINGS = {
     _SessionSettingsCase.CLEAR_READ.value: dict(
         paths=("emrg/server/daemon.py", "emrg/fork/self_checks.py", "tests/test_fork_self_checks.py"),
         source="EmrgServer._process_message", line=4930,
+        fixture="emrg/fork/self_checks.py::_session_settings_clear_read",
         expected=("When the session metadata cannot be read, clear_session answers exactly one clear_result "
                   "with ok False and a useful error without raw exception text, and records one history_clear "
                   "storage observation for the message's storage epoch."),
-        verify=("In the CLEAR_READ fixture, EmrgServer._process_message runs with a fake self whose "
-                "_get_or_create_session raises SessionMetadataError; compare the captured frames and the "
-                "observation sink in tests/test_fork_self_checks.py."),
+        verify=("In _session_settings_clear_read, follow EmrgServer._process_message after the synthetic "
+                "_get_or_create_session raises SessionMetadataError. Compare the captured response "
+                "and storage observation in the fixture."),
     ),
 }
 _HISTORY_REWIND_FINDINGS = {
